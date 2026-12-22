@@ -9,7 +9,7 @@ One scheduler, written in plain Python, runs every two minutes. It reads state, 
 | Intake | `intake.py` | The request is new or changed, and comes from a trusted author or your own folder |
 | Plan | planner | Each item has a goal, a proof command, a narrow area, known blockers and a size of S or M |
 | Build | builder | The change is committed, inside its area, with no tests deleted and no protected file touched |
-| Verify | `steps.py`, `security.py` | The scan is clean, the proof passes and the project's checks pass |
+| Verify | `steps.py`, `security.py` | The scan is clean, the proof passes and the project's checks pass. For screens, the browser check too |
 | Check | checker | A pass verdict that answers every security note. Risky changes need two |
 | Publish | `steps.py` | Main is merged in, the proof passes again and the repo's own pre-push hook passes |
 | Merge | you, or `steps.py` | CI is green, no review is required, and main has not moved since the last test |
@@ -34,6 +34,7 @@ One scheduler, written in plain Python, runs every two minutes. It reads state, 
 | `swarm.py` | State, scheduler and the command line |
 | `intake.py` | Issues, notes and ticket files become checked plans |
 | `steps.py` | Verify, publish and merge, each in its own process |
+| `frontend.py`, `ui-check.mjs` | Browser check of changed screens |
 | `security.py` | Pattern scan of every change |
 | `officer.py` | Security news, dependency checks and audits |
 | `memory.py` | Notes each project keeps |
@@ -42,6 +43,7 @@ One scheduler, written in plain Python, runs every two minutes. It reads state, 
 | `upgrade.py` | Installs a newer version and goes back |
 | `measure.sh` | Free processor, memory and disk |
 | `staged/profiles/` | The four bots' instructions |
+| `skills/frontend/`, `skills/frontend-review/` | How to build and how to check screens |
 | `skills/work-items/` | How to write a good work item |
 
 ## State

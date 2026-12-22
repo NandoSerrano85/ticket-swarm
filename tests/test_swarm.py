@@ -1231,6 +1231,96 @@ for _n in [n for n in dir(Auto) if n.startswith("test_")]:
     setattr(Tickets, _n, None)
 
 
+class Frontend(Base):
+    """The browser check itself is tested in test_ui.py. Here its answer is faked."""
+
+    def setUp(self):
+        super().setUp()
+        f = self.s.home("p") / "harness.json"
+        h = json.loads(f.read_text())
+        h["frontend"] = {"paths": ["app/web"], "start": "serve {port}", "design": "DESIGN.md"}
+        self.s.save(f, h)
+        self.harness = h
+        self.st["seal"] = self.s.seal()
+        self.answer, self.ran = (0, "No problems found.\nMeasured: fonts Georgia"), []
+        real = self.s.sh
+
+        def sh(cmd, cwd=None, timeout=120):
+            if isinstance(cmd, str) and "ui-check.mjs" in cmd:
+                self.ran.append(cmd)
+                return subprocess.CompletedProcess(cmd, *self.answer, "")
+            return real(cmd, cwd, timeout)
+
+        self.s.sh = sh
+
+    def settings(self, **k):
+        self.harness["frontend"].update(k)
+        self.s.save(self.s.home("p") / "harness.json", self.harness)
+        self.st["seal"] = self.s.seal()
+
+    def build(self, i="web", path="app/web/page.html"):
+        self.item(i, area=["app/" + i])
+        self.tick()
+        self.commit(i, path=path)
+        self.finish(0)
+        for _ in range(2):
+            self.tick()
+
+    def test_builder_and_checker_get_the_skills_and_what_was_measured(self):
+        self.build()
+        self.assertIn("`frontend` skill", self.cards[0][1])
+        self.assertIn("swarm.py ui p web", self.cards[0][1])
+        self.assertEqual(self.cards[1][2], "checker")  # even a small change is looked at
+        self.assertIn("`frontend-review` skill", self.cards[1][1])
+        self.assertIn("fonts Georgia", self.cards[1][1])
+
+    def test_problems_send_the_work_back_with_the_reason(self):
+        self.answer = (1, "1 problems:\n- / (phone): scrolls sideways at 360px")
+        self.build()
+        self.tick()
+        self.assertEqual(self.cards[1][2], "builder")
+        self.assertIn("scrolls sideways", self.cards[1][1])
+
+    def test_not_strict_only_tells_the_checker(self):
+        self.settings(strict=False)
+        self.answer = (1, "1 problems:\n- / (phone): scrolls sideways at 360px")
+        self.build()
+        self.assertEqual(self.cards[1][2], "checker")
+        self.assertIn("scrolls sideways", self.cards[1][1])
+
+    def test_a_check_that_cannot_run_is_not_a_pass(self):
+        self.settings(strict=False)
+        self.answer = (3, "SETUP: the app did not start")
+        self.build()
+        self.tick()
+        self.assertEqual(self.cards[1][2], "builder")
+
+    def test_other_work_is_untouched(self):
+        self.build("api", "app/api/x.txt")
+        self.assertNotIn("frontend", self.cards[0][1])
+        self.assertEqual(self.ran, [])
+        self.assertEqual(self.state("api"), "publishing")
+
+    def test_the_check_is_sealed(self):
+        with unittest.mock.patch.object(self.s, "ROOT", self.d / "copy"):
+            for f in ("ui-check.mjs", "frontend.py"):
+                (self.d / "copy").mkdir(exist_ok=True)
+                before = self.s.seal()
+                (self.d / "copy" / f).write_text("weaker")
+                self.assertNotEqual(before, self.s.seal())
+
+    def test_an_item_adds_its_own_pages_but_never_another_site(self):
+        self.item("web", area=["app/web"], pages=["/orders"])
+        self.tick()
+        self.commit("web", path="app/web/page.html")
+        self.finish(0)
+        self.tick()
+        self.assertIn('["/", "/orders"]', self.ran[0])
+        for bad in (["//evil.example"], ["@evil.example"], ["https://evil.example"], "/x", [{"steps": []}]):
+            self.item("web2", area=["app/web"], pages=bad)
+            self.assertIn("pages must be", self.s.validate(self.s.items("p"))["web2"])
+
+
 class Exam(Base):
     def setUp(self):
         super().setUp()

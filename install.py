@@ -126,7 +126,7 @@ def main(a):
 
     ROOT.mkdir(parents=True)
     os.chmod(ROOT, 0o700)
-    for f in [*HERE.glob("*.py"), HERE / "measure.sh", HERE / "README.md"]:
+    for f in [*HERE.glob("*.py"), HERE / "measure.sh", HERE / "ui-check.mjs", HERE / "README.md"]:
         if f.name != "install.py":
             shutil.copy2(f, ROOT / f.name)
     for d in ("skills", "security", "tests", "evals", "staged"):
