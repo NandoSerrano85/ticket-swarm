@@ -8,8 +8,9 @@ One scheduler, written in plain Python, runs every two minutes. It reads state, 
 |---|---|---|
 | Intake | `intake.py` | The request is new or changed, and comes from a trusted author or your own folder |
 | Plan | planner | Each item has a goal, a proof command, a narrow area, known blockers and a size of S or M |
+| Prepare | `steps.py` | The project's `setup` command worked in a fresh checkout |
 | Build | builder | The change is committed, inside its area, with no tests deleted and no protected file touched |
-| Verify | `steps.py`, `security.py` | The scan is clean, the proof passes and the project's checks pass |
+| Verify | `steps.py`, `security.py` | The scan is clean, the proof passes, the proof fails with the change taken out, and the project's checks pass |
 | Check | checker | A pass verdict that answers every security note. Risky changes need two |
 | Publish | `steps.py` | Main is merged in, the proof passes again and the repo's own pre-push hook passes |
 | Merge | you, or `steps.py` | CI is green, no review is required, and main has not moved since the last test |
@@ -21,6 +22,9 @@ One scheduler, written in plain Python, runs every two minutes. It reads state, 
 | Proof, check or review fails | Back to the builder once, with the reason |
 | Second failure, or the bot asks a question | The planner makes one different plan |
 | That fails too | The item is set aside and other work goes on |
+| A project check fails on main too | The builder is not blamed. A fix for main is planned, and the item is then checked again with no bot |
+| A check fails once and passes on a second run | It counts as a pass and the checker is told |
+| CI fails, main conflicts or you ask for a change on an open pull request | Fixed on the same pull request, up to three rounds |
 | A crash, a missing verdict or no answer from GitHub | Retried after 30 minutes, then 1, 2 and 4 hours |
 | Usage limit or expired login | One pause for everything |
 | Five items fail in a row | That project pauses for a day |
