@@ -22,14 +22,22 @@ const out = resolve(cfg.out || ".");
 mkdirSync(out, { recursive: true });
 if (cfg.out) for (const f of readdirSync(out)) if (f.endsWith(".png") || f === "report.json") rmSync(resolve(out, f)); // from an earlier run
 
-let axePath, chromium;
-try {
-  const need = createRequire(resolve(cfg.modules || ".", "package.json"));
-  axePath = need.resolve("axe-core/axe.min.js");
-  ({ chromium } = need("playwright"));
-} catch {
-  console.log(`SETUP: add playwright and axe-core as dev dependencies in ${cfg.modules || "."}, then run: npx playwright install chromium`);
-  process.exit(3);
+// the project's own copy first, then the one the swarm keeps
+let axePath, browser;
+let trouble = "";
+for (const dir of [cfg.modules || ".", cfg.tools].filter(Boolean)) {
+  try {
+    const need = createRequire(resolve(dir, "package.json"));
+    axePath = need.resolve("axe-core/axe.min.js");
+    browser = await need("playwright").chromium.launch(cfg.browser ? { executablePath: cfg.browser } : {});
+    break;
+  } catch (e) {
+    trouble = e.message.split("\n")[0];
+  }
+}
+if (!browser) {
+  console.log(`SETUP: no browser to test with. ${trouble}\nAdd playwright and axe-core to ${cfg.modules || "."}, then run: npx playwright install chromium`);
+  process.exit(5);
 }
 
 const port = await new Promise((ok) => {
@@ -67,7 +75,6 @@ if (cfg.start) {
   }
 }
 
-const browser = await chromium.launch(cfg.browser ? { executablePath: cfg.browser } : {});
 // kind and count let frontend.py tell a new problem from one that was there before
 const say = (page, size, kind, text, count = 1) => problems.push({ page, size, kind, text, count });
 const ask = (page, size, text) => notes.push({ page, size, text });
@@ -123,7 +130,7 @@ async function visit(page, label, file, size) {
   });
   try {
     const r = await tab.goto(base + page.path, { waitUntil: "load", timeout: 45000 });
-    if (!r || r.status() >= 400) return say(label, size.name, "answer", `answered ${r ? r.status() : "nothing"}`);
+    if (!r || r.status() >= 400) return say(label, size.name, "answer", `answered ${r ? r.status() : "nothing"}`, r && r.status() < 500 ? 1 : 2) // a crash is worse than a page that is not there;
     await tab.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
     const [asked, got] = [new URL(base + page.path).pathname, new URL(tab.url()).pathname];
     if (asked.replace(/\/$/, "") !== got.replace(/\/$/, "")) {

@@ -37,7 +37,7 @@ The checker and builder limits are instructions backed by checks on the result. 
 - A proof that also passes without the change is rejected, so a green test means something. A check that was already failing on main is not blamed on the builder.
 - Every change is scanned for secrets and unsafe settings before its code runs. Risky changes are checked twice.
 - A change to a protected file is rejected, and any change to the harness, its rules or its exams stops everything until you resume it.
-- Screens can be opened in a real browser and rejected for accessibility, speed and layout faults ([how](docs/frontend.md)).
+- When an item changes a screen, code notices, opens it in a real browser and rejects it for accessibility, speed and layout faults ([how](docs/frontend.md)).
 - A usage limit causes one pause, not hundreds of retries. The number of parallel bots follows free processor, memory and disk.
 - Bots keep no memory of their own. Each project has its own rules, checks and notes, and nothing passes between projects.
 

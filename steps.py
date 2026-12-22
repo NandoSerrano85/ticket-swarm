@@ -162,12 +162,22 @@ def do_verify(sw, project, i):
                     if probe(sw, c, wt).returncode:  # not this bot's fault, so it does not cost an attempt
                         why, broken = f"`{c}` fails on main too, without this change", c
             break
-    ui, seen = frontend.touches(sw, p, files), ""
+    screens, seen = frontend.resolve(sw, p, files), ""
+    ui = bool(screens)
     if not why and ui:
         clean = not sw.git(wt, "status", "--porcelain").stdout.strip()
         why, seen, broken = frontend.verify(
-            sw, p, project, i, it, wt, (lambda f: undone(sw, wt, fork, files if f is None else f)) if clean else None
+            sw,
+            screens,
+            project,
+            i,
+            it,
+            wt,
+            (lambda f: undone(sw, wt, fork, files if f is None else f)) if clean else None,
+            files,
         )
+        if seen.startswith(frontend.BY_HAND):
+            hints.append("no browser opened these screens. Look at them yourself, on a phone and on a computer")
         tail = seen if why else tail
     if not why and p.get("dependency_check") and any(security.DEPS.search(f) for f in files):
         r = sw.sh(p["dependency_check"], cwd=wt, timeout=300)

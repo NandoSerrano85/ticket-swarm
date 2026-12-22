@@ -9,7 +9,7 @@ What exists, what comes next, and how we will know each piece is done.
 - Projects with several repos
 - Security scan on every change, weekly audits, and daily dependency checks
 - Notes per project
-- Browser check and skills for frontend work, with one command to set it up
+- Browser check and skills for frontend work, used whenever an item changes a screen
 - Exam runner with fairness checks, cheat detection and resume
 - A check that each proof fails when the change is taken out
 - Fixes for failed CI, conflicts and `/swarm` comments on an open pull request
@@ -77,7 +77,6 @@ The design is in [self-improvement.md](self-improvement.md). It needs 2, 4 and 6
 The reasons for some of these are in [gaps.md](gaps.md).
 
 - **Stop runaway runs** at a multiple of the normal cost.
-- **Let the checker open the app** when a project has no `frontend` settings.
 - **Small faults in changed lines** on risky paths, to test the tests.
 - **Isolation.** Run bots in a container or as a separate user. Today they run as you.
 - **Other runners.** Hermes Agent is the only one supported.
