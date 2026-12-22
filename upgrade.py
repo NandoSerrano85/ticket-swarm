@@ -41,6 +41,8 @@ def install(sw, src, st):
         tmp.replace(to)
         if f.name == "SOUL.md" and (sw.HERMES / "profiles" / f.parent.name).is_dir():
             shutil.copy2(src / f, sw.HERMES / "profiles" / f.parent.name / "SOUL.md")
+            if f.parent.name == "builder" and sw.has_senior():  # the same bot on a stronger model
+                shutil.copy2(src / f, sw.HERMES / "profiles/senior/SOUL.md")
     st["seal"] = sw.seal()
 
 

@@ -50,9 +50,9 @@ python3 install.py                 # add --deliver discord to get messages in ch
 hermes gateway restart
 ```
 
-The installer adds four Hermes profiles, a `swarm` command and one schedule. It stops if you already have profiles with those names. `python3 install.py --uninstall` moves everything it added aside.
+The installer adds four Hermes profiles (five with `--fast`), a `swarm` command and one schedule. It stops if you already have profiles with those names. `python3 install.py --uninstall` moves everything it added aside.
 
-By default every bot uses your Hermes model. A strong planner with a cheaper builder can cost far less ([research](docs/research.md)): `--strong <model> --fast <model>`.
+By default every bot uses your Hermes model. A strong planner with a cheaper builder can cost far less ([research](docs/research.md)): `--strong <model> --fast <model>`. Work the cheap builder fails at then goes to a second builder on the strong model.
 
 For chat messages, put a bot token of its own in `~/.hermes/profiles/planner/.env`. The installer copies model keys only.
 

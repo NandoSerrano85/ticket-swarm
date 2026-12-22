@@ -1005,6 +1005,41 @@ class Auto(Base):
         self.finish(self.last(), text="VERDICT: PASS")
         self.until("merged")
 
+    def senior(self):
+        d = self.d / "profiles/senior"
+        d.mkdir(parents=True)
+        (d / ".ticket-swarm").write_text("")
+
+    def test_strong_builder_only_gets_what_the_cheap_one_failed_at(self):
+        self.senior()
+        self.ready()
+        self.assertEqual(self.cards[0][2], "builder")
+        self.finish(self.last(), text="VERDICT: FAIL wrong total")
+        self.until("building")
+        self.assertEqual(self.cards[-1][2], "senior")
+        self.assertIn("wrong total", self.cards[-1][1])
+        self.assertIn("earlier attempt's commits", self.cards[-1][1])
+        self.commit("x", text="right\n")
+        self.finish(self.last())
+        self.until("checking")
+        self.finish(self.last(), text="VERDICT: PASS")
+        self.until("merged")
+        self.assertIn("strong builder: 1 items, 1 of them", self.s.score("p"))
+
+    def test_replanned_work_starts_with_the_strong_builder(self):
+        self.senior()
+        self.item("x")
+        self.st["items"]["p/x"]["depth"] = 1
+        self.until("building")
+        self.assertEqual(self.cards[-1][2], "senior")
+
+    def test_someone_elses_senior_profile_is_never_used(self):
+        (self.d / "profiles/senior").mkdir(parents=True)
+        self.ready()
+        self.finish(self.last(), text="VERDICT: FAIL wrong total")
+        self.until("building")
+        self.assertEqual(self.cards[-1][2], "builder")
+
     def test_failure_is_replanned_once_then_set_aside(self):
         self.item("x", proof="false")
         self.item("later", blocked_by=["x"])

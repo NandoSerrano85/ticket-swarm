@@ -19,6 +19,7 @@ A review of this project in December 2026 against its own docs, the source of He
 | Bots carried tools they never use | Sent again on every call | A short tool list for each bot. Sizes are below |
 | Failure messages kept only the last 1,500 characters | The error is often higher up, so the bot runs everything again | The lines that name an error, then the end |
 | Only deleted tests were noticed | Agents also skip or weaken them [5] | New skips and lost assertions go to the checker |
+| Both attempts used the same model | In one study the best mix of a strong and a weak model matched the strong one for about 60% of the cost [8] | With `--fast`, a failed first attempt goes to a second builder on the strong model |
 | No exam tasks, and each had to be made by hand | Nothing could be measured | `swarm exam draft` makes one from a merged commit |
 | One extra pass was enough to say "keep" | A small gap is often luck. Setup alone moved scores by 6 points in one benchmark [6] | `compare` says how likely luck is |
 | A plan file with the wrong type of value crashed the scheduler on every pass | Everything stopped, with no message | Reported as an invalid item |
@@ -41,11 +42,10 @@ In this order. The first two decide whether the rest is worth doing.
 
 1. **Make 20 or more exam tasks** from your own merged work, and run them. Anthropic suggests starting with 20 to 50 tasks drawn from real failures [7]. The small edits to the bots' instructions made here have not been through an exam either.
 2. **Watch `swarm score` for two weeks.** Look first at work that never became a pull request, then at the costliest items.
-3. **Use a cheap builder first and a strong one for the second attempt.** In one study the best mix of a strong and a weak model matched the strong one for about 60% of the cost [8]. Today both attempts use the same model. Hermes stores a model per card, but its command line cannot set it, so this needs a second builder profile.
-4. **Stop runaway runs.** Accuracy often peaks at middling cost, and the most expensive runs mostly repeat file views and edits [4]. Once you know your normal cost, end a run at about three times that and plan again. The builder's limit is 200 turns for every item, however small.
-5. **Run bots in a container.** This is the largest open risk. Bots run as you and can read your files. Hermes can run its terminal in Docker, with the network off if you like. The harness's own proofs and checks would have to move inside too, and Hermes does not record the folder for those sessions, so cost by item would need another key.
-6. **Let the checker see the screen.** It has browser tools, but nothing starts the app for it. A `serve` command in `harness.json` would do that.
-7. **Test the tests more deeply on risky paths,** by making small faults in the changed lines and expecting a failure. Taking the change out shows that a test notices the change, not that it notices every mistake.
+3. **Stop runaway runs.** Accuracy often peaks at middling cost, and the most expensive runs mostly repeat file views and edits [4]. Once you know your normal cost, end a run at about three times that and plan again. The builder's limit is 200 turns for every item, however small.
+4. **Run bots in a container.** This is the largest open risk. Bots run as you and can read your files. Hermes can run its terminal in Docker, with the network off if you like. The harness's own proofs and checks would have to move inside too, and Hermes does not record the folder for those sessions, so cost by item would need another key.
+5. **Let the checker see the screen.** It has browser tools, but nothing starts the app for it. A `serve` command in `harness.json` would do that.
+6. **Test the tests more deeply on risky paths,** by making small faults in the changed lines and expecting a failure. Taking the change out shows that a test notices the change, not that it notices every mistake.
 
 ## Looked at and left out
 

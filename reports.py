@@ -42,7 +42,10 @@ def used(sw, project, i):
         p = sw.at(sw.projects()[project], sw.items(project)[i])
         wt = Path(p["repo"]).expanduser() / ".worktrees" / f"swarm-{i}"
         places = sorted({str(wt), str(wt.resolve())})
-        got = {b: tokens(sw, b, f"cwd IN ({','.join('?' * len(places))})", places) for b in ("builder", "checker")}
+        got = {
+            b: tokens(sw, b, f"cwd IN ({','.join('?' * len(places))})", places)
+            for b in ("builder", "senior", "checker")
+        }
         return {b: t for b, t in got.items() if t}
     except (KeyError, OSError, sqlite3.Error):
         return {}
@@ -81,6 +84,10 @@ def score(sw, project):
     if not prs and not parked:
         return f"{project}: no finished items yet"
     lines = [f"{project}:", f"  Pull requests opened: {len(prs)}", f"  Times parked: {parked}"]
+    last = {r["id"]: r for r in rows if r.get("senior")}
+    if last:
+        good = {r["id"] for r in prs} & set(last)
+        lines.append(f"  Handed to the strong builder: {len(last)} items, {len(good)} of them reached a pull request")
     if prs:
         lines += [
             f"  Passed first time: {sum(r['attempts'] == 1 for r in prs)} of {len(prs)}",
