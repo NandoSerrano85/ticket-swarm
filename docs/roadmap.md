@@ -9,6 +9,7 @@ What exists, what comes next, and how we will know each piece is done.
 - Projects with several repos
 - Security scan on every change, weekly audits, and daily dependency checks
 - Notes per project
+- Browser check and skills for frontend work
 - Exam runner with fairness checks, cheat detection and resume
 - Install, upgrade and undo
 
@@ -45,15 +46,23 @@ Tasks and targets are in [evals.md](evals.md#an-exam-for-each-bot).
 - [ ] Graders match file and line range in code, with no model
 - [ ] First scores published beside the targets
 
-### 5. Live scoreboard
+### 5. Frontend exam
+Does the [frontend](frontend.md) work make better screens? Same tasks with and without the skills.
+
+- [ ] Six screen tasks with planted traps: a dialog that loses focus, a table on a phone, an error nobody hears, a heavy chart, very long names, and a new screen with only a brief
+- [ ] The checker is scored on faults the browser check cannot see
+- [ ] People who do not know which is which compare the screens for the design question
+- [ ] Results published, even if the skills make no difference
+
+### 6. Live scoreboard
 `swarm score` for the last 7 and 28 days, per project and bot version.
 
 - [ ] Shows merged, passed first time, replanned, set aside, faults that reached main, median hours, runs lost to usage limits, and times the owner was interrupted
 - [ ] Every rate shows its count, and says "too few to tell" under ten items
 - [ ] Reads run records only and uses no AI
 
-### 6. Self-improvement
-The design is in [self-improvement.md](self-improvement.md). It needs 2, 4 and 5 first.
+### 7. Self-improvement
+The design is in [self-improvement.md](self-improvement.md). It needs 2, 4 and 6 first.
 
 - [ ] A harmful change is rejected
 - [ ] A change that helps `practice` but hurts `held_out` is rejected

@@ -18,6 +18,7 @@
   swarm.py inbox <project> "..."     hand over product information or a request as plain text
   swarm.py upgrade                   owner only: test and install the newest version of this system; --back undoes it
   swarm.py exam check|run|results|compare   test the bots on real past work; see exam.py
+  swarm.py ui <project> <id>         check one item's screens for accessibility, size, speed and focus
   swarm.py tickets <project>         which ticket files can start now, and what holds up the rest
   swarm.py score [project]           results so far, per project
   swarm.py tick [--dry-run]          one scheduler pass (run by cron every 2 minutes)
@@ -45,6 +46,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import exam  # noqa: E402
+import frontend  # noqa: E402
 import intake  # noqa: E402
 import memory  # noqa: E402
 import officer  # noqa: E402
@@ -179,6 +181,8 @@ def seal():
         ROOT / "memory.py",
         ROOT / "intake.py",
         ROOT / "exam.py",
+        ROOT / "frontend.py",
+        ROOT / "ui-check.mjs",
         ROOT / "steps.py",
         ROOT / "upgrade.py",
         ROOT / "reports.py",
@@ -231,6 +235,8 @@ def validate(found, p=None):
             bad[i] = "area must list specific paths"
         elif it["size"] not in ("S", "M"):
             bad[i] = "size must be S or M; split anything larger"
+        elif not frontend.good_pages(it.get("pages", [])):
+            bad[i] = "pages must be paths such as /orders, or objects with path, name and steps"
         elif [b for b in it["blocked_by"] if b not in found]:
             bad[i] = "unknown blocker: " + ", ".join(b for b in it["blocked_by"] if b not in found)
     # anything that can reach itself is in a cycle
@@ -414,6 +420,7 @@ def build_body(p, pr, i, it, wt, feedback):
     )
     if it.get("notes"):
         text += f"\nDecisions already made:\n{it['notes']}\n"
+    text += frontend.for_builder(sys.modules[__name__], p, pr, i, it, wt)
     text += memory.for_card(sys.modules[__name__], pr, it["area"])
     if feedback:
         text += f"\nThe previous attempt was rejected. Fix this first:\n{feedback}\n"
@@ -535,6 +542,7 @@ def tick(st, now=None, dry=False):
                 "\nThis is a second, independent check of a risky change. Assume the first one missed something. Look hardest at access "
                 "between users and tenants, lost or changed data, whether a migration is safe on a full database, and what happens if it is deployed right now.\n"
             )
+        body += frontend.for_checker(sys.modules[__name__], p, pr, i, it, wt, e.get("ui", ""))
         if e["security"]:
             body += (
                 "\nSecurity notes. Answer each one on a line starting `SECURITY:`\n- "
@@ -738,7 +746,9 @@ def tick(st, now=None, dry=False):
                             f"⚠️ {pr}: main broke when {i} landed next to another change. A fix is being planned first."
                         )
                 else:
-                    e.update(sha=r["sha"], security=r.get("security", []), twice=r.get("twice", False))
+                    e.update(
+                        sha=r["sha"], security=r.get("security", []), twice=r.get("twice", False), ui=r.get("ui", "")
+                    )
                     if r["risky"]:
                         check(pr, i, e, it)
                     else:
@@ -998,6 +1008,14 @@ def main(a):
         )
     if cmd == "exam":
         return exam.command(sys.modules[__name__], a[1:])
+    if cmd == "ui":  # a builder may run this on its own item
+        it = items(a[1])[a[2]]
+        p = at(json.loads((home(a[1]) / "harness.json").read_text()), it)
+        if not p.get("frontend"):
+            sys.exit("this project has no frontend settings; see docs/frontend.md")
+        why, text = frontend.run(sys.modules[__name__], p, a[1], a[2], it, worktree(p, a[2])[0])
+        print(text)
+        return sys.exit(1 if why else 0)
     if cmd == "tickets":  # read only
         k = {}
         p = load(home(a[1]) / "harness.json", {})

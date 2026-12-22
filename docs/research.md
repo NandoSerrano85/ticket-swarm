@@ -31,6 +31,16 @@ Each design choice below is tied to its source. Sources were checked in December
 - **Path checks in exams.** The advice in [13] is to grade the result, not the steps. This project follows it, except that touching something off limits fails the run.
 - **Our own numbers.** Two attempts, five failures before a pause, a queue of eight, 12 notes per card and 60 exam runs a week are starting points. Change them when your results say so.
 
+## Frontend work
+
+These sources shaped the [frontend](frontend.md) skills and check.
+
+- **The target is WCAG 2.2 level AA.** It is the current W3C recommendation. Conformance is judged on full pages, on every version of a page for different screen sizes, and on whole processes such as a checkout [17].
+- **Failing it is normal.** In 2026 WebAIM found detectable failures on 95.9% of the top million home pages. The most common were low contrast, missing alternative text and missing form labels. Pages using ARIA had more errors on average than pages without it, although that does not show ARIA caused them [18]. So the skill puts native elements first. The W3C's own pattern guide says no ARIA is better than bad ARIA [19].
+- **Tools are not enough.** W3C says evaluation tools can help but cannot decide whether a site is accessible [20]. A tool maker's study of its own audits put automatic detection at 57% of issues by count [21]. The rest is why the checker tests by hand and why the docs do not promise compliance.
+- **The speed limits are the "good" thresholds for Core Web Vitals:** main content in 2.5 s, response in 200 ms and layout shift of 0.1, for three quarters of visits. Response time cannot be measured without a real user, so the check uses blocking time instead, as the source suggests [22]. The 300 KB script limit is our own starting point.
+- **Generic design is a known habit of models.** Anthropic describes models drifting to the most common choices, such as Inter and purple gradients, when nobody gives direction, and reports better results from a short skill [23]. That is a vendor's account, not a controlled test. The written brief is our answer to the same problem.
+
 ## When not to use a swarm
 
 A study of more than 1,100 runs found that teams of eight usually finished about six times sooner than one agent on the same token budget, but scored about 7% lower at 8 million tokens. Teams of 16 and 32 did no better than eight in the setup where they were tried. With a larger budget, one agent restarted in fresh sessions scored 97.0%, ahead of the best teams at 93.2% [5].
@@ -67,3 +77,10 @@ There are no published results for this project. Nothing here claims it beats a 
 14. Wilson Lin, [Towards self-driving codebases](https://cursor.com/blog/self-driving-codebases), Cursor, 5 February 2026.
 15. Yubin Kim et al., [Towards a Science of Scaling Agent Systems](https://arxiv.org/abs/2512.08296), arXiv:2512.08296, December 2025. Summary: [Google Research](https://research.google/blog/towards-a-science-of-scaling-agent-systems-when-and-why-agent-systems-work/).
 16. [Task structure](https://docs.harborframework.com/tasks/overview), Harbor documentation.
+17. [Web Content Accessibility Guidelines (WCAG) 2.2](https://www.w3.org/TR/WCAG22/), W3C Recommendation, 12 December 2024.
+18. [The WebAIM Million](https://webaim.org/projects/million/), WebAIM, 2026 report.
+19. [Read Me First](https://www.w3.org/WAI/ARIA/apg/practices/read-me-first/), ARIA Authoring Practices Guide, W3C.
+20. [Selecting Web Accessibility Evaluation Tools](https://www.w3.org/WAI/test-evaluate/tools/selecting/), W3C Web Accessibility Initiative.
+21. [Automated Testing Study Identifies 57 Percent of Digital Accessibility Issues](https://www.deque.com/blog/automated-testing-study-identifies-57-percent-of-digital-accessibility-issues), Deque, 10 March 2021.
+22. [Web Vitals](https://web.dev/articles/vitals), web.dev, Google.
+23. [Improving frontend design through Skills](https://claude.com/blog/improving-frontend-design-through-skills), Anthropic, 12 November 2025.

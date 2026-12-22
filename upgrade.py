@@ -8,11 +8,13 @@ from pathlib import Path
 CODE = (
     "*.py",
     "measure.sh",
+    "ui-check.mjs",
     "gateway.sh",
     "README.md",
     "skills/**/*",
     "security/*",
     "tests/*.py",
+    "tests/ui/*",
     "evals/**/*",
     "staged/profiles/*/SOUL.md",
 )
