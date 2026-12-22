@@ -1818,6 +1818,231 @@ class AutoFrontend(Base):
         self.assertEqual(r("src/routes/cart/+page.svelte", "src/pages/faq.astro", app=""), ["/cart", "/faq"])
 
 
+class Cleanup(Base):
+    """What is left behind when work ends."""
+
+    def setUp(self):
+        super().setUp()
+        self.calls, real = [], self.s.sh
+        self.remote = ""
+
+        def sh(cmd, cwd=None, timeout=120):
+            if cmd[0] in ("hermes", "gh"):
+                self.calls.append(cmd)
+            if cmd[:2] == ["gh", "api"]:
+                return subprocess.CompletedProcess(cmd, 0, self.remote, "")
+            return real(cmd, cwd, timeout)
+
+        self.s.sh = sh
+        self.wt = self.repo / ".worktrees/swarm-x"
+
+    def sweep(self, days=0):
+        self.s.cleanup.sweep(self.s, self.st, time.time() + days * 86400)
+
+    def branches(self):
+        return run("git", "branch", "--format=%(refname:short)", cwd=self.repo).split()
+
+    def said(self, *words):
+        return [c for c in self.calls if all(w in c for w in words)]
+
+    def begin(self, state=None, **k):
+        self.item("x", **k)
+        self.tick()
+        self.commit("x")
+        if state:
+            self.st["items"]["p/x"]["state"] = state
+
+    def orphan(self, where, cmd="sleep 60"):
+        """A process whose parent has gone, as a bot leaves one."""
+        code = (
+            f"import subprocess;print(subprocess.Popen({cmd!r}.split(),start_new_session=True,stdout=-3,stderr=-3).pid)"
+        )
+        pid = int(run(sys.executable, "-c", code, cwd=where))
+        self.addCleanup(lambda: self.runs(pid) and os.kill(pid, 9))
+        return pid
+
+    def runs(self, pid):
+        r = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+        return bool(r) and not r.startswith("Z")
+
+    def test_a_merged_pull_request_leaves_nothing(self):
+        self.begin(proof="true")
+        self.finish(0)
+        for _ in range(3):
+            self.tick()
+        self.assertEqual(self.state("x"), "pr")
+        self.sweep()
+        self.assertTrue(self.wt.exists())  # rounds of fixes still need it
+        self.st["items"]["p/x"]["head"] = self.remote = run("git", "rev-parse", "x-s1", cwd=self.repo).strip()
+        self.pr = "MERGED"
+        self.tick(now=time.time() + 700)
+        self.sweep()
+        self.assertFalse(self.wt.exists())
+        self.assertEqual(self.branches(), ["main"])
+        self.assertTrue(self.said("archive", "t0"))
+        self.assertTrue(self.said("DELETE", "repos/o/r/git/refs/heads/x-s1"))
+        self.assertNotIn("swarm-x", run("git", "worktree", "list", cwd=self.repo))
+
+    def test_a_branch_someone_added_to_stays_on_github(self):
+        self.begin("merged")
+        self.st["items"]["p/x"].update(
+            url="https://github.com/o/r/pull/7", head=run("git", "rev-parse", "x-s1", cwd=self.repo).strip()
+        )
+        self.remote = "f" * 40
+        self.sweep()
+        self.assertFalse(self.said("DELETE"))
+
+    def test_work_that_was_not_merged_is_kept_for_two_weeks(self):
+        self.begin("set aside")
+        (self.wt / "app/half.txt").write_text("half done\n")
+        jobs = self.s.ROOT / "jobs"
+        for f in ("p-x-verify.json", "swarm-p-x-1-build-1.md", "swarm-p-x-2-1-build-1.md", "p-x-2-verify.json"):
+            jobs.mkdir(exist_ok=True)
+            (jobs / f).write_text("{}")
+        (jobs / "ui/p-x").mkdir(parents=True)
+        self.sweep()
+        self.assertFalse(self.wt.exists())
+        self.assertIn("x-s1", self.branches())
+        self.assertIn("half done", (jobs / "p-x-unfinished.patch").read_text())
+        self.sweep(13)
+        self.assertIn("x-s1", self.branches())
+        self.sweep(15)
+        self.assertEqual(self.branches(), ["main"])
+        # the files of an item whose name starts the same are not touched
+        self.assertEqual(sorted(f.name for f in jobs.glob("*x*")), ["p-x-2-verify.json", "swarm-p-x-2-1-build-1.md"])
+        self.assertFalse((jobs / "ui/p-x").exists())
+        self.assertEqual(list(self.s.cleanup.todo(self.s, self.st, time.time() + 99 * 86400)), [])
+
+    def test_edits_that_cannot_be_saved_keep_the_folder(self):
+        self.begin("set aside")
+        (self.wt / "app/half.txt").write_text("half done\n")
+        (self.s.ROOT / "jobs/p-x-unfinished.patch").mkdir(parents=True)
+        for _ in range(4):
+            self.sweep()
+        self.assertTrue(self.wt.exists())
+        self.assertIn("could not clean up after x", self.st["digest"][0])
+        self.assertEqual(len(self.st["digest"]), 1)
+
+    def test_a_branch_with_newer_commits_is_never_deleted(self):
+        self.begin("replaced")
+        self.sweep()
+        run("git", "checkout", "-q", "x-s1", cwd=self.repo)
+        (self.repo / "mine.txt").write_text("m\n")
+        run("git", "add", ".", cwd=self.repo)
+        run("git", "commit", "-qm", "mine", cwd=self.repo)
+        run("git", "checkout", "-q", "main", cwd=self.repo)
+        self.sweep(20)
+        self.assertIn("x-s1", self.branches())
+
+    def test_a_parked_item_can_go_on_from_its_commits(self):
+        self.begin("parked")
+        self.sweep()
+        self.assertTrue(self.wt.exists())
+        self.sweep(4)
+        self.assertFalse(self.wt.exists())
+        self.sweep(60)
+        self.assertIn("x-s1", self.branches())  # only the owner decides about a parked item
+        self.st["items"]["p/x"] = {**self.st["items"]["p/x"], "state": "approved"}
+        self.st["items"]["p/x"].pop("cleaned")
+        self.tick()
+        self.assertTrue((self.wt / "app/x/new.txt").exists())
+
+    def test_a_folder_deleted_by_hand_does_not_block_the_item(self):
+        self.begin()
+        self.s.cleanup.shutil.rmtree(self.wt)
+        self.s.worktree(self.s.projects()["p"], "x")
+        self.assertTrue((self.wt / "app/x/new.txt").exists())
+
+    def test_the_owners_things_are_left_alone(self):
+        self.item("x")
+        self.st["items"]["p/x"]["state"] = "set aside"
+        other = self.d / "other"
+        run("git", "clone", "-q", str(self.d / "origin.git"), str(other))
+        run("git", "worktree", "add", "-q", str(self.wt), "-b", "z", cwd=other)
+        run("git", "branch", "x-s1", cwd=self.repo)  # the same name, but not made by us
+        mine = self.repo / ".worktrees/mine"
+        run("git", "worktree", "add", "-q", str(mine), "-b", "mine", cwd=self.repo)
+        for days in (0, 0, 0, 20):
+            self.sweep(days)
+        self.assertTrue(self.wt.exists() and mine.exists())
+        self.assertIn("x-s1", self.branches())
+
+    def test_forgotten_servers_are_stopped_and_others_are_not(self):
+        self.begin()
+        lost, elsewhere = self.orphan(self.wt / "app"), self.orphan(self.repo)
+        held = subprocess.Popen(["sleep", "60"], cwd=self.wt)  # its parent, this test, still runs
+        self.addCleanup(lambda: (held.kill(), held.wait()))
+        self.finish(0)
+        self.tick()  # the check of the finished work starts
+        self.assertFalse(self.runs(lost))
+        self.assertTrue(self.runs(elsewhere) and self.runs(held.pid))
+
+    def test_a_project_command_cannot_leave_a_process_or_hang(self):
+        t0, note = time.time(), self.d / "pid"
+        r = self.s.sh(f"sleep 60 & echo $! > {note}; echo hi", cwd=self.repo)
+        self.assertEqual((r.returncode, r.stdout), (0, "hi\n"))
+        self.assertFalse(self.runs(int(note.read_text())))
+        r = self.s.sh(f"sleep 60 & echo $! > {note}; echo part; wait", cwd=self.repo, timeout=1)
+        self.assertEqual((r.returncode, r.stdout), (124, "part\n"))
+        self.assertIn("timed out after 1s", r.stderr)
+        self.assertFalse(self.runs(int(note.read_text())))
+        self.assertLess(time.time() - t0, 20)
+
+    def test_a_bot_on_dropped_work_is_stopped(self):
+        self.begin()
+        self.db.execute("update tasks set status='running' where id='t0'")
+        self.st["items"]["p/x"]["state"] = "parked"
+        self.sweep()
+        self.assertEqual([c[4] for c in self.calls if "t0" in c], ["reclaim", "archive"])
+        self.calls.clear()
+        self.sweep()
+        self.assertFalse(self.said("t0"))
+
+    def test_a_folder_in_use_by_a_check_waits(self):
+        self.begin("dropped")
+        self.st["items"]["p/x"]["pid"] = 4242
+        with unittest.mock.patch.object(
+            self.s.cleanup, "processes", lambda sw: {4242: (1, os.getuid(), "?", "python swarm.py _verify p x")}
+        ):
+            self.sweep()
+            self.assertTrue(self.wt.exists())
+        self.sweep()
+        self.assertFalse(self.wt.exists())
+
+    def test_the_audit_checkout_goes_when_no_audit_runs(self):
+        path = self.repo / ".worktrees/swarm-security"
+        run("git", "worktree", "add", "-q", "--detach", str(path), "origin/main", cwd=self.repo)
+        self.st["security"] = {"audits": {"p": {"state": "running", "card": "a"}}}
+        self.sweep()
+        self.assertTrue(path.exists())
+        self.st["security"]["audits"]["p"]["state"] = "idle"
+        self.sweep()
+        self.assertFalse(path.exists())
+
+    def test_every_try_is_a_new_card(self):
+        """Hermes starts a new session for each card, so no bot carries over what an earlier one was thinking."""
+        self.begin(proof="false")
+        self.finish(0)
+        self.tick()
+        self.tick()
+        self.assertEqual(self.st["items"]["p/x"]["cards"], ["t0", "t1"])
+        self.assertEqual(len({c[3] for c in self.cards}), 2)
+
+    def test_it_runs_by_itself_after_a_pass(self):
+        ran = []
+        self.s.clean_up = lambda: ran.append(1)
+        self.s.owner_only = lambda: None
+        self.item("x")
+        self.st["items"]["p/x"]["state"] = "set aside"
+        self.st["seen"]["swept"] = time.strftime("%Y-%m-%d")
+        self.st["security"] = {"intel": time.time(), "reported": 1}
+        self.s.save(self.s.ROOT / "state.json", self.st)
+        self.s.main(["tick"])
+        self.assertEqual(ran, [1])
+        self.s.main(["_clean"])
+        self.assertIn("cleaned", self.s.load(self.s.ROOT / "state.json", {})["items"]["p/x"])
+
+
 class Exam(Base):
     def setUp(self):
         super().setUp()

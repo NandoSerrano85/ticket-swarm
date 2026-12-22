@@ -10,6 +10,7 @@ import re
 import time
 from pathlib import Path
 
+import cleanup
 import security
 
 EVERY, BATCH, BACKLOG, MAX_TEXT = 600, 8, 8, 24000
@@ -367,6 +368,7 @@ def step(sw, st, now, room):
                 continue
             keys, tries = plan["keys"], plan.get("tries", 0)
             plan["state"] = "idle"
+            cleanup.end_card(sw, p["board"], plan["card"])
             if why and tries < 2:
                 plan["tries"] = tries + 1
                 try:

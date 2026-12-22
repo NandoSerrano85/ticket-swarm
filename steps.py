@@ -5,6 +5,7 @@ import json
 import re
 import time
 
+import cleanup
 import frontend
 import security
 
@@ -123,6 +124,7 @@ def do_verify(sw, project, i):
     it, out = sw.items(project)[i], sw.ROOT / "jobs" / f"{project}-{i}-verify.json"
     p = sw.at(sw.projects()[project], it)
     wt, _ = sw.worktree(p, i)
+    cleanup.stop_processes(sw, wt)  # a dev server the builder forgot would disturb the checks
     sha, t0 = sw.git(wt, "rev-parse", "HEAD").stdout.strip(), time.time()
     why, files = check_change(sw, p, it, wt)
     tail, notes, hints, broken = "", [], [], ""
@@ -401,6 +403,7 @@ def do_merge(sw, project, i):
         )  # refused unless it moves main straight forward
         if r.returncode:
             return no("main moved", r.stderr, stale=True)
+        cleanup.stop_processes(sw, wt)
         sw.sh(["git", "worktree", "remove", "--force", str(wt)], cwd=p["repo"], timeout=300)
         sw.sh(["git", "branch", "-D", branch], cwd=p["repo"])
         return sw.save(out, {"ok": True, "url": sha[:10], "broken": ""})
@@ -464,6 +467,7 @@ def do_merge(sw, project, i):
     if repo:  # through the API, because pushing a delete would run the whole pre-push gate
         sw.sh(["gh", "api", "-X", "DELETE", f"repos/{repo.group(1)}/git/refs/heads/{branch}"], cwd=p["repo"])
     if not broken:
+        cleanup.stop_processes(sw, wt)
         sw.sh(["git", "worktree", "remove", "--force", str(wt)], cwd=p["repo"], timeout=300)
         sw.sh(["git", "branch", "-D", branch], cwd=p["repo"])
     sw.save(out, {"ok": True, "url": url, "broken": broken})
