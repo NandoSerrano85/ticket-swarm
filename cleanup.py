@@ -1,0 +1,293 @@
+"""Puts things back when work ends: stops what still runs, removes the worktree, and later the branch, cards and files.
+
+It runs on its own after a scheduler pass, and holds the scheduler's lock so that nothing starts on what it is removing.
+Nothing that exists only here is thrown away at once: see `release`."""
+
+import os
+import re
+import shutil
+import signal
+import time
+from pathlib import Path
+
+DAY = 86400
+OVER = ("merged", "set aside", "replaced", "dropped")
+PARKED_DAYS = 3  # a parked item may be tried again soon, so its folder stays a while
+KEEP_DAYS = 14  # how long an unmerged branch and the records of an item stay
+AT_ONCE = 5  # items per pass, so the scheduler never waits long
+MARK = "ticketswarm"  # set in git's own settings for a branch, so only branches we made are ever reused or deleted
+
+
+def places(p):
+    """The project once for each of its repos."""
+    return [{**p, **r, "repo_name": n} for n, r in p["repos"].items()] if p.get("repos") else [p]
+
+
+def folder(p, i):
+    return Path(p["repo"]).expanduser() / ".worktrees" / f"swarm-{i}"
+
+
+def branch_of(p, i):
+    return p.get("branch", "{id}-s1").format(id=i)
+
+
+# ---------- processes ----------
+def processes(sw):
+    r = sw.sh(["ps", "-A", "-o", "pid=,ppid=,uid=,tty=,args="])
+    rows = [ln.split(None, 4) for ln in r.stdout.splitlines()]
+    return {int(x[0]): (int(x[1]), int(x[2]), x[3], x[4]) for x in rows if len(x) == 5}
+
+
+def cwd_of(sw, pids):
+    if Path("/proc/self/cwd").exists():
+        out = {}
+        for pid in pids:
+            try:
+                out[pid] = os.readlink(f"/proc/{pid}/cwd")
+            except OSError:
+                pass
+        return out
+    if not pids:
+        return {}
+    got, pid = {}, 0
+    for ln in sw.sh(["lsof", "-a", "-d", "cwd", "-Fpn", "-p", ",".join(map(str, pids))]).stdout.splitlines():
+        if ln[:1] == "p":
+            pid = int(ln[1:])
+        elif ln[:1] == "n":
+            got[pid] = ln[1:]
+    return got
+
+
+def left_behind(sw, wt):
+    """Processes a finished bot or check left running in this folder, such as a dev server.
+
+    Only ones that lost their parent and have no terminal, so a person's own shell or editor there is never touched."""
+    table, wt = processes(sw), os.path.realpath(wt)
+    kids = {}
+    for pid, (parent, *_) in table.items():
+        kids.setdefault(parent, []).append(pid)
+    top = {1} | {n for n, x in table.items() if re.match(r"(\S*/)?(systemd|launchd|init)\b", x[3])}
+    lost = [n for n, x in table.items() if x[0] in top and n not in top and n != os.getpid() and x[1] == os.getuid()]
+    out = []
+    for pid, where in cwd_of(sw, lost).items():
+        if where != wt and not where.startswith(wt + "/"):
+            continue
+        family, todo = [], [pid]
+        while todo:
+            family.append(todo.pop())
+            todo += kids.get(family[-1], [])
+        busy = any(
+            table[n][2] not in ("?", "??", "-") or re.search(r"\bhermes\b|swarm\.py", table[n][3]) for n in family
+        )
+        if not busy:
+            out += family
+    return out
+
+
+def stop_processes(sw, wt):
+    pids = left_behind(sw, wt)
+    for how, wait in ((signal.SIGTERM, 3), (signal.SIGKILL, 0)):
+        for pid in pids:
+            try:
+                os.kill(pid, how)
+            except OSError:
+                pass
+        until = time.time() + wait
+        while pids and time.time() < until:
+            pids = [n for n in pids if sw.alive(n)]
+            time.sleep(0.1)
+    return pids
+
+
+# ---------- one item ----------
+def end_card(sw, board, card):
+    """Put a card away. If a bot still works on it, that is stopped first, before it spends more tokens."""
+    c = sw.board_card(board, card)
+    if c and c["status"] == "running":
+        sw.sh(["hermes", "kanban", "--board", board, "reclaim", card, "--reason", "swarm: this work has ended"])
+    if c and c["status"] != "archived":
+        sw.sh(["hermes", "kanban", "--board", board, "archive", card])
+
+
+def stop_card(sw, p, e):
+    c = sw.board_card(p["board"], e["card"])
+    if c and c["status"] in ("running", "ready"):
+        end_card(sw, p["board"], e["card"])
+
+
+def working(sw, e):
+    """A step of ours, such as a check, still runs for this item."""
+    return bool(e.get("pid")) and "swarm.py" in processes(sw).get(e["pid"], ("", "", "", ""))[3]
+
+
+def drop_folder(sw, p, wt):
+    """Remove one of our worktrees. A folder that is not a worktree of this repo is left alone."""
+    shared = lambda d: sw.git(d, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()  # noqa: E731
+    if wt.is_symlink() or not (wt / ".git").is_file() or not shared(wt) or shared(wt) != shared(p["repo"]):
+        raise RuntimeError(f"{wt} is not a worktree of this repo, so it was left alone")
+    r = sw.sh(["git", "worktree", "remove", "--force", str(wt)], cwd=p["repo"], timeout=300)
+    if wt.exists():
+        if "locked" in r.stderr:
+            raise RuntimeError(f"{wt} is locked")
+        shutil.rmtree(wt)
+        sw.git(p["repo"], "worktree", "remove", "--force", str(wt))  # git's own note of it
+    sw.steps.marker(wt).unlink(missing_ok=True)
+
+
+def tip_of(sw, p, branch):
+    return sw.git(p["repo"], "rev-parse", "-q", "--verify", f"refs/heads/{branch}").stdout.strip()
+
+
+def drop_branch(sw, p, branch, tip):
+    """Delete a branch we made, but only if nobody has added to it since."""
+    ours = sw.git(p["repo"], "config", f"branch.{branch}.{MARK}").stdout.strip()
+    if tip and ours and tip_of(sw, p, branch) == tip:
+        sw.git(p["repo"], "branch", "-D", branch)  # git refuses if someone has it checked out
+
+
+def release(sw, st, p, pr, i, e):
+    """The item is over. Its folder goes now. Edits that were never committed are saved as a patch, and a branch that was
+    not merged stays for KEEP_DAYS."""
+    for q in places(p):
+        wt, branch = folder(q, i), branch_of(q, i)
+        if wt.exists():
+            sw.steps.restore(sw, wt)
+            stop_processes(sw, wt)
+            r = sw.git(wt, "status", "--porcelain")
+            if r.returncode or r.stdout.strip():
+                patch = sw.ROOT / "jobs" / f"{pr}-{i}-unfinished.patch"
+                patch.parent.mkdir(exist_ok=True)
+                for cmd in (["add", "-A", "-N"], ["diff", "--binary", f"--output={patch}", "HEAD"]):
+                    r = sw.git(wt, *cmd)
+                    if r.returncode:  # the folder stays until its edits are safe
+                        raise RuntimeError("could not save its edits: " + r.stderr.strip()[-120:])
+            on = sw.git(wt, "branch", "--show-current").stdout.strip()
+            drop_folder(sw, q, wt)
+            if on == branch:
+                sw.git(q["repo"], "config", f"branch.{branch}.{MARK}", "true")  # for work begun before marks existed
+        tip = tip_of(sw, q, branch)
+        if tip and e["state"] == "merged" and tip == e.get("head"):
+            drop_branch(sw, q, branch, tip)
+            drop_remote(sw, q, e, branch)
+        elif tip:
+            e.setdefault("tips", {})[q.get("repo_name", "")] = tip
+    for card in dict.fromkeys([*e.get("cards", []), *([e["card"]] if e.get("card") else [])]):
+        end_card(sw, p["board"], card)
+
+
+def drop_remote(sw, p, e, branch):
+    """The merged branch on GitHub, if it still holds exactly what was merged."""
+    m = re.match(r"https://github\.com/([^/]+/[^/]+)/pull/", e.get("url", ""))
+    if m:
+        ref = f"repos/{m[1]}/git/ref/heads/{branch}"
+        if sw.sh(["gh", "api", ref, "--jq", ".object.sha"], cwd=p["repo"]).stdout.strip() == e["head"]:
+            sw.sh(["gh", "api", "-X", "DELETE", ref.replace("/git/ref/", "/git/refs/")], cwd=p["repo"])
+
+
+def forget(sw, p, pr, i, e):
+    """The last traces, some time later. The run record used by `swarm score` stays."""
+    for q in places(p):
+        drop_branch(sw, q, branch_of(q, i), e.get("tips", {}).get(q.get("repo_name", "")))
+    jobs = sw.ROOT / "jobs"
+    for kind in ("prepare", "verify", "publish", "merge"):
+        for end in ("json", "log"):
+            (jobs / f"{pr}-{i}-{kind}.{end}").unlink(missing_ok=True)
+    for name in ("check.json", "merged.json", "unfinished.patch"):
+        (jobs / f"{pr}-{i}-{name}").unlink(missing_ok=True)
+    slug = re.escape(re.sub(r"[^A-Za-z0-9-]", "_", f"swarm-{pr}-{i}"))
+    for f in jobs.glob("swarm-*.md"):
+        if re.fullmatch(slug + r"-\d+-(build|check2?)-\d+", f.stem):
+            f.unlink()
+    shutil.rmtree(jobs / "ui" / f"{pr}-{i}", ignore_errors=True)
+
+
+# ---------- all of it ----------
+def todo(sw, st, now):
+    """(item, what to do), read only. The scheduler asks this to see whether a cleaning is needed."""
+    projs = sw.projects()
+    for key, e in st["items"].items():
+        pr = key.split("/", 1)[0]
+        if pr not in projs or e["state"] not in ("parked", *OVER):
+            continue
+        if e.get("card") and e.get("stopped") != e["card"]:
+            yield key, "stop"
+        if e.get("cleaned"):  # an item that is only parked may still be wanted, so its branch stays
+            if e["state"] in OVER and not e.get("forgotten") and now - e["cleaned"] > KEEP_DAYS * DAY:
+                yield key, "forget"
+        elif e["state"] in OVER:
+            yield key, "release"
+        elif not e.get("ended"):
+            yield key, "note"
+        elif now - max(e["ended"], e.get("retry_at", 0)) > PARKED_DAYS * DAY:
+            yield key, "release"
+
+
+def idle_audits(sw, st):
+    """Checkouts the security officer no longer needs."""
+    audits = st.get("security", {}).get("audits", {})
+    busy = {n.split(":")[0] for n, a in audits.items() if a["state"] == "running"}
+    return [
+        (q, folder(q, "security"))
+        for n, p in sw.projects().items()
+        if n not in busy
+        for q in places(p)
+        if folder(q, "security").exists()
+    ]
+
+
+def due(sw, st, now):
+    day = time.strftime("%Y-%m-%d", time.localtime(now))
+    return st["seen"].get("swept") != day or any(True for _ in todo(sw, st, now)) or bool(idle_audits(sw, st))
+
+
+def sweep(sw, st, now=None):
+    now = now or time.time()
+    projs, heavy = sw.projects(), 0
+    for key, what in list(todo(sw, st, now)):
+        (pr, i), e = key.split("/", 1), st["items"][key]
+        if what in ("release", "forget"):
+            heavy += 1
+            if heavy > AT_ONCE or working(sw, e):
+                continue
+        try:
+            if what == "stop":
+                stop_card(sw, projs[pr], e)
+                e["stopped"] = e["card"]
+            elif what == "note":
+                e["ended"] = int(now)
+            elif what == "release":
+                release(sw, st, projs[pr], pr, i, e)
+                e["cleaned"] = int(now)
+            else:
+                forget(sw, projs[pr], pr, i, e)
+                e["forgotten"] = True
+        except Exception as x:  # one item that cannot be cleaned must not stop the others, or be tried for ever
+            e["clean_tries"] = e.get("clean_tries", 0) + 1
+            if e["clean_tries"] >= 3:
+                e.update(
+                    {"stop": {"stopped": e.get("card")}, "forget": {"forgotten": True}}.get(what, {"cleaned": int(now)})
+                )
+                e["clean_tries"] = 0
+                st["digest"].append(f"🧹 {pr}: could not clean up after {i}: {str(x)[:160]}")
+    for p, wt in idle_audits(sw, st):
+        try:
+            stop_processes(sw, wt)
+            drop_folder(sw, p, wt)
+        except Exception:  # the next audit makes the folder right again
+            pass
+    day = time.strftime("%Y-%m-%d", time.localtime(now))
+    if st["seen"].get("swept") != day:
+        st["seen"]["swept"] = day
+        daily(sw, projs, now)
+
+
+def daily(sw, projs, now):
+    for board in {*(p["board"] for p in projs.values()), "swarm-security", "swarm-exam"}:
+        sw.sh(["hermes", "kanban", "--board", board, "gc"])  # its old logs and events
+    for f in (sw.ROOT / "jobs").glob("*"):  # cards and logs of planning and audits
+        if f.suffix in (".md", ".log") and now - f.stat().st_mtime > 30 * DAY:
+            f.unlink(missing_ok=True)
+    if not sw.exam.running(sw):  # left by an exam that was killed
+        for d in (sw.HERMES / "exam-work").glob("*"):
+            if d.is_dir() and now - d.stat().st_mtime > DAY:
+                shutil.rmtree(d, ignore_errors=True)

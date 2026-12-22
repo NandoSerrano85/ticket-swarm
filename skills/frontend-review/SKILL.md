@@ -5,12 +5,12 @@ version: 1.0.0
 ---
 # Frontend review
 
-The automatic check has passed, so its findings are fixed. You test what it cannot see. Open the running page and the screenshots on the card.
+The automatic check has passed, so its findings are fixed. You test what it cannot see. Open the running page and the screenshots on the card. If the card has screenshots from before the change, compare them: did anything change that nobody asked for? Decide each point under "Look at these by hand".
 
 ## Do these
 1. **Keyboard only.** Complete the main task with Tab, Shift+Tab, Enter, Space, arrows and Escape. Focus is always visible, never trapped, and returns after a dialog closes.
 2. **Without the picture.** Read the accessibility tree in order. Names, roles, states and messages make sense. Error and success messages are announced.
-3. **Three sizes.** 360, 768 and 1440 px. Each looks planned for that size. Then try 320 px and 200% zoom.
+3. **Three sizes.** 360, 768 and 1440 px. Each looks planned for that size. Then try 320 px and 200% zoom. If there is a dark theme, look at that too.
 4. **Hard content.** Longest realistic text, no data, one item, many items, an error, a slow answer, no permission.
 5. **Taps.** Double-tap the main button. Does it act twice? Does every tap show a response at once?
 6. **The brief.** Compare type, colour, spacing, components and words with it, using the measured facts on the card.

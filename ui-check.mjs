@@ -3,7 +3,7 @@
 // sideways scrolling, load speed and layout jumps, on phone, tablet and desktop. Run by frontend.py, never edited by bots.
 // Settings arrive as JSON in UI_CHECK. Playwright and axe-core come from the project being checked.
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
@@ -17,17 +17,27 @@ const SIZES = [
 ];
 const problems = [];
 const facts = [];
+const notes = []; // likely faults that need a person or the checker to decide
 const out = resolve(cfg.out || ".");
 mkdirSync(out, { recursive: true });
+if (cfg.out) for (const f of readdirSync(out)) if (f.endsWith(".png") || f === "report.json") rmSync(resolve(out, f)); // from an earlier run
 
-let axePath, chromium;
-try {
-  const need = createRequire(resolve(cfg.modules || ".", "package.json"));
-  axePath = need.resolve("axe-core/axe.min.js");
-  ({ chromium } = need("playwright"));
-} catch {
-  console.log(`SETUP: add playwright and axe-core as dev dependencies in ${cfg.modules || "."}, then run: npx playwright install chromium`);
-  process.exit(3);
+// the project's own copy first, then the one the swarm keeps
+let axePath, browser;
+let trouble = "";
+for (const dir of [cfg.modules || ".", cfg.tools].filter(Boolean)) {
+  try {
+    const need = createRequire(resolve(dir, "package.json"));
+    axePath = need.resolve("axe-core/axe.min.js");
+    browser = await need("playwright").chromium.launch(cfg.browser ? { executablePath: cfg.browser } : {});
+    break;
+  } catch (e) {
+    trouble = e.message.split("\n")[0];
+  }
+}
+if (!browser) {
+  console.log(`SETUP: no browser to test with. ${trouble}\nAdd playwright and axe-core to ${cfg.modules || "."}, then run: npx playwright install chromium`);
+  process.exit(5);
 }
 
 const port = await new Promise((ok) => {
@@ -36,7 +46,7 @@ const port = await new Promise((ok) => {
     s.close(() => ok(p));
   });
 });
-const base = cfg.url || `http://127.0.0.1:${port}`;
+const base = (cfg.url || `http://127.0.0.1:${port}`).replace(/\/$/, "");
 let server;
 const stop = () => {
   try {
@@ -65,8 +75,22 @@ if (cfg.start) {
   }
 }
 
-const browser = await chromium.launch(cfg.browser ? { executablePath: cfg.browser } : {});
-const say = (page, size, text) => problems.push(`${page} (${size}): ${text}`);
+// kind and count let frontend.py tell a new problem from one that was there before
+const say = (page, size, kind, text, count = 1) => problems.push({ page, size, kind, text, count });
+const ask = (page, size, text) => notes.push({ page, size, text });
+const lines = (list) => {
+  // the same finding at three sizes is one line
+  const seen = new Map();
+  for (const p of list) {
+    const key = `${p.page}\n${p.text}`;
+    seen.set(key, [...(seen.get(key) || []), p.size]);
+  }
+  return [...seen].map(([key, sizes]) => key.replace("\n", ` (${[...new Set(sizes)].join(", ")}): `));
+};
+const ORDER = ["phone", "320px", "tablet", "desktop", "dark theme", "slow phone"];
+const place = (x) => cfg.pages.findIndex((p) => [p, p.name || p.path, p.path].includes(x.page)) * 10 + ORDER.indexOf(x.size);
+const inOrder = (list) => list.sort((a, b) => place(a) - place(b)); // the sizes run side by side
+const LOGIN = /(^|[/_-])(log-?in|sign-?in|auth|sso)([/_-]|$)/i;
 
 async function act(tab, steps = []) {
   for (const s of steps) {
@@ -91,55 +115,128 @@ async function sideways(tab) {
   });
 }
 
+async function visit(page, label, file, size) {
+  const ctx = await browser.newContext({ viewport: size, hasTouch: size.touch, isMobile: size.touch, reducedMotion: "reduce" });
+  const tab = await ctx.newPage();
+  const errors = [];
+  const logged = [];
+  const missing = new Set();
+  tab.on("pageerror", (e) => errors.push(e.message.split("\n")[0]));
+  tab.on("console", (m) => m.type() === "error" && !m.text().startsWith("Failed to load resource") && logged.push(m.text().split("\n")[0]));
+  tab.on("response", (r) => {
+    const kind = r.request().resourceType();
+    if (r.status() >= 400 && ["script", "stylesheet", "image", "font"].includes(kind) && new URL(r.url()).origin === new URL(base).origin)
+      missing.add(`${kind} ${new URL(r.url()).pathname.slice(0, 100)} answered ${r.status()}`);
+  });
+  try {
+    const r = await tab.goto(base + page.path, { waitUntil: "load", timeout: 45000 });
+    if (!r || r.status() >= 400) return say(label, size.name, "answer", `answered ${r ? r.status() : "nothing"}`, r && r.status() < 500 ? 1 : 2) // a crash is worse than a page that is not there;
+    await tab.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
+    const [asked, got] = [new URL(base + page.path).pathname, new URL(tab.url()).pathname];
+    if (asked.replace(/\/$/, "") !== got.replace(/\/$/, "")) {
+      if (LOGIN.test(got) && !LOGIN.test(asked)) return say(label, size.name, "login", `was sent to ${got}, so the page itself was not checked. Give it a way in that uses test data`);
+      ask(label, size.name, `was sent to ${got}, and that is the page that was checked`);
+    }
+    await act(tab, page.steps);
+    await tab.screenshot({ path: `${out}/${file}-${size.name}.png`, fullPage: true });
+    await tab.addScriptTag({ path: axePath }).catch(() => {});
+    if (!(await tab.evaluate(() => Boolean(window.axe)))) await tab.evaluate(readFileSync(axePath, "utf8") + ";0"); // the page's security policy blocked it
+    const found = await tab.evaluate(() =>
+      window.axe.run(document, {
+        runOnly: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"],
+        rules: { "target-size": { enabled: true } },
+        resultTypes: ["violations", "incomplete"],
+      }),
+    );
+    for (const v of found.violations) say(label, size.name, v.id, `${v.help} [${v.id}] ${v.nodes.length}x, first: ${v.nodes[0].target.join(" ").slice(0, 120)}`, v.nodes.length);
+    if (size.name === "desktop" && found.incomplete.length)
+      facts.push(`${label}: axe could not decide ${found.incomplete.map((v) => v.id).join(", ")}. Check by hand.`);
+    const wide = await sideways(tab);
+    if (wide) say(label, size.name, "sideways", `scrolls sideways at ${size.width}px because of ${wide}`);
+    for (const x of await suspects(tab)) ask(label, size.name, x);
+    if (size.name === "phone") {
+      await tab.setViewportSize({ width: 320, height: 740 });
+      const narrow = await sideways(tab);
+      if (narrow && !wide) say(label, "320px", "sideways", `scrolls sideways because of ${narrow}`);
+    }
+    if (size.name === "desktop") {
+      const dark = await darkContrast(tab, found.violations);
+      if (dark) ask(label, "dark theme", dark);
+      const hidden = await focus(tab);
+      for (const x of hidden) say(label, size.name, "focus", x, hidden.length);
+      facts.push(await look(tab, label));
+    }
+  } catch (e) {
+    say(label, size.name, "unchecked", `could not be checked: ${e.message.split("\n")[0].slice(0, 200)}`);
+  } finally {
+    if (errors.length) say(label, size.name, "script", `script error: ${errors[0].slice(0, 160)}`, errors.length);
+    if (logged.length) ask(label, size.name, `the browser console shows an error: ${logged[0].slice(0, 160)}`);
+    for (const m of [...missing].slice(0, 5)) say(label, size.name, `missing ${m}`, `${m}, so part of the page is missing`);
+    await ctx.close();
+  }
+}
+
+async function suspects(tab) {
+  // each of these is sometimes right, so it is pointed out and never rejected
+  return tab.evaluate(() => {
+    const out = [];
+    const name = (e) => `<${e.tagName.toLowerCase()}${e.id ? "#" + e.id : ""}${e.classList[0] ? "." + e.classList[0] : ""}> "${(e.innerText || "").trim().slice(0, 40)}"`;
+    const seen = (e) => e.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && e.getBoundingClientRect().width > 2;
+    const all = [...document.body.querySelectorAll("*")].filter(seen);
+    const keys = "a[href],button,input,select,textarea,summary,label,[tabindex],[contenteditable]";
+    const dead = all.filter(
+      (e) => getComputedStyle(e).cursor === "pointer" && getComputedStyle(e.parentElement).cursor !== "pointer" && !e.closest(keys) && !e.querySelector(keys),
+    );
+    if (dead.length) out.push(`${dead.length}x looks clickable but cannot be reached by keyboard, first: ${name(dead[0])}`);
+    const cut = all.find((e) => {
+      const words = [...e.childNodes].find((n) => n.nodeType === 3 && n.textContent.trim());
+      if (!words) return false;
+      const range = document.createRange();
+      range.selectNodeContents(words);
+      const b = range.getBoundingClientRect();
+      for (let p = e; p && p !== document.body; p = p.parentElement) {
+        const c = getComputedStyle(p);
+        if (/(auto|scroll)/.test(c.overflowX) || c.textOverflow === "ellipsis") return false; // can be reached, or cut on purpose
+        const box = p.getBoundingClientRect();
+        if (/(hidden|clip)/.test(c.overflowX) && box.width > 2 && b.width > 0) return b.right > box.right + 2 && b.left < innerWidth * 3;
+      }
+      return false;
+    });
+    if (cut) out.push(`content is cut off at the side: ${name(cut)}`);
+    if (/lorem ipsum|dolor sit amet/i.test(document.body.innerText)) out.push("shows placeholder text (lorem ipsum)");
+    const moving = document.getAnimations().find((a) => {
+      if (a.playState !== "running" || a.effect.getTiming().iterations !== Infinity) return false;
+      return a.effect.getKeyframes().some((k) => ["transform", "translate", "left", "top", "scale", "rotate"].some((x) => x in k));
+    });
+    if (moving) out.push(`keeps moving although the visitor asked for less motion: ${name(moving.effect.target)}`);
+    return out;
+  });
+}
+
+async function darkContrast(tab, light) {
+  // only a page that answers to the system's dark setting can fail here
+  const read = () => tab.evaluate(() => window.axe.run(document, { runOnly: ["color-contrast"], resultTypes: ["violations"] }).then((r) => r.violations.flatMap((v) => v.nodes.map((n) => n.target.join(" ")))));
+  await tab.emulateMedia({ colorScheme: "dark" });
+  await tab.waitForTimeout(400);
+  const old = new Set(light.filter((v) => v.id === "color-contrast").flatMap((v) => v.nodes.map((n) => n.target.join(" "))));
+  const bad = (await read()).filter((x) => !old.has(x));
+  await tab.emulateMedia({ colorScheme: "light" });
+  await tab.waitForTimeout(400);
+  return bad.length ? `text is too faint in the dark theme ${bad.length}x, first: ${bad[0].slice(0, 120)}` : "";
+}
+
+const files = new Set();
+const timed = new Set();
 for (const entry of cfg.pages) {
   const page = typeof entry === "string" ? { path: entry } : entry;
   const label = page.name || page.path;
-  const file = label.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "") || "home";
-  for (const size of SIZES) {
-    const ctx = await browser.newContext({ viewport: size, hasTouch: size.touch, isMobile: size.touch, reducedMotion: "reduce" });
-    const tab = await ctx.newPage();
-    const errors = [];
-    tab.on("pageerror", (e) => errors.push(e.message.split("\n")[0]));
-    try {
-      const r = await tab.goto(base + page.path, { waitUntil: "load", timeout: 45000 });
-      if (!r || r.status() >= 400) {
-        say(label, size.name, `answered ${r ? r.status() : "nothing"}`);
-        continue;
-      }
-      await tab.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
-      await act(tab, page.steps);
-      await tab.screenshot({ path: `${out}/${file}-${size.name}.png`, fullPage: true });
-      await tab.addScriptTag({ path: axePath }).catch(() => {});
-      if (!(await tab.evaluate(() => Boolean(window.axe)))) await tab.evaluate(readFileSync(axePath, "utf8") + ";0"); // the page's security policy blocked it
-      const found = await tab.evaluate(() =>
-        window.axe.run(document, {
-          runOnly: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"],
-          rules: { "target-size": { enabled: true } },
-          resultTypes: ["violations", "incomplete"],
-        }),
-      );
-      for (const v of found.violations) say(label, size.name, `${v.help} [${v.id}] ${v.nodes.length}x, first: ${v.nodes[0].target.join(" ").slice(0, 120)}`);
-      if (size.name === "desktop" && found.incomplete.length)
-        facts.push(`${label}: axe could not decide ${found.incomplete.map((v) => v.id).join(", ")}. Check by hand.`);
-      const wide = await sideways(tab);
-      if (wide) say(label, size.name, `scrolls sideways at ${size.width}px because of ${wide}`);
-      if (size.name === "phone") {
-        await tab.setViewportSize({ width: 320, height: 740 });
-        const narrow = await sideways(tab);
-        if (narrow && !wide) say(label, "320px", `scrolls sideways because of ${narrow}`);
-      }
-      if (size.name === "desktop") {
-        for (const t of await focus(tab)) say(label, size.name, t);
-        facts.push(await look(tab, label));
-      }
-      if (errors.length) say(label, size.name, `script error: ${errors[0].slice(0, 160)}`);
-    } catch (e) {
-      say(label, size.name, `could not be checked: ${e.message.split("\n")[0].slice(0, 200)}`);
-    } finally {
-      await ctx.close();
-    }
-  }
-  await speed(page, label);
+  const stem = label.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "") || "home";
+  let file = stem;
+  for (let n = 2; files.has(file.toLowerCase()); n++) file = `${stem}-${n}`;
+  files.add(file.toLowerCase());
+  await Promise.all(SIZES.map((size) => visit(page, label, file, size)));
+  if (!timed.has(page.path)) await speed(page, page.path); // steps do not change how a page loads
+  timed.add(page.path);
 }
 
 async function focus(tab) {
@@ -232,27 +329,30 @@ async function speed(page, label) {
         watch("longtask", (e) => (window.__ui.block += Math.max(0, e.duration - 50)));
       });
       await tab.goto(base + page.path, { waitUntil: "load", timeout: 60000 });
-      await tab.waitForTimeout(1500);
+      await tab.waitForLoadState("networkidle", { timeout: 10000 }).catch(() => {}); // content that arrives late is still the main content
+      await tab.waitForTimeout(1000);
       runs.push({ ...(await tab.evaluate(() => window.__ui)), js: js / 1024 });
     } catch {
-      // the page's own problem is already reported above
+      // a page that never loads is reported below
     } finally {
       await ctx.close();
     }
   }
-  if (!runs.length) return;
+  if (!runs.length) return say(label, "slow phone", "slow", "did not finish loading within 60 seconds");
   const mid = (k) => runs.map((r) => r[k]).sort((a, b) => a - b)[Math.floor(runs.length / 2)];
   const m = { lcp: Math.round(mid("lcp")), cls: +mid("cls").toFixed(3), block: Math.round(mid("block")), js: Math.round(mid("js")) };
   facts.push(`${label}: on a slow phone, main content ${m.lcp} ms, layout shift ${m.cls}, blocked ${m.block} ms, script ${m.js} KB`);
-  const over = (v, max, text) => v > max && say(label, "slow phone", `${text} (limit ${max})`);
-  over(m.lcp, budget.lcp_ms, `main content appears after ${m.lcp} ms`);
-  over(m.cls, budget.cls, `the layout jumps by ${m.cls}`);
-  over(m.block, budget.blocking_ms, `scripts block taps for ${m.block} ms`);
-  over(m.js, budget.js_kb, `ships ${m.js} KB of script`);
+  const over = (kind, v, max, text) => v > max && say(label, "slow phone", kind, `${text} (limit ${max})`, v);
+  over("lcp", m.lcp, budget.lcp_ms, `main content appears after ${m.lcp} ms`);
+  over("cls", m.cls, budget.cls, `the layout jumps by ${m.cls}`);
+  over("block", m.block, budget.blocking_ms, `scripts block taps for ${m.block} ms`);
+  over("js", m.js, budget.js_kb, `ships ${m.js} KB of script`);
 }
 
 await browser.close();
-writeFileSync(`${out}/report.json`, JSON.stringify({ problems, facts }, null, 2));
-console.log(problems.length ? `${problems.length} problems:\n- ${problems.slice(0, 25).join("\n- ")}` : "No problems found.");
+writeFileSync(`${out}/report.json`, JSON.stringify({ problems: inOrder(problems), notes: inOrder(notes), facts }, null, 2));
+const [wrong, unsure] = [lines(problems), lines(notes)];
+console.log(wrong.length ? `${wrong.length} problems:\n- ${wrong.slice(0, 25).join("\n- ")}` : "No problems found.");
+if (unsure.length) console.log(`\nLook at these by hand:\n- ${unsure.slice(0, 12).join("\n- ")}`);
 console.log(`\nMeasured:\n- ${facts.join("\n- ")}\n\nScreenshots: ${out}`);
 process.exit(problems.length ? 1 : 0);

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Orders</title>
+<style>
+  body { font: 1rem/1.5 Georgia, serif; color: #1f2a24; background: #fff }
+  .fake { cursor: pointer; padding: 1rem } .cut { overflow: hidden } .cut div { width: 2000px; display: flex; justify-content: space-between }
+  @media (prefers-color-scheme: dark) { body { background: #111; color: #eee } .faint { color: #444 } }
+  @keyframes slide { to { transform: translateX(20px) } } .move { width: 6rem; animation: slide 1s infinite alternate }
+</style>
+</head>
+<body>
+<main>
+  <h1>Orders</h1>
+  <div class="fake">Delete order</div>
+  <div class="cut"><div><p>Total</p><p>Pay now</p></div></div>
+  <p class="faint">Lorem ipsum dolor sit amet</p>
+  <p class="move">Moving</p>
+</main>
+<script>console.error("Hydration failed")</script>
+</body>
+</html>

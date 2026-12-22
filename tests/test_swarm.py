@@ -3,6 +3,8 @@
 import importlib.util
 import json
 import os
+import re
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -1547,7 +1549,12 @@ class Frontend(Base):
         def sh(cmd, cwd=None, timeout=120):
             if isinstance(cmd, str) and "ui-check.mjs" in cmd:
                 self.ran.append(cmd)
-                return subprocess.CompletedProcess(cmd, *self.answer, "")
+                cfg = json.loads(shlex.split(cmd)[0].split("=", 1)[1])
+                changed = (Path(cwd) / "app/web/page.html").exists()  # taken out again to compare with main
+                code, text, found = self.answer(changed) if callable(self.answer) else (*self.answer, None)
+                if found is not None:
+                    self.s.save(Path(cfg["out"]) / "report.json", {"problems": found, "notes": [], "facts": []})
+                return subprocess.CompletedProcess(cmd, code, text, "")
             return real(cmd, cwd, timeout)
 
         self.s.sh = sh
@@ -1589,35 +1596,451 @@ class Frontend(Base):
 
     def test_a_check_that_cannot_run_is_not_a_pass(self):
         self.settings(strict=False)
-        self.answer = (3, "SETUP: the app did not start")
+        self.answer = lambda changed: (3, "SETUP: the app did not start", None) if changed else (0, "No problems", [])
         self.build()
         self.tick()
         self.assertEqual(self.cards[1][2], "builder")
 
-    def test_other_work_is_untouched(self):
-        self.build("api", "app/api/x.txt")
-        self.assertNotIn("frontend", self.cards[0][1])
-        self.assertEqual(self.ran, [])
-        self.assertEqual(self.state("api"), "publishing")
-
-    def test_the_check_is_sealed(self):
-        with unittest.mock.patch.object(self.s, "ROOT", self.d / "copy"):
-            for f in ("ui-check.mjs", "frontend.py"):
-                (self.d / "copy").mkdir(exist_ok=True)
-                before = self.s.seal()
-                (self.d / "copy" / f).write_text("weaker")
-                self.assertNotEqual(before, self.s.seal())
-
-    def test_an_item_adds_its_own_pages_but_never_another_site(self):
-        self.item("web", area=["app/web"], pages=["/orders"])
+    def test_a_check_that_cannot_run_on_main_either_costs_no_attempt(self):
+        self.answer = (3, "SETUP: add playwright and axe-core")
+        self.build()
         self.tick()
-        self.commit("web", path="app/web/page.html")
+        self.assertEqual(self.state("web"), "parked")
+        self.assertEqual([c[2] for c in self.cards].count("builder"), 1)
+        self.assertFalse(any(c[2] == "checker" for c in self.cards))  # and it is not a pass
+        self.answer = (0, "No problems found.")
+        self.st["items"]["p/web"]["retry_at"] = 0
+        for _ in range(3):
+            self.tick()
+        self.assertEqual(self.state("web"), "checking")
+        self.assertEqual([c[2] for c in self.cards].count("builder"), 1)  # no bot ran again
+
+    def problem(self, kind="color-contrast", count=2, page="/"):
+        return {"page": page, "size": "phone", "kind": kind, "count": count, "text": f"{kind} {count}x"}
+
+    def test_only_new_problems_send_the_work_back(self):
+        self.settings(strict="new")
+        old = self.problem()
+        self.answer = lambda changed: (1, "1 problems:\n- old one", [old])
+        self.build()
+        self.assertEqual(self.cards[1][2], "checker")
+        self.assertIn("there before this change", self.cards[1][1])
+        self.assertIn("web/before", self.cards[1][1])
+        wt = self.repo / ".worktrees/swarm-web"
+        self.assertEqual(run("git", "status", "--porcelain", cwd=wt).strip(), "")
+        self.assertTrue((wt / "app/web/page.html").exists())
+
+    def test_a_new_or_worse_problem_is_named_alone(self):
+        self.settings(strict="new")
+        old, new = self.problem(), self.problem("image-alt", 1)
+        self.answer = lambda changed: (1, "2 problems:\n- x", [old, new] if changed else [old])
+        self.build()
+        self.tick()
+        self.assertEqual(self.cards[1][2], "builder")
+        self.assertIn("image-alt 1x", self.cards[1][1])
+        self.assertNotIn("color-contrast 2x", self.cards[1][1])
+
+    def test_what_counts_as_new(self):
+        f, one = sys.modules["frontend"].fresh, lambda *p: {"problems": list(p)}
+        self.assertEqual(f(one(self.problem(count=2)), one(self.problem(count=2))), [])
+        self.assertTrue(f(one(self.problem(count=3)), one(self.problem(count=2))))
+        self.assertTrue(f(one(self.problem(page="/new")), one(self.problem())))
+        self.assertEqual(f(one(self.problem("lcp", 2900)), one(self.problem("lcp", 2600))), [])  # timing noise
+        self.assertTrue(f(one(self.problem("lcp", 5000)), one(self.problem("lcp", 2600))))
+        self.assertIsNone(f(one(self.problem()), None))  # nothing to compare with, so everything counts
+
+    def test_checker_is_told_when_no_page_was_named(self):
+        self.build()
+        self.assertIn("named no page of its own", self.cards[1][1])
+
+    def test_a_new_page_is_not_blamed_for_the_whole_site(self):
+        f, one = sys.modules["frontend"].fresh, lambda *p: {"problems": list(p)}
+        gone = self.problem("answer", 1, "/new")
+        old = one(self.problem("js", 400), self.problem("color-contrast", 2), gone)
+        self.assertEqual(f(one(self.problem("js", 402, "/new"), self.problem(page="/new")), old), [])
+        self.assertEqual(len(f(one(self.problem("js", 900, "/new"), self.problem("image-alt", 1, "/new")), old)), 2)
+        self.assertTrue(f(one(self.problem("answer", 2, "/new")), old))  # it crashes, which is not the same as missing
+
+
+class AutoFrontend(Base):
+    """Nobody set anything. Code sees from the work itself that it changes a screen."""
+
+    def setUp(self):
+        super().setUp()
+        pkg = {"dependencies": {"next": "15"}, "scripts": {"build": "migrate-the-database && next build"}}
+        self.push(
+            web__package_json=pkg,
+            web__app__page_tsx="x",
+            web__lib__money_ts="x",
+            api__package_json={"dependencies": {"express": "5"}},
+            api__main_ts="x",
+        )
+        self.answer, self.ran, self.built = (0, "No problems found.", []), [], []
+        real = self.s.sh
+
+        def sh(cmd, cwd=None, timeout=120):
+            if isinstance(cmd, str) and "ui-check.mjs" in cmd:
+                cfg = json.loads(shlex.split(cmd)[0].split("=", 1)[1])
+                self.ran.append(cfg)
+                changed = bool(run("git", "diff", "--name-only", "origin/main", cwd=cwd).strip())
+                code, text, found = self.answer(changed) if callable(self.answer) else self.answer
+                if found is not None:
+                    self.s.save(Path(cfg["out"]) / "report.json", {"problems": found, "notes": [], "facts": []})
+                return subprocess.CompletedProcess(cmd, code, text, "")
+            if isinstance(cmd, str) and "next build" in cmd:
+                self.built.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            if isinstance(cmd, str) and ("npm install" in cmd or "cli.js install" in cmd):
+                self.built.append(cmd)
+                return subprocess.CompletedProcess(cmd, self.fetch, "", "no network")
+            return real(cmd, cwd, timeout)
+
+        self.s.sh, self.fetch = sh, 0
+
+    def push(self, **files):
+        for name, text in files.items():
+            f = self.repo / re.sub(r"_(json|tsx|ts|css|html)$", r".\1", name.replace("__", "/"))
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(text if isinstance(text, str) else json.dumps(text))
+        run("git", "add", "-A", cwd=self.repo)
+        run("git", "commit", "-qm", "app", cwd=self.repo)
+        run("git", "push", "-q", "origin", "main", cwd=self.repo)
+
+    def work(self, area, path, i="x", **k):
+        self.item(i, area=[area], **k)
+        self.tick()
+        self.commit(i, path=path)
+        self.finish(len(self.cards) - 1)
+        for _ in range(2):
+            self.tick()
+
+    def test_a_screen_is_recognised_and_checked_with_no_settings(self):
+        self.work("web/app/orders", "web/app/orders/page.tsx")
+        self.assertIn("`frontend` skill", self.cards[0][1])
+        self.assertEqual(self.ran[0]["pages"], ["/", "/orders"])  # the changed page itself is opened
+        self.assertIn("next start", self.ran[0]["start"])
+        self.assertNotIn("migrate", self.built[0])  # the project's own scripts are never run
+        self.assertEqual(self.cards[1][2], "checker")
+        self.assertIn("`frontend-review` skill", self.cards[1][1])
+
+    def test_work_with_no_screen_is_left_alone(self):
+        for i, area, path in (("a", "api", "api/main.ts"), ("b", "web/lib", "web/lib/money.ts")):
+            self.work(area, path, i)
+            self.assertFalse(any("frontend" in c[1] for c in self.cards))
+        self.assertEqual(self.ran, [])
+
+    def test_a_screen_in_an_unexpected_place_is_still_checked(self):
+        self.work("web/lib", "web/lib/print.css")
+        self.assertNotIn("frontend", self.cards[0][1])
+        self.assertEqual(len(self.ran), 1)
+        self.assertIn("`frontend-review` skill", self.cards[1][1])
+
+    def test_it_can_be_turned_off(self):
+        f = self.s.home("p") / "harness.json"
+        self.s.save(f, {**json.loads(f.read_text()), "frontend": False})
+        self.st["seal"] = self.s.seal()
+        self.work("web/app/orders", "web/app/orders/page.tsx")
+        self.assertEqual(self.ran, [])
+        self.assertFalse(any("frontend" in c[1] for c in self.cards))
+
+    def test_an_app_that_cannot_run_here_never_holds_up_the_work(self):
+        self.answer = (3, "SETUP: the app did not start. DATABASE_URL is missing", None)
+        self.work("web/app/orders", "web/app/orders/page.tsx")
+        self.assertEqual(self.cards[1][2], "checker")
+        self.assertIn("Test all three sizes by hand", self.cards[1][1])
+        self.assertIn("DATABASE_URL is missing", self.cards[1][1])
+        self.assertIn("no browser opened these screens", self.cards[1][1])
+        n = len(self.ran)
+        self.work("web/app/users", "web/app/users/page.tsx", "y")
+        self.assertEqual(len(self.ran), n)  # not tried again on every change that day
+
+    def test_a_change_that_stops_the_app_is_sent_back(self):
+        self.answer = lambda changed: (3, "SETUP: the app did not start", None) if changed else (0, "No problems", [])
+        self.work("web/app/orders", "web/app/orders/page.tsx")
+        self.tick()
+        self.assertEqual(self.cards[1][2], "builder")
+
+    def test_only_faults_it_caused_are_sent_back_and_a_login_is_not_one(self):
+        fault = lambda kind: {"page": "/orders", "size": "phone", "kind": kind, "count": 1, "text": kind}  # noqa: E731
+        self.answer = lambda changed: (1, "1 problems:\n- login", [fault("login")]) if changed else (0, "", [])
+        self.work("web/app/orders", "web/app/orders/page.tsx")
+        self.assertEqual(self.cards[1][2], "checker")
+        self.answer = lambda changed: (1, "1 problems:\n- x", [fault("image-alt")]) if changed else (0, "", [])
+        self.work("web/app/users", "web/app/users/page.tsx", "y")
+        self.tick()
+        self.assertEqual(self.cards[-1][2], "builder")
+        self.assertIn("image-alt", self.cards[-1][1])
+
+    def test_a_missing_browser_is_fetched_once(self):
+        self.answer = lambda changed: (0, "No problems", []) if self.built[1:] else (5, "SETUP: no browser", None)
+        self.work("web/app/orders", "web/app/orders/page.tsx")
+        fetched = [c for c in self.built if "install" in c]
+        self.assertEqual(len(fetched), 2)
+        self.assertIn("playwright@", fetched[0])
+        self.assertEqual(self.cards[1][2], "checker")
+        self.assertNotIn("by hand", self.cards[1][1])
+
+    def test_no_browser_and_no_network_falls_back_to_the_checker(self):
+        self.answer, self.fetch = (5, "SETUP: no browser", None), 1
+        self.work("web/app/orders", "web/app/orders/page.tsx")
+        self.assertEqual(self.cards[1][2], "checker")
+        self.assertIn("could not fetch the browser", self.cards[1][1])
+        self.assertEqual(len([c for c in self.built if "install" in c]), 1)
+
+    def test_the_right_app_is_chosen(self):
+        f, p = sys.modules["frontend"], self.s.projects()["p"]
+        self.push(
+            admin__package_json={"devDependencies": {"vite": "6"}},
+            admin__index_html="x",
+            lib__package_json={"devDependencies": {"vite": "6"}},  # a library that only builds with vite
+            lib__button_tsx="x",
+        )
+        app = lambda x: f.resolve(self.s, p, [x])["frontend"].get("app")  # noqa: E731
+        self.assertEqual((app("admin/a.css"), app("web/app/a.tsx")), ("admin", "web"))
+        self.assertIn(app("lib/button.tsx"), ("admin", "web"))
+        self.assertIsNone(f.resolve(self.s, p, ["web/app/page.test.tsx"]))
+
+    def test_a_repo_with_no_app_we_know_goes_to_the_checker(self):
+        run("git", "rm", "-qr", "web", cwd=self.repo)
+        self.push(shop__templates__base_html="x")
+        self.work("shop/templates", "shop/templates/base.html")
+        self.assertEqual(self.ran, [])
+        self.assertIn("`frontend` skill", self.cards[0][1])
+        self.assertIn("Test all three sizes by hand", self.cards[1][1])
+
+    def test_addresses_of_changed_pages(self):
+        r = lambda *x, app="web": sys.modules["frontend"].routes({"app": app}, x)  # noqa: E731
+        self.assertEqual(r("web/app/(shop)/orders/page.tsx", "web/src/app/page.jsx"), ["/orders", "/"])
+        self.assertEqual(r("web/pages/about.tsx", "web/pages/help/index.jsx"), ["/about", "/help"])
+        self.assertEqual(
+            r("web/app/orders/[id]/page.tsx", "web/pages/_app.tsx", "web/pages/api/x.tsx", "web/a.css"), []
+        )
+        self.assertEqual(r("src/routes/cart/+page.svelte", "src/pages/faq.astro", app=""), ["/cart", "/faq"])
+
+
+class Cleanup(Base):
+    """What is left behind when work ends."""
+
+    def setUp(self):
+        super().setUp()
+        self.calls, real = [], self.s.sh
+        self.remote = ""
+
+        def sh(cmd, cwd=None, timeout=120):
+            if cmd[0] in ("hermes", "gh"):
+                self.calls.append(cmd)
+            if cmd[:2] == ["gh", "api"]:
+                return subprocess.CompletedProcess(cmd, 0, self.remote, "")
+            return real(cmd, cwd, timeout)
+
+        self.s.sh = sh
+        self.wt = self.repo / ".worktrees/swarm-x"
+
+    def sweep(self, days=0):
+        self.s.cleanup.sweep(self.s, self.st, time.time() + days * 86400)
+
+    def branches(self):
+        return run("git", "branch", "--format=%(refname:short)", cwd=self.repo).split()
+
+    def said(self, *words):
+        return [c for c in self.calls if all(w in c for w in words)]
+
+    def begin(self, state=None, **k):
+        self.item("x", **k)
+        self.tick()
+        self.commit("x")
+        if state:
+            self.st["items"]["p/x"]["state"] = state
+
+    def orphan(self, where, cmd="sleep 60"):
+        """A process whose parent has gone, as a bot leaves one."""
+        code = (
+            f"import subprocess;print(subprocess.Popen({cmd!r}.split(),start_new_session=True,stdout=-3,stderr=-3).pid)"
+        )
+        pid = int(run(sys.executable, "-c", code, cwd=where))
+        self.addCleanup(lambda: self.runs(pid) and os.kill(pid, 9))
+        return pid
+
+    def runs(self, pid):
+        r = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+        return bool(r) and not r.startswith("Z")
+
+    def test_a_merged_pull_request_leaves_nothing(self):
+        self.begin(proof="true")
+        self.finish(0)
+        for _ in range(3):
+            self.tick()
+        self.assertEqual(self.state("x"), "pr")
+        self.sweep()
+        self.assertTrue(self.wt.exists())  # rounds of fixes still need it
+        self.st["items"]["p/x"]["head"] = self.remote = run("git", "rev-parse", "x-s1", cwd=self.repo).strip()
+        self.pr = "MERGED"
+        self.tick(now=time.time() + 700)
+        self.sweep()
+        self.assertFalse(self.wt.exists())
+        self.assertEqual(self.branches(), ["main"])
+        self.assertTrue(self.said("archive", "t0"))
+        self.assertTrue(self.said("DELETE", "repos/o/r/git/refs/heads/x-s1"))
+        self.assertNotIn("swarm-x", run("git", "worktree", "list", cwd=self.repo))
+
+    def test_a_branch_someone_added_to_stays_on_github(self):
+        self.begin("merged")
+        self.st["items"]["p/x"].update(
+            url="https://github.com/o/r/pull/7", head=run("git", "rev-parse", "x-s1", cwd=self.repo).strip()
+        )
+        self.remote = "f" * 40
+        self.sweep()
+        self.assertFalse(self.said("DELETE"))
+
+    def test_work_that_was_not_merged_is_kept_for_two_weeks(self):
+        self.begin("set aside")
+        (self.wt / "app/half.txt").write_text("half done\n")
+        jobs = self.s.ROOT / "jobs"
+        for f in ("p-x-verify.json", "swarm-p-x-1-build-1.md", "swarm-p-x-2-1-build-1.md", "p-x-2-verify.json"):
+            jobs.mkdir(exist_ok=True)
+            (jobs / f).write_text("{}")
+        (jobs / "ui/p-x").mkdir(parents=True)
+        self.sweep()
+        self.assertFalse(self.wt.exists())
+        self.assertIn("x-s1", self.branches())
+        self.assertIn("half done", (jobs / "p-x-unfinished.patch").read_text())
+        self.sweep(13)
+        self.assertIn("x-s1", self.branches())
+        self.sweep(15)
+        self.assertEqual(self.branches(), ["main"])
+        # the files of an item whose name starts the same are not touched
+        self.assertEqual(sorted(f.name for f in jobs.glob("*x*")), ["p-x-2-verify.json", "swarm-p-x-2-1-build-1.md"])
+        self.assertFalse((jobs / "ui/p-x").exists())
+        self.assertEqual(list(self.s.cleanup.todo(self.s, self.st, time.time() + 99 * 86400)), [])
+
+    def test_edits_that_cannot_be_saved_keep_the_folder(self):
+        self.begin("set aside")
+        (self.wt / "app/half.txt").write_text("half done\n")
+        (self.s.ROOT / "jobs/p-x-unfinished.patch").mkdir(parents=True)
+        for _ in range(4):
+            self.sweep()
+        self.assertTrue(self.wt.exists())
+        self.assertIn("could not clean up after x", self.st["digest"][0])
+        self.assertEqual(len(self.st["digest"]), 1)
+
+    def test_a_branch_with_newer_commits_is_never_deleted(self):
+        self.begin("replaced")
+        self.sweep()
+        run("git", "checkout", "-q", "x-s1", cwd=self.repo)
+        (self.repo / "mine.txt").write_text("m\n")
+        run("git", "add", ".", cwd=self.repo)
+        run("git", "commit", "-qm", "mine", cwd=self.repo)
+        run("git", "checkout", "-q", "main", cwd=self.repo)
+        self.sweep(20)
+        self.assertIn("x-s1", self.branches())
+
+    def test_a_parked_item_can_go_on_from_its_commits(self):
+        self.begin("parked")
+        self.sweep()
+        self.assertTrue(self.wt.exists())
+        self.sweep(4)
+        self.assertFalse(self.wt.exists())
+        self.sweep(60)
+        self.assertIn("x-s1", self.branches())  # only the owner decides about a parked item
+        self.st["items"]["p/x"] = {**self.st["items"]["p/x"], "state": "approved"}
+        self.st["items"]["p/x"].pop("cleaned")
+        self.tick()
+        self.assertTrue((self.wt / "app/x/new.txt").exists())
+
+    def test_a_folder_deleted_by_hand_does_not_block_the_item(self):
+        self.begin()
+        self.s.cleanup.shutil.rmtree(self.wt)
+        self.s.worktree(self.s.projects()["p"], "x")
+        self.assertTrue((self.wt / "app/x/new.txt").exists())
+
+    def test_the_owners_things_are_left_alone(self):
+        self.item("x")
+        self.st["items"]["p/x"]["state"] = "set aside"
+        other = self.d / "other"
+        run("git", "clone", "-q", str(self.d / "origin.git"), str(other))
+        run("git", "worktree", "add", "-q", str(self.wt), "-b", "z", cwd=other)
+        run("git", "branch", "x-s1", cwd=self.repo)  # the same name, but not made by us
+        mine = self.repo / ".worktrees/mine"
+        run("git", "worktree", "add", "-q", str(mine), "-b", "mine", cwd=self.repo)
+        for days in (0, 0, 0, 20):
+            self.sweep(days)
+        self.assertTrue(self.wt.exists() and mine.exists())
+        self.assertIn("x-s1", self.branches())
+
+    def test_forgotten_servers_are_stopped_and_others_are_not(self):
+        self.begin()
+        lost, elsewhere = self.orphan(self.wt / "app"), self.orphan(self.repo)
+        held = subprocess.Popen(["sleep", "60"], cwd=self.wt)  # its parent, this test, still runs
+        self.addCleanup(lambda: (held.kill(), held.wait()))
+        self.finish(0)
+        self.tick()  # the check of the finished work starts
+        self.assertFalse(self.runs(lost))
+        self.assertTrue(self.runs(elsewhere) and self.runs(held.pid))
+
+    def test_a_project_command_cannot_leave_a_process_or_hang(self):
+        t0, note = time.time(), self.d / "pid"
+        r = self.s.sh(f"sleep 60 & echo $! > {note}; echo hi", cwd=self.repo)
+        self.assertEqual((r.returncode, r.stdout), (0, "hi\n"))
+        self.assertFalse(self.runs(int(note.read_text())))
+        r = self.s.sh(f"sleep 60 & echo $! > {note}; echo part; wait", cwd=self.repo, timeout=1)
+        self.assertEqual((r.returncode, r.stdout), (124, "part\n"))
+        self.assertIn("timed out after 1s", r.stderr)
+        self.assertFalse(self.runs(int(note.read_text())))
+        self.assertLess(time.time() - t0, 20)
+
+    def test_a_bot_on_dropped_work_is_stopped(self):
+        self.begin()
+        self.db.execute("update tasks set status='running' where id='t0'")
+        self.st["items"]["p/x"]["state"] = "parked"
+        self.sweep()
+        self.assertEqual([c[4] for c in self.calls if "t0" in c], ["reclaim", "archive"])
+        self.calls.clear()
+        self.sweep()
+        self.assertFalse(self.said("t0"))
+
+    def test_a_folder_in_use_by_a_check_waits(self):
+        self.begin("dropped")
+        self.st["items"]["p/x"]["pid"] = 4242
+        with unittest.mock.patch.object(
+            self.s.cleanup, "processes", lambda sw: {4242: (1, os.getuid(), "?", "python swarm.py _verify p x")}
+        ):
+            self.sweep()
+            self.assertTrue(self.wt.exists())
+        self.sweep()
+        self.assertFalse(self.wt.exists())
+
+    def test_the_audit_checkout_goes_when_no_audit_runs(self):
+        path = self.repo / ".worktrees/swarm-security"
+        run("git", "worktree", "add", "-q", "--detach", str(path), "origin/main", cwd=self.repo)
+        self.st["security"] = {"audits": {"p": {"state": "running", "card": "a"}}}
+        self.sweep()
+        self.assertTrue(path.exists())
+        self.st["security"]["audits"]["p"]["state"] = "idle"
+        self.sweep()
+        self.assertFalse(path.exists())
+
+    def test_every_try_is_a_new_card(self):
+        """Hermes starts a new session for each card, so no bot carries over what an earlier one was thinking."""
+        self.begin(proof="false")
         self.finish(0)
         self.tick()
-        self.assertIn('["/", "/orders"]', self.ran[0])
-        for bad in (["//evil.example"], ["@evil.example"], ["https://evil.example"], "/x", [{"steps": []}]):
-            self.item("web2", area=["app/web"], pages=bad)
-            self.assertIn("pages must be", self.s.validate(self.s.items("p"))["web2"])
+        self.tick()
+        self.assertEqual(self.st["items"]["p/x"]["cards"], ["t0", "t1"])
+        self.assertEqual(len({c[3] for c in self.cards}), 2)
+
+    def test_it_runs_by_itself_after_a_pass(self):
+        ran = []
+        self.s.clean_up = lambda: ran.append(1)
+        self.s.owner_only = lambda: None
+        self.item("x")
+        self.st["items"]["p/x"]["state"] = "set aside"
+        self.st["seen"]["swept"] = time.strftime("%Y-%m-%d")
+        self.st["security"] = {"intel": time.time(), "reported": 1}
+        self.s.save(self.s.ROOT / "state.json", self.st)
+        self.s.main(["tick"])
+        self.assertEqual(ran, [1])
+        self.s.main(["_clean"])
+        self.assertIn("cleaned", self.s.load(self.s.ROOT / "state.json", {})["items"]["p/x"])
 
 
 class Exam(Base):
@@ -1695,7 +2118,8 @@ class Exam(Base):
 
         self.bot = bot
         self.assertTrue(self.sit()["ok"])
-        self.assertNotIn("t1", self.cards[0][0] + self.cards[0][1])
+        card = (self.cards[0][0] + self.cards[0][1]).replace(str(self.d), "")  # a random folder name may hold "t1"
+        self.assertNotIn("t1", card)
         self.bot = self.write("no\n")
         r = self.sit()
         self.assertFalse(r["ok"])

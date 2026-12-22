@@ -13,6 +13,7 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import cleanup
 import security
 
 AREAS = [
@@ -407,8 +408,10 @@ def step(sw, st, now, room):
         c = sw.board_card("swarm-security", a["card"])
         if c and c["status"] in ("done", "review"):
             said += finish(sw, name, a, now)
+            cleanup.end_card(sw, "swarm-security", a["card"])
         elif not c or c["status"] in ("blocked", "triage", "archived", "scheduled") or now - a["started"] > 6 * 3600:
             a.update(state="idle", last=now - WEEK + 86400)
+            cleanup.end_card(sw, "swarm-security", a["card"])
             said.append(f"⚠️ {name} security audit stopped before finishing. It runs again tomorrow.")
     # one audit at a time, and only after the first news check so the briefing is not empty
     if room and (s.get("reported") or late) and not any(s["audits"][n]["state"] == "running" for n in projs):
