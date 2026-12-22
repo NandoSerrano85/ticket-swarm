@@ -1,0 +1,41 @@
+# Working on ticket-swarm
+
+Read this before changing code. [docs/architecture.md](docs/architecture.md) explains how it works, and [docs/roadmap.md](docs/roadmap.md) says what to build next.
+
+## Check your work
+```bash
+python3 -B tests/test_swarm.py
+python3 -B tests/test_install.py
+pip install ruff==0.17.8 && ruff check . && ruff format --check .
+```
+After a change to `ui-check.mjs`, also run `tests/test_ui.py`; its first lines say how. All must pass. GitHub runs them on macOS and Linux.
+
+## Rules
+- **Standard library only,** Python 3.9 and up. No new services or databases.
+- **Decisions belong in code.** Use a model only for what code cannot do.
+- **Tests come first.** Use temporary folders and fake `gh` and `hermes`. Never use the network, a model or the real `~/.hermes`.
+- **Existing projects keep working.** A new setting defaults to today's behaviour.
+- **Never loosen a safeguard:** the two-attempt limit, area locks, sealed files, the merge queue, owner-only commands, the clean environment for bot code, trusted authors, or the pause on usage limits.
+- **Never let a bot** approve its own work, edit its graders, or merge past a required review.
+- A new top-level `.py` file that decides, grades or merges goes in the list in `seal()`.
+- Commit subjects are imperative: "Add the live scoreboard".
+
+## Documents
+- Plain words and short sentences. Say what is built and what is planned.
+- Every outside claim cites a source in [docs/research.md](docs/research.md). Open the source before citing it.
+- Never state a result nobody measured.
+- A change in behaviour updates its page in the same pull request.
+
+## This repo is public
+No private code, names, paths, keys or exam tasks from a private repo.
+
+## Map
+| Path | What |
+|---|---|
+| `swarm.py` | State, scheduler, commands |
+| `intake.py`, `steps.py`, `exam.py`, `officer.py`, `memory.py`, `security.py`, `frontend.py`, `reports.py`, `upgrade.py` | One job each; see the architecture page |
+| `ui-check.mjs` | Browser check, the one file that needs Node. It uses the checked project's Playwright |
+| `staged/profiles/<bot>/SOUL.md` | A bot's instructions |
+| `skills/work-items/SKILL.md` | How items are written |
+| `skills/frontend*/` | How screens are built and checked |
+| `tests/` | Everything runs with fakes |

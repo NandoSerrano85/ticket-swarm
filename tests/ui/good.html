@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orders waiting for proof</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; font: 1rem/1.5 Georgia, serif; color: #1f2a24; background: #fbfcfa }
+  header, main { padding: 1rem; max-width: 60rem; margin: auto }
+  a, button { min-height: 44px; display: inline-flex; align-items: center }
+  button { font: inherit; padding: 0 1rem; color: #fff; background: #1d5c3f; border: 0; border-radius: 4px }
+  :focus-visible { outline: 3px solid #1d5c3f; outline-offset: 3px }
+  input { font: inherit; min-height: 44px; border: 1px solid #5f6f66; padding: 0 .5rem; width: 100%; max-width: 20rem; display: block }
+  .wide { overflow-x: auto } table { min-width: 36rem; border-collapse: collapse } td, th { text-align: left; padding: .5rem }
+  dialog { max-width: 90vw }
+</style>
+</head>
+<body>
+<header><nav aria-label="Main"><a href="/good">Orders</a></nav></header>
+<main>
+  <h1>2 orders need a proof</h1>
+  <form><label for="q">Find an order</label><input id="q" name="q" autocomplete="off"><p><button type="button" id="open">Send proof</button></p></form>
+  <div class="wide" tabindex="0" role="region" aria-label="Orders"><table><tr><th scope="col">Order</th><th scope="col">Customer</th></tr><tr><td>1042</td><td>Mara Whitlock</td></tr></table></div>
+  <dialog aria-labelledby="t"><h2 id="t">Send this proof?</h2><button id="close">Send proof</button></dialog>
+</main>
+<script>open_ = document.querySelector("dialog"); document.getElementById("open").onclick = () => open_.showModal(); document.getElementById("close").onclick = () => open_.close();</script>
+</body>
+</html>

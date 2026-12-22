@@ -36,6 +36,8 @@ Measured with `hermes prompt-size` on Hermes 0.19.0, with no web search key set.
 | checker | 78.3 KB | 50.9 KB | -35% |
 | officer | 42.5 KB | 42.5 KB | +0% |
 
+The builder was given image viewing afterwards, so that it can look at its own [screens](frontend.md). That added 0.9 KB, which is not in the table.
+
 ## What to do next
 
 In this order. The first two decide whether the rest is worth doing.
@@ -44,7 +46,7 @@ In this order. The first two decide whether the rest is worth doing.
 2. **Watch `swarm score` for two weeks.** Look first at work that never became a pull request, then at the costliest items.
 3. **Stop runaway runs.** Accuracy often peaks at middling cost, and the most expensive runs mostly repeat file views and edits [4]. Once you know your normal cost, end a run at about three times that and plan again. The builder's limit is 200 turns for every item, however small.
 4. **Run bots in a container.** This is the largest open risk. Bots run as you and can read your files. Hermes can run its terminal in Docker, with the network off if you like. The harness's own proofs and checks would have to move inside too, and Hermes does not record the folder for those sessions, so cost by item would need another key.
-5. **Let the checker see the screen.** It has browser tools, but nothing starts the app for it. A `serve` command in `harness.json` would do that.
+5. **Start the app for the checker.** For projects with [`frontend`](frontend.md) settings, it now gets screenshots at three sizes and the command that starts the app. It still has to start the app itself.
 6. **Test the tests more deeply on risky paths,** by making small faults in the changed lines and expecting a failure. Taking the change out shows that a test notices the change, not that it notices every mistake.
 
 ## Looked at and left out
