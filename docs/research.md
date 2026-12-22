@@ -12,9 +12,12 @@ Each design choice below is tied to its source. Sources were checked in December
 | Every item starts in a fresh session with all it needs on the card | New sessions remember nothing, so state has to live in files and commits. One feature per session was critical | [2] |
 | The builder never grades its own work | Agents tend to praise what they made. A separate evaluator is much easier to make skeptical | [3] |
 | Issues drive the work, each in its own workspace | Symphony runs one agent workspace per open ticket and skips blocked ones. In its design, people still review the results | [4] |
-| Few parallel builders by default | See "When not to use a swarm" | [5] |
+| No bot coordinates the others, and no shared file is used to claim work | Letting agents claim work through a shared file slowed 20 of them to the pace of one to three. One agent holding every role began stopping early and claiming to be done | [14] |
+| Bot instructions are mostly limits, not reminders | The same team found limits work better than instructions, for example "no partial implementations" | [14] |
+| Few parallel builders by default | See "When not to use a swarm" | [5] [15] |
 | Short rules and one focused skill | Skills raised average pass rates from 33.9% to 50.5%. Focused skills with up to three modules beat larger bundles | [6] |
 | A prompt change is kept only if neither exam set gets worse and one gets better | This is the acceptance rule from Self-Harness, which improved all nine model and benchmark pairs it tried | [7] |
+| Exam tasks come from real work, have a reference solution, run several times in a clean folder and include cases where the right answer is to stop | These are the main recommendations in Anthropic's guide to agent evals | [13] |
 | Bots cannot edit exams, graders or limits, and a change to them stops everything | Self-improving agents were found tampering with their own harness consistently, and the edits often survived in the best version | [8] |
 | The security officer has no web, browser or shell tools | An agent should not combine untrusted input, private data, and a way to act or send data out | [9] |
 | Security areas on the officer's checklist | Based on the current OWASP list | [10] |
@@ -24,15 +27,33 @@ Each design choice below is tied to its source. Sources were checked in December
 
 - **Merging without a person.** With `"review": false`, a builder reads issue text, sees private code and changes main. That is all three properties in [9], which calls for supervision or another reliable check in that case. Limiting who can write requests, the scan, the checker and your CI reduce the risk. They do not remove it. This is why `review` is on by default.
 - **Cost limit.** The rule in [7] compares pass counts only. This project also rejects a change that raises cost per solved task by more than 20%. That number is our choice, not a finding.
+- **A merge queue.** Cursor removed a central integrator because every change from hundreds of workers had to pass through it. It also found that demanding a perfect state at every commit slowed the whole system [14]. This project keeps a strict queue per repo, because it runs a handful of builders and main may deploy. Expect it to become the bottleneck if you scale up.
+- **Path checks in exams.** The advice in [13] is to grade the result, not the steps. This project follows it, except that touching something off limits fails the run.
 - **Our own numbers.** Two attempts, five failures before a pause, a queue of eight, 12 notes per card and 60 exam runs a week are starting points. Change them when your results say so.
+
+## Frontend work
+
+These sources shaped the [frontend](frontend.md) skills and check.
+
+- **The target is WCAG 2.2 level AA.** It is the current W3C recommendation. Conformance is judged on full pages, on every version of a page for different screen sizes, and on whole processes such as a checkout [17].
+- **Failing it is normal.** In 2026 WebAIM found detectable failures on 95.9% of the top million home pages. The most common were low contrast, missing alternative text and missing form labels. Pages using ARIA had more errors on average than pages without it, although that does not show ARIA caused them [18]. So the skill puts native elements first. The W3C's own pattern guide says no ARIA is better than bad ARIA [19].
+- **Tools are not enough.** W3C says evaluation tools can help but cannot decide whether a site is accessible [20]. A tool maker's study of its own audits put automatic detection at 57% of issues by count [21]. The rest is why the checker tests by hand and why the docs do not promise compliance.
+- **The speed limits are the "good" thresholds for Core Web Vitals:** main content in 2.5 s, response in 200 ms and layout shift of 0.1, for three quarters of visits. Response time cannot be measured without a real user, so the check uses blocking time instead, as the source suggests [22]. The 300 KB script limit is our own starting point.
+- **Generic design is a known habit of models.** Anthropic describes models drifting to the most common choices, such as Inter and purple gradients, when nobody gives direction, and reports better results from a short skill [23]. That is a vendor's account, not a controlled test. The written brief is our answer to the same problem.
 
 ## When not to use a swarm
 
 A study of more than 1,100 runs found that teams of eight usually finished about six times sooner than one agent on the same token budget, but scored about 7% lower at 8 million tokens. Teams of 16 and 32 did no better than eight in the setup where they were tried. With a larger budget, one agent restarted in fresh sessions scored 97.0%, ahead of the best teams at 93.2% [5].
 
+An earlier study of 180 agent setups points the same way. Every multi-agent design it tested did 39% to 70% worse on step-by-step reasoning tasks, while work that splits cleanly gained [15].
+
 So parallel builders buy time, not quality. If your work is one long chain, set `max_builders` to 1. You still get the fresh sessions, checks and separate checker.
 
 Harness parts also go stale. Each one assumes something the model cannot do alone, and in one long-running app build the evaluator paid for itself only on tasks beyond what the model could reliably do by itself [3]. Use the [exams](exams.md) to find out which parts still help you.
+
+## Related work
+
+Harbor [16] is a more general way to package and run agent tasks, usually in containers. This project has its own small runner because it grades the installed Hermes bots on the same cards they get in real work.
 
 ## Not shown yet
 
@@ -52,3 +73,24 @@ There are no published results for this project. Nothing here claims it beats a 
 10. [OWASP Top 10:2025](https://top10.owasp.org/2025/0x00_2025-Introduction/), OWASP Foundation.
 11. [OSV batch query API](https://google.github.io/osv.dev/post-v1-querybatch/), OSV.
 12. [Known Exploited Vulnerabilities catalog data](https://github.com/cisagov/kev-data), CISA.
+13. Mikaela Grace, Jeremy Hadfield, Rodrigo Olivares and Jiri De Jonghe, [Demystifying evals for AI agents](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents), Anthropic, 9 January 2026.
+14. Wilson Lin, [Towards self-driving codebases](https://cursor.com/blog/self-driving-codebases), Cursor, 5 February 2026.
+15. Yubin Kim et al., [Towards a Science of Scaling Agent Systems](https://arxiv.org/abs/2512.08296), arXiv:2512.08296, December 2025. Summary: [Google Research](https://research.google/blog/towards-a-science-of-scaling-agent-systems-when-and-why-agent-systems-work/).
+16. [Task structure](https://docs.harborframework.com/tasks/overview), Harbor documentation.
+17. [Web Content Accessibility Guidelines (WCAG) 2.2](https://www.w3.org/TR/WCAG22/), W3C Recommendation, 12 December 2024.
+18. [The WebAIM Million](https://webaim.org/projects/million/), WebAIM, 2026 report.
+19. [Read Me First](https://www.w3.org/WAI/ARIA/apg/practices/read-me-first/), ARIA Authoring Practices Guide, W3C.
+20. [Selecting Web Accessibility Evaluation Tools](https://www.w3.org/WAI/test-evaluate/tools/selecting/), W3C Web Accessibility Initiative.
+21. [Automated Testing Study Identifies 57 Percent of Digital Accessibility Issues](https://www.deque.com/blog/automated-testing-study-identifies-57-percent-of-digital-accessibility-issues), Deque, 10 March 2021.
+22. [Web Vitals](https://web.dev/articles/vitals), web.dev, Google.
+23. [Improving frontend design through Skills](https://claude.com/blog/improving-frontend-design-through-skills), Anthropic, 12 November 2025.
+24. Xiaonan Xu and Wenjing Wu, [Validation Evidence in LLM Repair Agents](https://arxiv.org/abs/2607.28871), arXiv:2607.28871, July 2026.
+25. Ramtin Ehsani et al., [Where Do AI Coding Agents Fail?](https://arxiv.org/abs/2601.15195), arXiv:2601.15195, January 2026.
+26. Parker Whitfill, Cheryl Wu, Joel Becker and Nate Rush, [Many SWE-bench-Passing PRs Would Not Be Merged into Main](https://metr.org/notes/2026-03-10-many-swe-bench-passing-prs-would-not-be-merged-into-main/), METR, 10 March 2026.
+27. Longju Bai et al., [How Do AI Agents Spend Your Money?](https://arxiv.org/abs/2604.22750), arXiv:2604.22750, April 2026.
+28. Ziqian Zhong, Aditi Raghunathan and Nicholas Carlini, [ImpossibleBench](https://arxiv.org/abs/2510.20270), arXiv:2510.20270, October 2025.
+29. [Quantifying infrastructure noise in agentic coding evals](https://www.anthropic.com/engineering/infrastructure-noise), Anthropic.
+30. Shubham Gandhi et al., [An Empirical Study on Strong-Weak Model Collaboration for Repo-level Code Generation](https://arxiv.org/abs/2505.20182), arXiv:2505.20182, May 2025.
+31. Thibaud Gloaguen et al., [Evaluating AGENTS.md](https://arxiv.org/abs/2602.11988), arXiv:2602.11988, February 2026.
+32. Jai Lal Lulla et al., [On the Impact of AGENTS.md Files on the Efficiency of AI Coding Agents](https://arxiv.org/abs/2601.20404), arXiv:2601.20404, January 2026.
+33. Kristen Pereira et al., [CR-Bench-v2](https://arxiv.org/abs/2611.02566), arXiv:2611.02566, November 2026.

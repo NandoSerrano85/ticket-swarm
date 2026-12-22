@@ -30,5 +30,6 @@ The first five fields are required. In a project with several repos, `"repo"` is
 
 - **refactor** (optional): `true` when behaviour must stay the same, so the proof passes before and after. Never use it to get round a weak proof.
 - **notes** (optional): decisions, and where to start: files, functions and a test to copy.
+- **pages** (optional, only for screens): what the browser check should open besides the project's usual pages. Give a path, or a path with steps that reach a state: `["/orders", {"path": "/orders", "name": "delete dialog", "steps": [{"click": "text=Delete"}]}]`. Steps are `click`, `fill` (`["#email", "a@example.com"]`), `press` and `wait`. The page must open without a real account or real data.
 
 Never change an item once it has been planned; it will stop. For a follow-up, write a new item with a new id.

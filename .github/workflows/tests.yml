@@ -21,3 +21,13 @@ jobs:
       - run: python -B tests/test_swarm.py
       - run: python -B tests/test_install.py
       - run: pip install ruff==0.17.8 && ruff check . && ruff format --check .
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: mkdir -p "$RUNNER_TEMP/ui" && cd "$RUNNER_TEMP/ui" && npm init -y && npm install playwright axe-core@4.14.1 && npx playwright install --with-deps chromium
+      - run: UI_MODULES="$RUNNER_TEMP/ui" python3 -B tests/test_ui.py

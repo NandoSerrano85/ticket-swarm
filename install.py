@@ -53,9 +53,9 @@ BOTS = {
 # Every tool a bot has is sent with every call, so each gets only what its job needs. Hermes adds the task board itself.
 TOOLS = {
     "planner": "file, terminal, web, skills, todo",
-    "builder": "file, terminal, web, todo",
-    "senior": "file, terminal, web, todo",
-    "checker": "file, terminal, web, browser, vision, todo",
+    "builder": "file, terminal, web, skills, vision, todo",
+    "senior": "file, terminal, web, skills, vision, todo",
+    "checker": "file, terminal, web, browser, skills, vision, todo",
     "officer": "file, kanban, skills, todo",  # no internet, no shell: it reads private code
 }
 
@@ -170,7 +170,7 @@ def main(a):
 
     ROOT.mkdir(parents=True)
     os.chmod(ROOT, 0o700)
-    for f in [*HERE.glob("*.py"), HERE / "measure.sh", HERE / "README.md"]:
+    for f in [*HERE.glob("*.py"), HERE / "measure.sh", HERE / "ui-check.mjs", HERE / "README.md"]:
         if f.name != "install.py":
             shutil.copy2(f, ROOT / f.name)
     for d in ("skills", "security", "tests", "evals", "staged"):

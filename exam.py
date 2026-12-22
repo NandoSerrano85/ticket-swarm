@@ -63,7 +63,7 @@ def version(sw):
         h.update("".join(re.findall(r"^\s+(?:default|reasoning_effort|max_turns):.*$", c, re.M)).encode())
     for f in [
         *sorted(sw.ROOT.glob("skills/**/*.md")),
-        *(sw.ROOT / f for f in ("swarm.py", "memory.py", "steps.py", "security.py")),
+        *(sw.ROOT / f for f in ("swarm.py", "memory.py", "steps.py", "security.py", "frontend.py", "ui-check.mjs")),
     ]:
         h.update(f.read_bytes() if f.exists() else b"-")
     return h.hexdigest()[:10]
