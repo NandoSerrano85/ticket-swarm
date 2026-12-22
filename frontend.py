@@ -31,7 +31,7 @@ def for_builder(sw, p, project, i, it, wt):
         return ""
     name, there = brief(p, wt)
     text = (
-        f"\nThis changes what people see. Read {sw.ROOT}/skills/frontend/SKILL.md before you start and meet its bar.\n"
+        "\nThis changes what people see. Load the `frontend` skill before you start and meet its bar.\n"
         + f"Design brief: {name}"
         + ("" if there else ". It does not exist yet, so take the look from the existing screens")
         + ".\n"
@@ -51,7 +51,7 @@ def for_checker(sw, p, project, i, it, wt, notes):
         return ""
     name, there = brief(p, wt)
     return (
-        f"\nThis changes what people see. Read {sw.ROOT}/skills/frontend-review/SKILL.md and follow it.\n"
+        "\nThis changes what people see. Load the `frontend-review` skill and follow it.\n"
         + (f"Design brief: {name}\n" if there else "There is no design brief. Compare with the existing screens.\n")
         + f"Screenshots at three sizes, if the check ran: {shots(sw, project, i)}\n"
         + (f"To open the app: {p['frontend']['start']}\n" if p["frontend"].get("start") else "")
