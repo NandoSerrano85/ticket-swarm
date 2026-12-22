@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -1547,7 +1548,12 @@ class Frontend(Base):
         def sh(cmd, cwd=None, timeout=120):
             if isinstance(cmd, str) and "ui-check.mjs" in cmd:
                 self.ran.append(cmd)
-                return subprocess.CompletedProcess(cmd, *self.answer, "")
+                cfg = json.loads(shlex.split(cmd)[0].split("=", 1)[1])
+                changed = (Path(cwd) / "app/web/page.html").exists()  # taken out again to compare with main
+                code, text, found = self.answer(changed) if callable(self.answer) else (*self.answer, None)
+                if found is not None:
+                    self.s.save(Path(cfg["out"]) / "report.json", {"problems": found, "notes": [], "facts": []})
+                return subprocess.CompletedProcess(cmd, code, text, "")
             return real(cmd, cwd, timeout)
 
         self.s.sh = sh
@@ -1589,10 +1595,119 @@ class Frontend(Base):
 
     def test_a_check_that_cannot_run_is_not_a_pass(self):
         self.settings(strict=False)
-        self.answer = (3, "SETUP: the app did not start")
+        self.answer = lambda changed: (3, "SETUP: the app did not start", None) if changed else (0, "No problems", [])
         self.build()
         self.tick()
         self.assertEqual(self.cards[1][2], "builder")
+
+    def test_a_check_that_cannot_run_on_main_either_costs_no_attempt(self):
+        self.answer = (3, "SETUP: add playwright and axe-core")
+        self.build()
+        self.tick()
+        self.assertEqual(self.state("web"), "parked")
+        self.assertEqual([c[2] for c in self.cards].count("builder"), 1)
+        self.assertFalse(any(c[2] == "checker" for c in self.cards))  # and it is not a pass
+        self.answer = (0, "No problems found.")
+        self.st["items"]["p/web"]["retry_at"] = 0
+        for _ in range(3):
+            self.tick()
+        self.assertEqual(self.state("web"), "checking")
+        self.assertEqual([c[2] for c in self.cards].count("builder"), 1)  # no bot ran again
+
+    def problem(self, kind="color-contrast", count=2, page="/"):
+        return {"page": page, "size": "phone", "kind": kind, "count": count, "text": f"{kind} {count}x"}
+
+    def test_only_new_problems_send_the_work_back(self):
+        self.settings(strict="new")
+        old = self.problem()
+        self.answer = lambda changed: (1, "1 problems:\n- old one", [old])
+        self.build()
+        self.assertEqual(self.cards[1][2], "checker")
+        self.assertIn("there before this change", self.cards[1][1])
+        self.assertIn("web/before", self.cards[1][1])
+        wt = self.repo / ".worktrees/swarm-web"
+        self.assertEqual(run("git", "status", "--porcelain", cwd=wt).strip(), "")
+        self.assertTrue((wt / "app/web/page.html").exists())
+
+    def test_a_new_or_worse_problem_is_named_alone(self):
+        self.settings(strict="new")
+        old, new = self.problem(), self.problem("image-alt", 1)
+        self.answer = lambda changed: (1, "2 problems:\n- x", [old, new] if changed else [old])
+        self.build()
+        self.tick()
+        self.assertEqual(self.cards[1][2], "builder")
+        self.assertIn("image-alt 1x", self.cards[1][1])
+        self.assertNotIn("color-contrast 2x", self.cards[1][1])
+
+    def test_what_counts_as_new(self):
+        f, one = sys.modules["frontend"].fresh, lambda *p: {"problems": list(p)}
+        self.assertEqual(f(one(self.problem(count=2)), one(self.problem(count=2))), [])
+        self.assertTrue(f(one(self.problem(count=3)), one(self.problem(count=2))))
+        self.assertTrue(f(one(self.problem(page="/new")), one(self.problem())))
+        self.assertEqual(f(one(self.problem("lcp", 2900)), one(self.problem("lcp", 2600))), [])  # timing noise
+        self.assertTrue(f(one(self.problem("lcp", 5000)), one(self.problem("lcp", 2600))))
+        self.assertIsNone(f(one(self.problem()), None))  # nothing to compare with, so everything counts
+
+    def test_checker_is_told_when_no_page_was_named(self):
+        self.build()
+        self.assertIn("named no page of its own", self.cards[1][1])
+
+    def test_settings_are_found_in_the_repo(self):
+        def app(**files):
+            for name, text in files.items():
+                f = self.repo / name.replace("__", "/")
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_text(text if isinstance(text, str) else json.dumps(text))
+            run("git", "add", "-A", cwd=self.repo)
+            run("git", "commit", "-qm", "app", cwd=self.repo)
+            run("git", "push", "-q", "origin", "main", cwd=self.repo)
+            return sys.modules["frontend"].suggest(self.s, self.repo)
+
+        dev = {"playwright": "1", "axe-core": "4"}
+        got, setup, need = app(
+            **{
+                "package.json": {"scripts": {"start": "turbo start"}},
+                "pnpm-lock.yaml": "",
+                "web__package.json": {
+                    "scripts": {"start": "next start", "build": "next build"},
+                    "dependencies": {"next": "1"},
+                    "devDependencies": dev,
+                },
+                "web__page.tsx": "x",
+                "api__package.json": {"scripts": {"start": "node api.js"}},
+            }
+        )
+        self.assertEqual((got["paths"], got["strict"]), (["web"], "new"))
+        self.assertEqual(got["start"], "pnpm -C web run start --port {port}")
+        self.assertEqual((got["build"], setup, need), ("pnpm -C web run build", "pnpm install --frozen-lockfile", ""))
+        run("git", "rm", "-q", "pnpm-lock.yaml", cwd=self.repo)
+        got, setup, need = app(
+            **{
+                "web__package.json": {"scripts": {"preview": "vite preview"}, "devDependencies": {"vite": "1"}},
+                "web__package-lock.json": "{}",
+            }
+        )
+        self.assertEqual(got["start"], "npm --prefix web run preview -- --port {port} --host 127.0.0.1")
+        self.assertEqual(setup, "npm --prefix web ci")
+        self.assertIn("install -D playwright axe-core", need)
+        run("git", "rm", "-qr", "web", "api", cwd=self.repo)
+        got, setup, _ = app(
+            **{
+                "package.json": {"scripts": {"start": "node s.js"}},
+                "src__a.css": "x",
+                "index.html": "x",
+                "yarn.lock": "",
+            }
+        )
+        self.assertEqual((got["paths"], got["start"]), (["index.html", "src"], "yarn run start"))
+        touches = sys.modules["frontend"].touches
+        self.assertTrue(touches(self.s, {"frontend": got}, ["src/new.css"]))
+        self.assertFalse(touches(self.s, {"frontend": got}, ["README.md"]))
+        self.assertTrue(touches(self.s, {"frontend": {"paths": ["."]}}, ["src/new.css"]))
+
+    def test_only_the_owner_can_set_it_up(self):
+        with self.assertRaises(SystemExit):
+            self.s.main(["ui", "p", "--setup"])
 
     def test_other_work_is_untouched(self):
         self.build("api", "app/api/x.txt")
@@ -1695,7 +1810,8 @@ class Exam(Base):
 
         self.bot = bot
         self.assertTrue(self.sit()["ok"])
-        self.assertNotIn("t1", self.cards[0][0] + self.cards[0][1])
+        card = (self.cards[0][0] + self.cards[0][1]).replace(str(self.d), "")  # a random folder name may hold "t1"
+        self.assertNotIn("t1", card)
         self.bot = self.write("no\n")
         r = self.sit()
         self.assertFalse(r["ok"])

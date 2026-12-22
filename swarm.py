@@ -19,6 +19,7 @@
   swarm.py upgrade                   owner only: test and install the newest version of this system; --back undoes it
   swarm.py exam check|run|results|compare   test the bots on real past work; see exam.py
   swarm.py ui <project> <id>         check one item's screens for accessibility, size, speed and focus
+  swarm.py ui <project> [--setup]    owner only: try the browser check on main; --setup finds and saves the settings
   swarm.py tickets <project>         which ticket files can start now, and what holds up the rest
   swarm.py score [project]           results so far, per project
   swarm.py tick [--dry-run]          one scheduler pass (run by cron every 2 minutes)
@@ -1124,7 +1125,12 @@ def main(a):
         )
     if cmd == "exam":
         return exam.command(sys.modules[__name__], a[1:])
-    if cmd == "ui":  # a builder may run this on its own item
+    if cmd == "ui" and (len(a) == 2 or a[2] == "--setup"):  # slow, so it runs before the lock is taken
+        owner_only()
+        found = frontend.trial(sys.modules[__name__], a[1], "--setup" in a)
+        if not found:
+            return None
+    elif cmd == "ui":  # a builder may run this on its own item
         it = items(a[1])[a[2]]
         p = at(json.loads((home(a[1]) / "harness.json").read_text()), it)
         if not p.get("frontend"):
@@ -1193,6 +1199,7 @@ def main(a):
         "on",
         "off",
         "upgrade",
+        "ui",
     ):
         sys.exit(f"unknown command: {cmd}")
     owner_only()
@@ -1253,6 +1260,12 @@ def main(a):
         h = json.loads((home(a[1]) / "harness.json").read_text())
         save(home(a[1]) / "harness.json", {**h, "enabled": cmd == "on"})
         print(f"Building is {cmd} for {a[1]}")
+    elif cmd == "ui":
+        h = json.loads((home(a[1]) / "harness.json").read_text())
+        for name, extra in found.items():
+            (h["repos"][name] if name else h).update(extra)
+        save(home(a[1]) / "harness.json", h)
+        print("Saved. Changes to these screens are checked from now on.")
     elif cmd == "new":
         new_project(a[1], a[2] if len(a) > 2 else "")
     elif cmd == "approve":

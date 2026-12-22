@@ -8,7 +8,7 @@ python3 -B tests/test_swarm.py
 python3 -B tests/test_install.py
 pip install ruff==0.17.8 && ruff check . && ruff format --check .
 ```
-After a change to `ui-check.mjs`, also run `tests/test_ui.py`; its first lines say how. All must pass. GitHub runs them on macOS and Linux.
+After a change to `ui-check.mjs` or `frontend.py`, also run `tests/test_ui.py`; its first lines say how. All must pass. GitHub runs them on macOS and Linux.
 
 ## Rules
 - **Standard library only,** Python 3.9 and up. No new services or databases.

@@ -23,9 +23,20 @@ Every page is opened at 360, 768 and 1440 px.
 | Keyboard | focus cannot be seen, is covered by something, or gets stuck |
 | Screens | the page scrolls sideways at any size, or at 320 px |
 | Speed | on a slow phone, main content takes over 2.5 s, layout shift is over 0.1, scripts block for over 200 ms, or over 300 KB of script is sent |
-| Errors | the page does not answer, or a script fails |
+| Errors | the page does not answer, a script fails, or one of the site's own scripts, styles, images or fonts is missing |
+| Wrong page | the page sent the check to a sign-in screen instead |
 
-The slow phone is a 4x slower processor on a slow connection, and the middle of three runs counts. These are lab numbers. They catch mistakes early, but only measurements from real visitors show what people get.
+The slow phone is a 4x slower processor on a slow connection, and the middle of three runs counts. Content that arrives late, such as data the page fetches, counts as main content. These are lab numbers. They catch mistakes early, but only measurements from real visitors show what people get.
+
+## What it points out
+
+Some faults are only likely, so the check never rejects them. It lists them for the builder and the checker to look at:
+
+- something looks clickable but cannot be reached by keyboard
+- content is cut off at the side
+- text is too faint when the system asks for a dark theme
+- placeholder text, or movement that ignores the "less motion" setting
+- an error in the browser console, or a redirect to another page
 
 It also saves a screenshot of every page at every size, and lists fonts, text sizes, colours, corners and gradients. Those are facts for the checker, never a reason to reject by themselves.
 
@@ -33,7 +44,15 @@ A builder can run the same check with `swarm ui <project> <item>`. The check and
 
 ## Turn it on
 
-Add this to the project's `harness.json`, or to one repo in `repos`. Without it nothing changes.
+```
+swarm ui <project> --setup
+```
+
+This reads the settings from the repo's own files, tries them on a fresh checkout of main, and saves them only if the check runs. It also finds the project's `setup` command if there is none. If the app still needs `playwright` and `axe-core`, it prints the command to add them and saves nothing. It knows npm, pnpm and Yarn 1, apps with a `start` script, and Vite and Astro apps with a `preview` script.
+
+Look at the saved `pages` afterwards. It starts with only `/`, and the check sees only the pages you list. Later, `swarm ui <project>` tries the saved settings again.
+
+To write the settings by hand, add this to the project's `harness.json`, or to one repo in `repos`. Without it nothing changes.
 
 ```json
 "frontend": {
@@ -42,7 +61,8 @@ Add this to the project's `harness.json`, or to one repo in `repos`. Without it 
   "modules": "web",
   "build": "pnpm -C web build",
   "start": "pnpm -C web start --port {port}",
-  "pages": ["/", {"path": "/orders", "name": "delete dialog", "steps": [{"click": "text=Delete"}]}]
+  "pages": ["/", {"path": "/orders", "name": "delete dialog", "steps": [{"click": "text=Delete"}]}],
+  "strict": "new"
 }
 ```
 
@@ -54,13 +74,15 @@ Add this to the project's `harness.json`, or to one repo in `repos`. Without it 
 | `build`, `start` | how to run the real build. `{port}` is filled in. They run without secrets |
 | `pages` | what to open on every change. Work items can add their own |
 | `budget` | changes the limits: `lcp_ms`, `cls`, `blocking_ms`, `js_kb` |
-| `strict` | `false` reports problems to the checker instead of rejecting. For an app that already has problems |
+| `strict` | `true` rejects every problem, and is the default. `"new"` rejects only problems the change caused or made worse. `false` reports problems to the checker instead of rejecting |
 | `browser` | path to Chrome, if Playwright's own is not installed |
 | `minutes`, `wait` | time limit for the check (10 minutes), and for the app to start (120 seconds) |
 
-Then, in the app's repo: `pnpm add -D playwright axe-core && npx playwright install chromium`.
+If you wrote them by hand, then in the app's repo: `pnpm add -D playwright axe-core && npx playwright install chromium`.
 
-**An app with old problems:** start with `"strict": false`, put the reported problems in as work, and remove the setting when they are fixed. Otherwise every change fails for faults it did not cause.
+**An app with old problems:** use `"strict": "new"`, which `--setup` chooses. When the check finds something, code takes the change out, runs the check again and compares. Only what is new, or clearly worse, sends the work back. The checker sees the rest, with screenshots from before and after. This takes about twice as long, and only when there are problems. Put the old ones in as work, then remove the setting. If a change fixes one fault and adds another of the same kind on the same page, the count is the same and the new one is not noticed.
+
+**If the check cannot start,** code tries it without the change. If it fails on main too, the item waits and the builder loses no attempt.
 
 **Pages behind a login** need a way in that uses test data only, such as a seeded demo mode or a component gallery. The check never signs in with a real account.
 

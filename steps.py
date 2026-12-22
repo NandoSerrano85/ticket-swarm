@@ -164,7 +164,10 @@ def do_verify(sw, project, i):
             break
     ui, seen = frontend.touches(sw, p, files), ""
     if not why and ui:
-        why, seen = frontend.run(sw, p, project, i, it, wt)
+        clean = not sw.git(wt, "status", "--porcelain").stdout.strip()
+        why, seen, broken = frontend.verify(
+            sw, p, project, i, it, wt, (lambda f: undone(sw, wt, fork, files if f is None else f)) if clean else None
+        )
         tail = seen if why else tail
     if not why and p.get("dependency_check") and any(security.DEPS.search(f) for f in files):
         r = sw.sh(p["dependency_check"], cwd=wt, timeout=300)

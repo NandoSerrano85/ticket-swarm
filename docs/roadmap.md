@@ -9,7 +9,7 @@ What exists, what comes next, and how we will know each piece is done.
 - Projects with several repos
 - Security scan on every change, weekly audits, and daily dependency checks
 - Notes per project
-- Browser check and skills for frontend work
+- Browser check and skills for frontend work, with one command to set it up
 - Exam runner with fairness checks, cheat detection and resume
 - A check that each proof fails when the change is taken out
 - Fixes for failed CI, conflicts and `/swarm` comments on an open pull request
