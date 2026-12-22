@@ -3,9 +3,7 @@
 Needs Playwright and axe-core: UI_MODULES=<folder with node_modules> [UI_BROWSER=<chrome>] python3 -B tests/test_ui.py
 """
 
-import contextlib
 import importlib.util
-import io
 import json
 import os
 import shutil
@@ -91,7 +89,7 @@ class Browser(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("UI_MODULES"), "set UI_MODULES to run the browser tests")
 class WholeProject(unittest.TestCase):
-    """A real app in a real repo, from setup to a finished check. Only the bots are missing."""
+    """A real app in a real repo, with no frontend settings. Only the bots are missing."""
 
     def git(self, *a, cwd=None):
         return subprocess.run(["git", *a], cwd=cwd or self.repo, check=True, capture_output=True, text=True).stdout
@@ -120,15 +118,11 @@ class WholeProject(unittest.TestCase):
         (web / "package.json").write_text(
             json.dumps(
                 {
-                    "scripts": {
-                        "start": "node server.mjs",
-                        "build": "mkdir -p dist && cp page.html dist/ && date > stamp",
-                    },
-                    "devDependencies": {"playwright": "1", "axe-core": "4"},
+                    "devDependencies": {"vite": "6"},
                 }
             )
         )
-        (web / "package-lock.json").write_text("{}")
+        (web / "build.sh").write_text("mkdir -p dist && cp index.html dist/page.html && date > stamp\n")
         (web / "stamp").write_text("a tracked file that every build rewrites")
         (web / "server.mjs").write_text(
             "import { createServer } from 'node:http'; import { readFileSync } from 'node:fs';\n"
@@ -136,24 +130,21 @@ class WholeProject(unittest.TestCase):
             ".end(readFileSync(new URL('./dist/page.html', import.meta.url)))).listen(process.env.PORT, '127.0.0.1');\n"
         )
         self.page = (HERE / "ui/good.html").read_text().replace("<h1>", '<p style="color:#bbb">An old fault</p><h1>')
-        (web / "page.html").write_text(self.page)
+        (web / "index.html").write_text(self.page)
         self.commit(self.repo)
         self.git("push", "-q", "origin", "main")
         setup = f"ln -s {os.environ['UI_MODULES'].rstrip('/')}/node_modules web/node_modules"
         self.h = {"enabled": True, "board": "b", "repo": str(self.repo), "setup": setup}
         self.s.save(self.s.home("p") / "harness.json", self.h)
 
-    def test_setup_then_only_new_faults_are_rejected(self):
-        said = io.StringIO()
-        real = self.s.frontend.suggest
-        chrome = {"browser": os.environ["UI_BROWSER"]} if os.environ.get("UI_BROWSER") else {}
-        self.s.frontend.suggest = lambda *a: (lambda f, *rest: ({**f, **chrome}, *rest))(*real(*a))
-        with contextlib.redirect_stdout(said):
-            found = self.s.frontend.trial(self.s, "p", True)
-        self.assertIn("the check works", said.getvalue())
-        self.assertIn("will not send new work back", said.getvalue())
-        self.assertFalse((self.repo / ".worktrees/swarm-ui-try").exists())
-        self.s.save(self.s.home("p") / "harness.json", {**self.h, **found[""]})
+    def test_with_nothing_set_only_new_faults_are_rejected(self):
+        f = self.s.frontend
+        f.SERVE = {"vite": ("sh build.sh", "node server.mjs")}  # a small server in place of a real framework
+        if os.environ.get("UI_BROWSER"):
+            real = f.resolve
+            f.resolve = lambda *a, **k: (
+                (q := real(*a, **k)) and {**q, "frontend": {**q["frontend"], "browser": os.environ["UI_BROWSER"]}}
+            )
         for i, (new, ok) in {
             "fine": ("<p>A good new line</p>", True),
             "worse": ('<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">', False),
@@ -162,15 +153,15 @@ class WholeProject(unittest.TestCase):
             self.s.save(self.s.home("p") / "items" / f"{i}.json", item)
             wt, _ = self.s.worktree(self.s.projects()["p"], i)
             subprocess.run(self.h["setup"], shell=True, cwd=wt, check=True)
-            (wt / "web/page.html").write_text(self.page.replace("</main>", new + "</main>"))
+            (wt / "web/index.html").write_text(self.page.replace("</main>", new + "</main>"))
             self.commit(wt)
             self.s.do_verify("p", i)
             r = self.s.load(self.s.ROOT / "jobs" / f"p-{i}-verify.json", {})
             self.assertEqual(r["ok"], ok, r)
             self.assertEqual(self.git("status", "--porcelain", cwd=wt), "")  # the build's own edits were put back
-            self.assertIn(
-                new, (wt / "web/dist/page.html").read_text() if ok else new
-            )  # the checker opens the new build
+            if ok:
+                self.assertIn("did not send the work back", r["ui"])
+                self.assertIn(new, (wt / "web/dist/page.html").read_text())  # the checker opens the new build
         self.assertIn("image-alt", r["tail"])
         self.assertNotIn("color-contrast", r["tail"])
 

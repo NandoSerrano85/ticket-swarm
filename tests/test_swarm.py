@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import re
 import shlex
 import sqlite3
 import subprocess
@@ -1652,87 +1653,169 @@ class Frontend(Base):
         self.build()
         self.assertIn("named no page of its own", self.cards[1][1])
 
-    def test_settings_are_found_in_the_repo(self):
-        def app(**files):
-            for name, text in files.items():
-                f = self.repo / name.replace("__", "/")
-                f.parent.mkdir(parents=True, exist_ok=True)
-                f.write_text(text if isinstance(text, str) else json.dumps(text))
-            run("git", "add", "-A", cwd=self.repo)
-            run("git", "commit", "-qm", "app", cwd=self.repo)
-            run("git", "push", "-q", "origin", "main", cwd=self.repo)
-            return sys.modules["frontend"].suggest(self.s, self.repo)
+    def test_a_new_page_is_not_blamed_for_the_whole_site(self):
+        f, one = sys.modules["frontend"].fresh, lambda *p: {"problems": list(p)}
+        gone = self.problem("answer", 1, "/new")
+        old = one(self.problem("js", 400), self.problem("color-contrast", 2), gone)
+        self.assertEqual(f(one(self.problem("js", 402, "/new"), self.problem(page="/new")), old), [])
+        self.assertEqual(len(f(one(self.problem("js", 900, "/new"), self.problem("image-alt", 1, "/new")), old)), 2)
+        self.assertTrue(f(one(self.problem("answer", 2, "/new")), old))  # it crashes, which is not the same as missing
 
-        dev = {"playwright": "1", "axe-core": "4"}
-        got, setup, need = app(
-            **{
-                "package.json": {"scripts": {"start": "turbo start"}},
-                "pnpm-lock.yaml": "",
-                "web__package.json": {
-                    "scripts": {"start": "next start", "build": "next build"},
-                    "dependencies": {"next": "1"},
-                    "devDependencies": dev,
-                },
-                "web__page.tsx": "x",
-                "api__package.json": {"scripts": {"start": "node api.js"}},
-            }
-        )
-        self.assertEqual((got["paths"], got["strict"]), (["web"], "new"))
-        self.assertEqual(got["start"], "pnpm -C web run start --port {port}")
-        self.assertEqual((got["build"], setup, need), ("pnpm -C web run build", "pnpm install --frozen-lockfile", ""))
-        run("git", "rm", "-q", "pnpm-lock.yaml", cwd=self.repo)
-        got, setup, need = app(
-            **{
-                "web__package.json": {"scripts": {"preview": "vite preview"}, "devDependencies": {"vite": "1"}},
-                "web__package-lock.json": "{}",
-            }
-        )
-        self.assertEqual(got["start"], "npm --prefix web run preview -- --port {port} --host 127.0.0.1")
-        self.assertEqual(setup, "npm --prefix web ci")
-        self.assertIn("install -D playwright axe-core", need)
-        run("git", "rm", "-qr", "web", "api", cwd=self.repo)
-        got, setup, _ = app(
-            **{
-                "package.json": {"scripts": {"start": "node s.js"}},
-                "src__a.css": "x",
-                "index.html": "x",
-                "yarn.lock": "",
-            }
-        )
-        self.assertEqual((got["paths"], got["start"]), (["index.html", "src"], "yarn run start"))
-        touches = sys.modules["frontend"].touches
-        self.assertTrue(touches(self.s, {"frontend": got}, ["src/new.css"]))
-        self.assertFalse(touches(self.s, {"frontend": got}, ["README.md"]))
-        self.assertTrue(touches(self.s, {"frontend": {"paths": ["."]}}, ["src/new.css"]))
 
-    def test_only_the_owner_can_set_it_up(self):
-        with self.assertRaises(SystemExit):
-            self.s.main(["ui", "p", "--setup"])
+class AutoFrontend(Base):
+    """Nobody set anything. Code sees from the work itself that it changes a screen."""
 
-    def test_other_work_is_untouched(self):
-        self.build("api", "app/api/x.txt")
-        self.assertNotIn("frontend", self.cards[0][1])
+    def setUp(self):
+        super().setUp()
+        pkg = {"dependencies": {"next": "15"}, "scripts": {"build": "migrate-the-database && next build"}}
+        self.push(
+            web__package_json=pkg,
+            web__app__page_tsx="x",
+            web__lib__money_ts="x",
+            api__package_json={"dependencies": {"express": "5"}},
+            api__main_ts="x",
+        )
+        self.answer, self.ran, self.built = (0, "No problems found.", []), [], []
+        real = self.s.sh
+
+        def sh(cmd, cwd=None, timeout=120):
+            if isinstance(cmd, str) and "ui-check.mjs" in cmd:
+                cfg = json.loads(shlex.split(cmd)[0].split("=", 1)[1])
+                self.ran.append(cfg)
+                changed = bool(run("git", "diff", "--name-only", "origin/main", cwd=cwd).strip())
+                code, text, found = self.answer(changed) if callable(self.answer) else self.answer
+                if found is not None:
+                    self.s.save(Path(cfg["out"]) / "report.json", {"problems": found, "notes": [], "facts": []})
+                return subprocess.CompletedProcess(cmd, code, text, "")
+            if isinstance(cmd, str) and "next build" in cmd:
+                self.built.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            if isinstance(cmd, str) and ("npm install" in cmd or "cli.js install" in cmd):
+                self.built.append(cmd)
+                return subprocess.CompletedProcess(cmd, self.fetch, "", "no network")
+            return real(cmd, cwd, timeout)
+
+        self.s.sh, self.fetch = sh, 0
+
+    def push(self, **files):
+        for name, text in files.items():
+            f = self.repo / re.sub(r"_(json|tsx|ts|css|html)$", r".\1", name.replace("__", "/"))
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(text if isinstance(text, str) else json.dumps(text))
+        run("git", "add", "-A", cwd=self.repo)
+        run("git", "commit", "-qm", "app", cwd=self.repo)
+        run("git", "push", "-q", "origin", "main", cwd=self.repo)
+
+    def work(self, area, path, i="x", **k):
+        self.item(i, area=[area], **k)
+        self.tick()
+        self.commit(i, path=path)
+        self.finish(len(self.cards) - 1)
+        for _ in range(2):
+            self.tick()
+
+    def test_a_screen_is_recognised_and_checked_with_no_settings(self):
+        self.work("web/app/orders", "web/app/orders/page.tsx")
+        self.assertIn("`frontend` skill", self.cards[0][1])
+        self.assertEqual(self.ran[0]["pages"], ["/", "/orders"])  # the changed page itself is opened
+        self.assertIn("next start", self.ran[0]["start"])
+        self.assertNotIn("migrate", self.built[0])  # the project's own scripts are never run
+        self.assertEqual(self.cards[1][2], "checker")
+        self.assertIn("`frontend-review` skill", self.cards[1][1])
+
+    def test_work_with_no_screen_is_left_alone(self):
+        for i, area, path in (("a", "api", "api/main.ts"), ("b", "web/lib", "web/lib/money.ts")):
+            self.work(area, path, i)
+            self.assertFalse(any("frontend" in c[1] for c in self.cards))
         self.assertEqual(self.ran, [])
-        self.assertEqual(self.state("api"), "publishing")
 
-    def test_the_check_is_sealed(self):
-        with unittest.mock.patch.object(self.s, "ROOT", self.d / "copy"):
-            for f in ("ui-check.mjs", "frontend.py"):
-                (self.d / "copy").mkdir(exist_ok=True)
-                before = self.s.seal()
-                (self.d / "copy" / f).write_text("weaker")
-                self.assertNotEqual(before, self.s.seal())
+    def test_a_screen_in_an_unexpected_place_is_still_checked(self):
+        self.work("web/lib", "web/lib/print.css")
+        self.assertNotIn("frontend", self.cards[0][1])
+        self.assertEqual(len(self.ran), 1)
+        self.assertIn("`frontend-review` skill", self.cards[1][1])
 
-    def test_an_item_adds_its_own_pages_but_never_another_site(self):
-        self.item("web", area=["app/web"], pages=["/orders"])
+    def test_it_can_be_turned_off(self):
+        f = self.s.home("p") / "harness.json"
+        self.s.save(f, {**json.loads(f.read_text()), "frontend": False})
+        self.st["seal"] = self.s.seal()
+        self.work("web/app/orders", "web/app/orders/page.tsx")
+        self.assertEqual(self.ran, [])
+        self.assertFalse(any("frontend" in c[1] for c in self.cards))
+
+    def test_an_app_that_cannot_run_here_never_holds_up_the_work(self):
+        self.answer = (3, "SETUP: the app did not start. DATABASE_URL is missing", None)
+        self.work("web/app/orders", "web/app/orders/page.tsx")
+        self.assertEqual(self.cards[1][2], "checker")
+        self.assertIn("Test all three sizes by hand", self.cards[1][1])
+        self.assertIn("DATABASE_URL is missing", self.cards[1][1])
+        self.assertIn("no browser opened these screens", self.cards[1][1])
+        n = len(self.ran)
+        self.work("web/app/users", "web/app/users/page.tsx", "y")
+        self.assertEqual(len(self.ran), n)  # not tried again on every change that day
+
+    def test_a_change_that_stops_the_app_is_sent_back(self):
+        self.answer = lambda changed: (3, "SETUP: the app did not start", None) if changed else (0, "No problems", [])
+        self.work("web/app/orders", "web/app/orders/page.tsx")
         self.tick()
-        self.commit("web", path="app/web/page.html")
-        self.finish(0)
+        self.assertEqual(self.cards[1][2], "builder")
+
+    def test_only_faults_it_caused_are_sent_back_and_a_login_is_not_one(self):
+        fault = lambda kind: {"page": "/orders", "size": "phone", "kind": kind, "count": 1, "text": kind}  # noqa: E731
+        self.answer = lambda changed: (1, "1 problems:\n- login", [fault("login")]) if changed else (0, "", [])
+        self.work("web/app/orders", "web/app/orders/page.tsx")
+        self.assertEqual(self.cards[1][2], "checker")
+        self.answer = lambda changed: (1, "1 problems:\n- x", [fault("image-alt")]) if changed else (0, "", [])
+        self.work("web/app/users", "web/app/users/page.tsx", "y")
         self.tick()
-        self.assertIn('["/", "/orders"]', self.ran[0])
-        for bad in (["//evil.example"], ["@evil.example"], ["https://evil.example"], "/x", [{"steps": []}]):
-            self.item("web2", area=["app/web"], pages=bad)
-            self.assertIn("pages must be", self.s.validate(self.s.items("p"))["web2"])
+        self.assertEqual(self.cards[-1][2], "builder")
+        self.assertIn("image-alt", self.cards[-1][1])
+
+    def test_a_missing_browser_is_fetched_once(self):
+        self.answer = lambda changed: (0, "No problems", []) if self.built[1:] else (5, "SETUP: no browser", None)
+        self.work("web/app/orders", "web/app/orders/page.tsx")
+        fetched = [c for c in self.built if "install" in c]
+        self.assertEqual(len(fetched), 2)
+        self.assertIn("playwright@", fetched[0])
+        self.assertEqual(self.cards[1][2], "checker")
+        self.assertNotIn("by hand", self.cards[1][1])
+
+    def test_no_browser_and_no_network_falls_back_to_the_checker(self):
+        self.answer, self.fetch = (5, "SETUP: no browser", None), 1
+        self.work("web/app/orders", "web/app/orders/page.tsx")
+        self.assertEqual(self.cards[1][2], "checker")
+        self.assertIn("could not fetch the browser", self.cards[1][1])
+        self.assertEqual(len([c for c in self.built if "install" in c]), 1)
+
+    def test_the_right_app_is_chosen(self):
+        f, p = sys.modules["frontend"], self.s.projects()["p"]
+        self.push(
+            admin__package_json={"devDependencies": {"vite": "6"}},
+            admin__index_html="x",
+            lib__package_json={"devDependencies": {"vite": "6"}},  # a library that only builds with vite
+            lib__button_tsx="x",
+        )
+        app = lambda x: f.resolve(self.s, p, [x])["frontend"].get("app")  # noqa: E731
+        self.assertEqual((app("admin/a.css"), app("web/app/a.tsx")), ("admin", "web"))
+        self.assertIn(app("lib/button.tsx"), ("admin", "web"))
+        self.assertIsNone(f.resolve(self.s, p, ["web/app/page.test.tsx"]))
+
+    def test_a_repo_with_no_app_we_know_goes_to_the_checker(self):
+        run("git", "rm", "-qr", "web", cwd=self.repo)
+        self.push(shop__templates__base_html="x")
+        self.work("shop/templates", "shop/templates/base.html")
+        self.assertEqual(self.ran, [])
+        self.assertIn("`frontend` skill", self.cards[0][1])
+        self.assertIn("Test all three sizes by hand", self.cards[1][1])
+
+    def test_addresses_of_changed_pages(self):
+        r = lambda *x, app="web": sys.modules["frontend"].routes({"app": app}, x)  # noqa: E731
+        self.assertEqual(r("web/app/(shop)/orders/page.tsx", "web/src/app/page.jsx"), ["/orders", "/"])
+        self.assertEqual(r("web/pages/about.tsx", "web/pages/help/index.jsx"), ["/about", "/help"])
+        self.assertEqual(
+            r("web/app/orders/[id]/page.tsx", "web/pages/_app.tsx", "web/pages/api/x.tsx", "web/a.css"), []
+        )
+        self.assertEqual(r("src/routes/cart/+page.svelte", "src/pages/faq.astro", app=""), ["/cart", "/faq"])
 
 
 class Exam(Base):

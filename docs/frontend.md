@@ -42,17 +42,30 @@ It also saves a screenshot of every page at every size, and lists fonts, text si
 
 A builder can run the same check with `swarm ui <project> <item>`. The check and its limits sit outside the worktree and are sealed, so a builder cannot change them.
 
-## Turn it on
+## When it runs
 
-```
-swarm ui <project> --setup
-```
+You turn nothing on. Code decides from the work itself:
 
-This reads the settings from the repo's own files, tries them on a fresh checkout of main, and saves them only if the check runs. It also finds the project's `setup` command if there is none. If the app still needs `playwright` and `axe-core`, it prints the command to add them and saves nothing. It knows npm, pnpm and Yarn 1, apps with a `start` script, and Vite and Astro apps with a `preview` script.
+| When | What code looks at | What happens |
+|---|---|---|
+| A builder starts | whether the paths the item may change hold screens, or are a new folder in an app | the card points to the `frontend` skill, for the builder to use if the change is one people see |
+| The builder is done | whether a changed file is a page, component or style (`.css`, `.scss`, `.less`, `.html`, `.jsx`, `.tsx`, `.vue`, `.svelte`, `.astro`), not counting tests | the browser check runs, and the checker gets the `frontend-review` skill |
 
-Look at the saved `pages` afterwards. It starts with only `/`, and the check sees only the pages you list. Later, `swarm ui <project>` tries the saved settings again.
+Work with no screens gets none of this and spends no tokens on it. Screens written in plain `.js` or `.ts` files are not recognised, unless you list their folder in `paths` below.
 
-To write the settings by hand, add this to the project's `harness.json`, or to one repo in `repos`. Without it nothing changes.
+**How the app is run.** Code reads each `package.json` on main and knows Next.js, Vite, Astro and SvelteKit. It calls the framework's own build and serve programs, never the project's scripts, because a script may also migrate a database or deploy. In a repo with several apps it takes the one the change is in.
+
+**What is opened.** The home page, the pages the item names, and the pages whose own file changed. For example, `app/orders/page.tsx` is `/orders`. An address with a blank in it, such as `/orders/[id]`, needs the item to give an example.
+
+**What sends work back.** Only problems the change caused or made worse. When the check finds something, code takes the change out, runs the check again and compares. This takes about twice as long, and only when there are problems. The checker sees the rest, with screenshots from before and after. If a change fixes one fault and adds another of the same kind on the same page, the count is the same and the new one is not noticed.
+
+**When it cannot run.** Some apps need a database or settings that a bot does not have. If the app does not run without the change either, the work goes on and the checker tests the screens by hand. The pull request says so. Code tries again a day later. A page that needs signing in, or that answers with an error, goes to the checker too.
+
+**The browser.** The check uses the project's own `playwright` and `axe-core` when they are there. Otherwise the swarm downloads fixed versions once, with Chromium, into its own `ui-tools` folder. Your project is not changed. Without Node or a network, the checker tests by hand.
+
+## Change what it does
+
+You only need this for an app that code cannot start, or to be stricter. Put it in the project's `harness.json`, or in one repo in `repos`. It replaces everything code found. `"frontend": false` turns it all off.
 
 ```json
 "frontend": {
@@ -74,15 +87,11 @@ To write the settings by hand, add this to the project's `harness.json`, or to o
 | `build`, `start` | how to run the real build. `{port}` is filled in. They run without secrets |
 | `pages` | what to open on every change. Work items can add their own |
 | `budget` | changes the limits: `lcp_ms`, `cls`, `blocking_ms`, `js_kb` |
-| `strict` | `true` rejects every problem, and is the default. `"new"` rejects only problems the change caused or made worse. `false` reports problems to the checker instead of rejecting |
+| `strict` | `true` rejects every problem, and is the default here. `"new"` rejects only problems the change caused or made worse. `false` reports problems to the checker instead of rejecting |
 | `browser` | path to Chrome, if Playwright's own is not installed |
 | `minutes`, `wait` | time limit for the check (10 minutes), and for the app to start (120 seconds) |
 
-If you wrote them by hand, then in the app's repo: `pnpm add -D playwright axe-core && npx playwright install chromium`.
-
-**An app with old problems:** use `"strict": "new"`, which `--setup` chooses. When the check finds something, code takes the change out, runs the check again and compares. Only what is new, or clearly worse, sends the work back. The checker sees the rest, with screenshots from before and after. This takes about twice as long, and only when there are problems. Put the old ones in as work, then remove the setting. If a change fixes one fault and adds another of the same kind on the same page, the count is the same and the new one is not noticed.
-
-**If the check cannot start,** code tries it without the change. If it fails on main too, the item waits and the builder loses no attempt.
+With these settings, an app that does not start holds the item until it does, because you said how to start it. If main does not start either, the builder loses no attempt.
 
 **Pages behind a login** need a way in that uses test data only, such as a seeded demo mode or a component gallery. The check never signs in with a real account.
 
@@ -90,7 +99,7 @@ If you wrote them by hand, then in the app's repo: `pnpm add -D playwright axe-c
 
 Generic-looking screens come from missing decisions, so the decisions are written down first: who uses the product and where, what it should feel like, type, colour, spacing, components, words, and what to avoid. The [template](../skills/frontend/DESIGN.template.md) is short.
 
-If a project has no brief, the planner's first screen item writes one from the existing screens, and other screen work waits for it. **Ten minutes of your own edits here will change the result more than any other setting.** The bots can follow taste. They cannot know yours.
+If an app has no brief, the first request that adds or redesigns a screen starts with an item that writes one from the existing screens. Small fixes do not wait for it. **Ten minutes of your own edits here will change the result more than any other setting.** The bots can follow taste. They cannot know yours.
 
 ## What this does not promise
 

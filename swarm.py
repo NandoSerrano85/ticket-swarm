@@ -19,7 +19,6 @@
   swarm.py upgrade                   owner only: test and install the newest version of this system; --back undoes it
   swarm.py exam check|run|results|compare   test the bots on real past work; see exam.py
   swarm.py ui <project> <id>         check one item's screens for accessibility, size, speed and focus
-  swarm.py ui <project> [--setup]    owner only: try the browser check on main; --setup finds and saves the settings
   swarm.py tickets <project>         which ticket files can start now, and what holds up the rest
   swarm.py score [project]           results so far, per project
   swarm.py tick [--dry-run]          one scheduler pass (run by cron every 2 minutes)
@@ -1125,18 +1124,22 @@ def main(a):
         )
     if cmd == "exam":
         return exam.command(sys.modules[__name__], a[1:])
-    if cmd == "ui" and (len(a) == 2 or a[2] == "--setup"):  # slow, so it runs before the lock is taken
-        owner_only()
-        found = frontend.trial(sys.modules[__name__], a[1], "--setup" in a)
-        if not found:
-            return None
-    elif cmd == "ui":  # a builder may run this on its own item
+    if cmd == "ui":  # a builder runs this on its own item
         it = items(a[1])[a[2]]
         p = at(json.loads((home(a[1]) / "harness.json").read_text()), it)
-        if not p.get("frontend"):
-            sys.exit("this project has no frontend settings; see docs/frontend.md")
-        why, text = frontend.run(sys.modules[__name__], p, a[1], a[2], it, worktree(p, a[2])[0])
+        wt = worktree(p, a[2])[0]
+        p = frontend.resolve(sys.modules[__name__], p, it["area"], near=True)
+        if not p:
+            return print("This item changes no screens, so there is nothing to open.")
+        new = git(wt, "ls-files", "-o", "--exclude-standard").stdout.splitlines()
+        files = git(wt, "diff", "--name-only", f"origin/{p.get('main', 'main')}").stdout.splitlines() + new
+        it = {**it, "routes": frontend.routes(p["frontend"], files)}
+        why, text = frontend.run(sys.modules[__name__], p, a[1], a[2], it, wt)
         print(text)
+        if why and why != frontend.PROBLEMS and p["frontend"].get("auto"):
+            return print(
+                "\nThe check could not run. If your change did not cause that, go on: the checker will test by hand."
+            )
         return sys.exit(1 if why else 0)
     if cmd == "tickets":  # read only
         k = {}
@@ -1199,7 +1202,6 @@ def main(a):
         "on",
         "off",
         "upgrade",
-        "ui",
     ):
         sys.exit(f"unknown command: {cmd}")
     owner_only()
@@ -1260,12 +1262,6 @@ def main(a):
         h = json.loads((home(a[1]) / "harness.json").read_text())
         save(home(a[1]) / "harness.json", {**h, "enabled": cmd == "on"})
         print(f"Building is {cmd} for {a[1]}")
-    elif cmd == "ui":
-        h = json.loads((home(a[1]) / "harness.json").read_text())
-        for name, extra in found.items():
-            (h["repos"][name] if name else h).update(extra)
-        save(home(a[1]) / "harness.json", h)
-        print("Saved. Changes to these screens are checked from now on.")
     elif cmd == "new":
         new_project(a[1], a[2] if len(a) > 2 else "")
     elif cmd == "approve":
