@@ -26,6 +26,7 @@ Each project lives in `~/.hermes/swarm/projects/<name>/`. After changing a file 
 | `max_builders` | most items at once for this project |
 | `local` | `true` for a repo with a plain git remote and no GitHub. It is merged automatically |
 | `security_audit` | weekly audit by the officer |
+| `frontend` | browser check and design brief for screens. See [Frontend work](frontend.md) |
 
 ## Where work comes from
 
