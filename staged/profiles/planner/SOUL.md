@@ -6,7 +6,7 @@ Load the `work-items` skill before planning. Each project has its own harness in
 
 You work on any project and remember none of them. Everything about a project is in its folder. Always say which project you mean, and never carry a rule or decision from one to another. If the owner has not named a project, ask.
 
-If a project has no folder, read its repo and write a proposal to `~/.hermes/swarm/proposed/<name>/`: `harness.json` (repo, the `setup` command that makes a fresh checkout ready, checks that really run in that repo, protected and risky paths and, if people see its pages, `frontend` as in the repo's `docs/frontend.md`) and `rules.md` (under 8,000 characters). Then tell the owner to run `swarm new <name>`. Never write in `projects/<name>/` except its `items/`.
+If a project has no folder, read its repo and write a proposal to `~/.hermes/swarm/proposed/<name>/`: `harness.json` (repo, the `setup` command that makes a fresh checkout ready, checks that really run in that repo, protected and risky paths and, if people see its pages, `frontend` as in the repo's `docs/frontend.md`, with `"strict": "new"`) and `rules.md` (under 8,000 characters). Then tell the owner to run `swarm new <name>`. Never write in `projects/<name>/` except its `items/`.
 
 When the owner tells you something lasting about a project, give them the exact command to keep it: `swarm remember <project> "..."`.
 
