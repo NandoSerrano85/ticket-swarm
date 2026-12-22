@@ -30,6 +30,8 @@ Its tests become the hidden tests, the rest becomes the solution, and it is chec
 4. `swarm exam run my-app` tests the bots you have installed. It uses your model quota, at most 60 runs a week, and continues where it stopped.
 5. Change a prompt or model, run it again, then `swarm exam compare my-app <old> <new>`. It says keep only if neither set got worse, one got better and cost did not jump. It also says how likely the gap is to be luck. With few tasks, that is often very likely.
 
+An exam gives the builder one attempt, so it does not show what the strong builder adds. Use `swarm score` for that.
+
 Bots get a copy with no Git history. A bot that opens the exam folder, the solution or the original repo fails that run.
 
 Kinds `check`, `plan` and `audit` test the other bots with a `card.md` and a `solution.txt`. The format is at the top of `exam.py`.

@@ -42,6 +42,8 @@ class Install(unittest.TestCase):
         for b in ("planner", "builder", "checker", "officer"):
             self.assertEqual((p / b / ".env").read_text(), "OPENROUTER_API_KEY=tok-123\n")
             self.assertEqual((p / b / ".env").stat().st_mode & 0o77, 0)
+        self.assertIn("default: big", (p / "senior/config.yaml").read_text())
+        self.assertEqual((p / "senior/SOUL.md").read_text(), (p / "builder/SOUL.md").read_text())
         self.assertIn("--deliver discord", (self.h / "calls").read_text())
         s = subprocess.run(
             ["bash", str(self.h / ".local/bin/swarm"), "status"],
@@ -52,8 +54,19 @@ class Install(unittest.TestCase):
         self.assertIn("Scheduler: off", s.stdout, s.stderr)
         self.assertNotEqual(self.go().returncode, 0)  # never overwrites
         self.assertEqual(self.go("--uninstall").returncode, 0)
-        self.assertFalse((p / "planner").exists())
+        self.assertFalse((p / "planner").exists() or (p / "senior").exists())
         self.assertFalse((self.h / ".hermes/swarm").exists())
+
+    def test_senior_only_when_it_is_stronger_and_can_be_added_later(self):
+        self.assertNotEqual(self.go("--add-senior").returncode, 0)  # nothing installed yet
+        self.assertEqual(self.go().returncode, 0)
+        p = self.h / ".hermes/profiles"
+        self.assertFalse((p / "senior").exists())
+        self.assertIn("already uses big", self.go("--add-senior").stderr)
+        self.assertEqual(self.go("--add-senior", "--strong", "huge").returncode, 0)
+        self.assertIn("default: huge", (p / "senior/config.yaml").read_text())
+        self.assertEqual((p / "senior/.env").stat().st_mode & 0o77, 0)
+        self.assertNotEqual(self.go("--add-senior", "--strong", "huge").returncode, 0)  # never overwrites
 
     def test_someone_elses_bot_is_left_alone(self):
         mine = self.h / ".hermes/profiles/builder"

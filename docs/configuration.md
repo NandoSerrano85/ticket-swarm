@@ -55,6 +55,8 @@ After three rounds, or once anyone else pushes to the branch, it is left to you.
 
 `swarm score` shows what items cost, by bot, how much came from the cache, and how much went on work that never became a pull request. Counts are weighted by price: output 5, cache writes 1.25, cache reads 0.1.
 
+**A cheap builder with a strong backup:** install with `--strong <model> --fast <model>`, and second attempts go to the strong model. For an older install, set the builder's model in `~/.hermes/profiles/builder/config.yaml` to the cheap one, then run `python3 install.py --add-senior`, with `--strong <model>` if it should differ from the planner's. If `swarm score` shows most items being handed over, the cheap model is too weak for your work and costs more than it saves.
+
 Each bot is given only the tools it needs, in `platform_toolsets` in its `config.yaml`. `swarm upgrade` does not change that file, so for an older install copy the line for each bot from `TOOLS` in `install.py`.
 
 ## Editing a request

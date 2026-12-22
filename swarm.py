@@ -404,6 +404,11 @@ def do_verify(project, i):
     return steps.do_verify(sys.modules[__name__], project, i)
 
 
+def has_senior():
+    """The builder on the strong model. The installer adds it when the builder has a cheaper one."""
+    return (HERMES / "profiles/senior/.ticket-swarm").exists()
+
+
 def do_prepare(project, i):
     return steps.do_prepare(sys.modules[__name__], project, i)
 
@@ -454,6 +459,7 @@ def record(project, i, e, result):
                     "attempts": e.get("attempt", 0),
                     "started": e.get("started"),
                     "why": e.get("why", ""),
+                    "senior": bool(e.get("senior")),
                     "used": reports.used(sys.modules[__name__], project, i),
                 }
             )
@@ -531,11 +537,17 @@ def tick(st, now=None, dry=False):
             return
         wt, _ = worktree(p, i)
         n = e.get("attempt", 0) + 1
+        # a failed attempt or a failed plan is the signal that the cheap model is not enough, never the model's own opinion
+        strong = has_senior() and (n > 1 or e.get("depth", 0) > 0)
+        e["senior"] = strong or e.get("senior", False)
+        body = build_body(p, pr, i, it, wt, feedback)
+        if strong and n > 1:
+            body += "\nThe earlier attempt's commits are on this branch. Find out why it failed, keep what is right and redo the rest.\n"
         e["card"] = make_card(
             p,
             f"{i}: {it['goal']}"[:110],
-            build_body(p, pr, i, it, wt, feedback),
-            "builder",
+            body,
+            "senior" if strong else "builder",
             wt,
             f"swarm-{pr}-{i}-{e.get('round', 1)}-build-{n}",
         )
@@ -626,7 +638,7 @@ def tick(st, now=None, dry=False):
                 e.update(state="verifying", glitches=e.get("glitches", 0) + 1, recheck=False, sha="", why="")
                 e["pid"] = spawn("verify", pr, i)
                 continue
-            keep = {k: e[k] for k in ("from", "depth", "url", "started") if k in e}
+            keep = {k: e[k] for k in ("from", "depth", "url", "started", "senior") if k in e}
             st["items"][key] = {
                 **keep,
                 "state": "approved",
