@@ -1,5 +1,7 @@
 # Exams
 
+This page is the how-to. The reasoning is in [evals.md](evals.md).
+
 An exam task is one real, finished ticket: the repo as it was before the work, and tests the bot never sees.
 
 ```

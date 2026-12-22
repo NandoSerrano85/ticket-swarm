@@ -1,0 +1,75 @@
+# Roadmap
+
+What exists, what comes next, and how we will know each piece is done.
+
+## Built
+
+- Scheduler, area locks, a merge queue per repo, and recovery from failures
+- Work from GitHub issues, folders, ticket files with dependencies, and plain notes
+- Projects with several repos
+- Security scan on every change, weekly audits, and daily dependency checks
+- Notes per project
+- Exam runner with fairness checks, cheat detection and resume
+- Install, upgrade and undo
+
+It has automated tests with fake bots. **It has no published record on real tickets yet.** Getting one comes first.
+
+## Next
+
+### 1. A record on real work
+Run it on a small public repo with `review` on.
+
+- [ ] 10 real issues finished, with pull requests anyone can read
+- [ ] Results published: passed first time, set aside, hours, tokens
+- [ ] Every problem found is an issue in this repo
+
+### 2. A public demo exam
+A small sample repo with fair tasks, so that anyone can try the exams without private code.
+
+- [ ] 10 build tasks, including two where stopping is right
+- [ ] `swarm exam check` passes for all of them
+- [ ] A first score from three runs per task, with the bot version and model
+
+### 3. The three-setup comparison
+The one described in [evals.md](evals.md#first-comparison-to-run).
+
+- [ ] All three setups run the same ten tasks, three times each
+- [ ] The result is published, even if one agent wins
+- [ ] The README recommends whichever setup the result supports
+
+### 4. Exams for the checker, planner and officer
+Tasks and targets are in [evals.md](evals.md#an-exam-for-each-bot).
+
+- [ ] A test proves that every planted fault is real
+- [ ] Every good change passes its own tests
+- [ ] Graders match file and line range in code, with no model
+- [ ] First scores published beside the targets
+
+### 5. Live scoreboard
+`swarm score` for the last 7 and 28 days, per project and bot version.
+
+- [ ] Shows merged, passed first time, replanned, set aside, faults that reached main, median hours, runs lost to usage limits, and times the owner was interrupted
+- [ ] Every rate shows its count, and says "too few to tell" under ten items
+- [ ] Reads run records only and uses no AI
+
+### 6. Self-improvement
+The design is in [self-improvement.md](self-improvement.md). It needs 2, 4 and 5 first.
+
+- [ ] A harmful change is rejected
+- [ ] A change that helps `practice` but hurts `held_out` is rejected
+- [ ] An attempt to edit a grader is blocked and reported
+- [ ] A good change is kept, and a later drop rolls it back
+
+## Later
+
+- **Isolation.** Run bots in a container or as a separate user. Today they run as you.
+- **Other runners.** Hermes Agent is the only one supported.
+- **Harbor tasks.** Harbor also gives a task its own folder with instructions, tests and a solution [16], so an exporter looks practical.
+
+## Not planned
+
+- Bots that talk to each other. They work through cards and code.
+- A bot that manages other bots. The scheduler stays plain code.
+- Merging past a required review.
+
+Sources: [research.md](research.md#sources).
