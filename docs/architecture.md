@@ -31,6 +31,31 @@ One scheduler, written in plain Python, runs every two minutes. It reads state, 
 | GitHub requires a person's review | The project pauses and you are told. The rule is never overridden |
 | Harness, rules or exams changed on disk | Everything stops until you run `swarm resume` |
 
+## When work ends
+
+Every card is a new Hermes session, and so is every retry of one. A second attempt, a check, a plan or an audit knows only its card and the files, never what an earlier bot was thinking.
+
+After a pass, `cleanup.py` puts things back. It needs no command and no setting.
+
+| What | When it goes |
+|---|---|
+| A bot still working on an item that is parked or over | At once |
+| Servers and other processes left running in the item's folder | Before each check, and when the folder goes |
+| Anything a proof, check, build or `setup` command started | When that command ends or runs out of time |
+| The worktree of an item that was merged, set aside, replaced or dropped | At once |
+| The worktree of a parked item | After three days, or three days after its next retry was due. A later try goes on from its branch |
+| The branch, here and on GitHub | At once when merged, if nobody has added to it |
+| The branch of work that was not merged | After 14 days, and only here. A parked item's branch stays |
+| The item's cards | Archived on the board when its folder goes |
+| Its logs, card texts and screenshots | 14 days after its folder |
+| The security officer's checkout | When no audit is running |
+| Hermes's old card logs and events | After 30 days |
+| Hermes's old sessions | After 30 days, for bots installed from now on |
+
+An open pull request keeps its worktree, because fixes need it. Files that were never committed are saved first, as `jobs/<project>-<item>-unfinished.patch`. If they cannot be saved, the folder stays and you are told.
+
+It never touches your own worktrees, a branch it did not make, a branch with newer commits, or a process that still has a parent or a terminal. A program that puts itself in the background, such as Docker or a database started by `pg_ctl`, is only stopped if it runs from the item's folder.
+
 ## Files
 
 | File | Job |
@@ -43,6 +68,7 @@ One scheduler, written in plain Python, runs every two minutes. It reads state, 
 | `officer.py` | Security news, dependency checks and audits |
 | `memory.py` | Notes each project keeps |
 | `exam.py` | Lays out, runs and grades exams |
+| `cleanup.py` | Puts things back when work ends |
 | `reports.py` | Status, scores and scans |
 | `upgrade.py` | Installs a newer version and goes back |
 | `measure.sh` | Free processor, memory and disk |

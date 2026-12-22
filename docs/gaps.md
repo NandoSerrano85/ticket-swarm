@@ -52,7 +52,7 @@ In this order. The first two decide whether the rest is worth doing.
 2. **Watch `swarm score` for two weeks.** Look first at work that never became a pull request, then at the costliest items.
 3. **Stop runaway runs.** In one study accuracy rose by 4.4 points from the cheapest run of a task to the next, and not after that. The costliest runs repeated more file views and edits [27]. Once you know your normal cost, end a run at about three times that and plan again. Three is our guess, not a finding. The builder's limit is 200 turns for every item, however small.
 4. **Run bots in a container.** This is the largest open risk. Bots run as you and can read your files. Hermes can run its terminal in Docker, with the network off if you like. The harness's own proofs and checks would have to move inside too, and Hermes does not record the folder for those sessions, so cost by item would need another key.
-5. **Let the checker open the app everywhere.** With `frontend` settings it now can. Other projects still have nothing that starts the app.
+5. **Let the checker open the app everywhere.** For Next.js, Vite, Astro and SvelteKit it now can. Other apps still need `frontend` settings.
 6. **Test the tests more deeply on risky paths,** by making small faults in the changed lines and expecting a failure. Taking the change out shows that a test notices the change, not that it notices every mistake.
 
 ## Looked at and left out

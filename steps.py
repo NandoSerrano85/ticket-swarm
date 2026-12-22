@@ -5,6 +5,7 @@ import json
 import re
 import time
 
+import cleanup
 import frontend
 import security
 
@@ -123,6 +124,7 @@ def do_verify(sw, project, i):
     it, out = sw.items(project)[i], sw.ROOT / "jobs" / f"{project}-{i}-verify.json"
     p = sw.at(sw.projects()[project], it)
     wt, _ = sw.worktree(p, i)
+    cleanup.stop_processes(sw, wt)  # a dev server the builder forgot would disturb the checks
     sha, t0 = sw.git(wt, "rev-parse", "HEAD").stdout.strip(), time.time()
     why, files = check_change(sw, p, it, wt)
     tail, notes, hints, broken = "", [], [], ""
@@ -162,9 +164,22 @@ def do_verify(sw, project, i):
                     if probe(sw, c, wt).returncode:  # not this bot's fault, so it does not cost an attempt
                         why, broken = f"`{c}` fails on main too, without this change", c
             break
-    ui, seen = frontend.touches(sw, p, files), ""
+    screens, seen = frontend.resolve(sw, p, files), ""
+    ui = bool(screens)
     if not why and ui:
-        why, seen = frontend.run(sw, p, project, i, it, wt)
+        clean = not sw.git(wt, "status", "--porcelain").stdout.strip()
+        why, seen, broken = frontend.verify(
+            sw,
+            screens,
+            project,
+            i,
+            it,
+            wt,
+            (lambda f: undone(sw, wt, fork, files if f is None else f)) if clean else None,
+            files,
+        )
+        if seen.startswith(frontend.BY_HAND):
+            hints.append("no browser opened these screens. Look at them yourself, on a phone and on a computer")
         tail = seen if why else tail
     if not why and p.get("dependency_check") and any(security.DEPS.search(f) for f in files):
         r = sw.sh(p["dependency_check"], cwd=wt, timeout=300)
@@ -388,6 +403,7 @@ def do_merge(sw, project, i):
         )  # refused unless it moves main straight forward
         if r.returncode:
             return no("main moved", r.stderr, stale=True)
+        cleanup.stop_processes(sw, wt)
         sw.sh(["git", "worktree", "remove", "--force", str(wt)], cwd=p["repo"], timeout=300)
         sw.sh(["git", "branch", "-D", branch], cwd=p["repo"])
         return sw.save(out, {"ok": True, "url": sha[:10], "broken": ""})
@@ -451,6 +467,7 @@ def do_merge(sw, project, i):
     if repo:  # through the API, because pushing a delete would run the whole pre-push gate
         sw.sh(["gh", "api", "-X", "DELETE", f"repos/{repo.group(1)}/git/refs/heads/{branch}"], cwd=p["repo"])
     if not broken:
+        cleanup.stop_processes(sw, wt)
         sw.sh(["git", "worktree", "remove", "--force", str(wt)], cwd=p["repo"], timeout=300)
         sw.sh(["git", "branch", "-D", branch], cwd=p["repo"])
     sw.save(out, {"ok": True, "url": url, "broken": broken})

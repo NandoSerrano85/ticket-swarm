@@ -38,13 +38,16 @@ import hashlib
 import json
 import os
 import re
+import signal
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cleanup  # noqa: E402
 import exam  # noqa: E402
 import frontend  # noqa: E402
 import intake  # noqa: E402
@@ -88,21 +91,54 @@ def save(path, data):
 
 
 def sh(cmd, cwd=None, timeout=120):
-    # a plain string is a proof or a project check, so it runs without secrets
+    if isinstance(cmd, str):  # a proof or a project check
+        return sh_alone(cmd, cwd, timeout)
     try:
-        return subprocess.run(
-            cmd,
-            cwd=cwd,
-            env=CLEAN_ENV if isinstance(cmd, str) else ENV,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            shell=isinstance(cmd, str),
-        )
+        return subprocess.run(cmd, cwd=cwd, env=ENV, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(cmd, 124, "", f"timed out after {timeout}s")
     except OSError as e:
         return subprocess.CompletedProcess(cmd, 127, "", str(e))
+
+
+def sh_alone(cmd, cwd, timeout):
+    """Run a project's own command without secrets, and end everything it started when it is done or out of time."""
+    # files and not pipes: a server left running would hold a pipe open, and we would wait for it until the time limit
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        try:
+            r = subprocess.Popen(
+                cmd,
+                shell=True,
+                cwd=cwd,
+                env=CLEAN_ENV,
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=err,
+                start_new_session=True,
+            )
+        except OSError as e:
+            return subprocess.CompletedProcess(cmd, 127, "", str(e))
+        late = ""
+        try:
+            r.wait(timeout)
+        except subprocess.TimeoutExpired:
+            late = f"\ntimed out after {timeout}s"
+        finally:
+            for how in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.killpg(r.pid, how)
+                    for _ in range(30 if how == signal.SIGTERM else 0):  # time to stop its own children
+                        r.poll()
+                        os.killpg(r.pid, 0)
+                        time.sleep(0.1)
+                except OSError:  # nothing is left
+                    break
+            r.wait()
+        text = []
+        for f in (out, err):
+            f.seek(0)
+            text.append(f.read().decode(errors="replace"))
+        return subprocess.CompletedProcess(cmd, 124 if late else r.returncode, text[0], text[1] + late)
 
 
 def home(project):
@@ -183,6 +219,7 @@ def seal():
         ROOT / "memory.py",
         ROOT / "intake.py",
         ROOT / "exam.py",
+        ROOT / "cleanup.py",
         ROOT / "frontend.py",
         ROOT / "ui-check.mjs",
         ROOT / "steps.py",
@@ -360,8 +397,15 @@ def worktree(p, i):
     if path.exists():
         steps.restore(sys.modules[__name__], path)
         return path, branch
+    ours = f"branch.{branch}.{cleanup.MARK}"
     base = f"origin/{p.get('main', 'main')}"
-    for cmd in (["git", "fetch", "origin", "-q"], ["git", "worktree", "add", str(path), "-b", branch, base]):
+    add = ["git", "worktree", "add", str(path), "-b", branch, base]
+    if sh(["git", "config", ours], cwd=p["repo"]).stdout.strip() and cleanup.tip_of(sys.modules[__name__], p, branch):
+        add = ["git", "worktree", "add", str(path), branch]  # an item tried again goes on from its earlier commits
+    sh(
+        ["git", "worktree", "remove", "--force", str(path)], cwd=p["repo"]
+    )  # git may still list a folder deleted by hand
+    for cmd in (["git", "fetch", "origin", "-q"], add, ["git", "config", ours, "true"]):
         r = sh(cmd, cwd=p["repo"], timeout=300)
         if r.returncode:
             raise RuntimeError(f"{' '.join(cmd[:3])} failed: {r.stderr.strip()[-200:]}")
@@ -382,6 +426,18 @@ def spawn(kind, project, i):
         start_new_session=True,
     )
     return pr.pid
+
+
+def clean_up():
+    """On its own as well, because removing a folder full of packages takes a while."""
+    subprocess.Popen(
+        [sys.executable, "-I", str(ROOT / "swarm.py"), "_clean"],
+        env=ENV,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL,
+        start_new_session=True,
+    )
 
 
 def alive(pid):
@@ -558,6 +614,7 @@ def tick(st, now=None, dry=False):
             wt,
             f"swarm-{pr}-{i}-{e.get('round', 1)}-build-{n}",
         )
+        e.setdefault("cards", []).append(e["card"])
         e.update(state="building", attempt=n, started=e.get("started") or int(now), why="")
 
     def again(pr, i, e, it, why):
@@ -604,6 +661,7 @@ def tick(st, now=None, dry=False):
             wt,
             f"swarm-{pr}-{i}-{e.get('round', 1)}-check{'2' if second else ''}-{e['attempt']}",
         )
+        e.setdefault("cards", []).append(e["card"])
         e.update(state="checking", second=second)
 
     def quota(why, login):
@@ -644,9 +702,10 @@ def tick(st, now=None, dry=False):
                 if git(wt, "merge", f"origin/{main}", "--no-edit").returncode:
                     git(wt, "merge", "--abort")
                 e.update(state="verifying", glitches=e.get("glitches", 0) + 1, recheck=False, sha="", why="")
+                e.pop("ended", None)
                 e["pid"] = spawn("verify", pr, i)
                 continue
-            keep = {k: e[k] for k in ("from", "depth", "url", "started", "senior") if k in e}
+            keep = {k: e[k] for k in ("from", "depth", "url", "started", "senior", "cards") if k in e}
             st["items"][key] = {
                 **keep,
                 "state": "approved",
@@ -1124,13 +1183,22 @@ def main(a):
         )
     if cmd == "exam":
         return exam.command(sys.modules[__name__], a[1:])
-    if cmd == "ui":  # a builder may run this on its own item
+    if cmd == "ui":  # a builder runs this on its own item
         it = items(a[1])[a[2]]
         p = at(json.loads((home(a[1]) / "harness.json").read_text()), it)
-        if not p.get("frontend"):
-            sys.exit("this project has no frontend settings; see docs/frontend.md")
-        why, text = frontend.run(sys.modules[__name__], p, a[1], a[2], it, worktree(p, a[2])[0])
+        wt = worktree(p, a[2])[0]
+        p = frontend.resolve(sys.modules[__name__], p, it["area"], near=True)
+        if not p:
+            return print("This item changes no screens, so there is nothing to open.")
+        new = git(wt, "ls-files", "-o", "--exclude-standard").stdout.splitlines()
+        files = git(wt, "diff", "--name-only", f"origin/{p.get('main', 'main')}").stdout.splitlines() + new
+        it = {**it, "routes": frontend.routes(p["frontend"], files)}
+        why, text = frontend.run(sys.modules[__name__], p, a[1], a[2], it, wt)
         print(text)
+        if why and why != frontend.PROBLEMS and p["frontend"].get("auto"):
+            return print(
+                "\nThe check could not run. If your change did not cause that, go on: the checker will test by hand."
+            )
         return sys.exit(1 if why else 0)
     if cmd == "tickets":  # read only
         k = {}
@@ -1170,6 +1238,10 @@ def main(a):
     except BlockingIOError:
         return None
     st = {**new_state(), **load(ROOT / "state.json", {})}
+    if cmd == "_clean":
+        if st["enabled"]:
+            cleanup.sweep(sys.modules[__name__], st)
+        return save(ROOT / "state.json", st)
     if cmd == "status":
         return print(reports.status(sys.modules[__name__], st))
     if cmd == "tick":
@@ -1179,6 +1251,8 @@ def main(a):
         said = tick(st, dry=dry)
         if not dry:
             save(ROOT / "state.json", st)
+            if st["enabled"] and cleanup.due(sys.modules[__name__], st, time.time()):
+                clean_up()
         return print("\n".join(said)) if said else None
     if cmd not in (
         "approve",
@@ -1271,7 +1345,12 @@ def main(a):
         it = items(a[1]).get(a[2])
         if it is None or a[2] in validate(items(a[1]), load(home(a[1]) / "harness.json", {})):
             sys.exit("fix that item's plan first")
-        st["items"][f"{a[1]}/{a[2]}"] = {"state": "approved", "round": e.get("round", 1) + 1, "hash": fingerprint(it)}
+        st["items"][f"{a[1]}/{a[2]}"] = {
+            "state": "approved",
+            "round": e.get("round", 1) + 1,
+            "hash": fingerprint(it),
+            "cards": e.get("cards", []),
+        }
         print(f"{a[2]} will be tried again: {it['goal']}\n    proof: {it['proof']}")
     if clean:  # an owner command may change sealed files, but never hides an earlier unexplained change
         st["seal"] = seal()

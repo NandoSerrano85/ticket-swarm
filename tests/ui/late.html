@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Orders</title>
+</head>
+<body><main><h1>Orders</h1><p id="s">Loading</p></main>
+<script>fetch("/slow").then((r) => r.text()).then((t) => { document.getElementById("s").outerHTML = `<p style="font-size: 2rem">${t.repeat(20)}</p>` })</script>
+</body>
+</html>

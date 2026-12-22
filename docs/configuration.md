@@ -14,7 +14,7 @@ Each project lives in `~/.hermes/swarm/projects/<name>/`. After changing a file 
 | Setting | Meaning |
 |---|---|
 | `repo`, `main` | path to the clone and its main branch |
-| `setup` | command that makes a fresh checkout ready, such as `pnpm install --frozen-lockfile`. It runs once before a builder starts, and must leave no files git does not ignore |
+| `setup` | command that makes a fresh checkout ready, such as `pnpm install --frozen-lockfile`. It runs once before a builder starts, and must leave no files git does not ignore. A server it starts with `&` is stopped when it ends |
 | `checks` | commands that must exit 0 on every change |
 | `protected` | paths no bot may change |
 | `risky` | paths that always get a second check |
@@ -26,7 +26,7 @@ Each project lives in `~/.hermes/swarm/projects/<name>/`. After changing a file 
 | `max_builders` | most items at once for this project |
 | `local` | `true` for a repo with a plain git remote and no GitHub. It is merged automatically |
 | `security_audit` | weekly audit by the officer |
-| `frontend` | browser check and design brief for screens. See [Frontend work](frontend.md) |
+| `frontend` | rarely needed. Changes to screens are recognised and checked without it. It overrides how, and `false` turns that off. See [Frontend work](frontend.md) |
 
 ## Where work comes from
 

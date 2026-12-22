@@ -8,7 +8,7 @@ python3 -B tests/test_swarm.py
 python3 -B tests/test_install.py
 pip install ruff==0.17.8 && ruff check . && ruff format --check .
 ```
-After a change to `ui-check.mjs`, also run `tests/test_ui.py`; its first lines say how. All must pass. GitHub runs them on macOS and Linux.
+After a change to `ui-check.mjs` or `frontend.py`, also run `tests/test_ui.py`; its first lines say how. All must pass. GitHub runs them on macOS and Linux.
 
 ## Rules
 - **Standard library only,** Python 3.9 and up. No new services or databases.
@@ -33,7 +33,7 @@ No private code, names, paths, keys or exam tasks from a private repo.
 | Path | What |
 |---|---|
 | `swarm.py` | State, scheduler, commands |
-| `intake.py`, `steps.py`, `exam.py`, `officer.py`, `memory.py`, `security.py`, `frontend.py`, `reports.py`, `upgrade.py` | One job each; see the architecture page |
+| `intake.py`, `steps.py`, `exam.py`, `officer.py`, `memory.py`, `security.py`, `frontend.py`, `cleanup.py`, `reports.py`, `upgrade.py` | One job each; see the architecture page |
 | `ui-check.mjs` | Browser check, the one file that needs Node. It uses the checked project's Playwright |
 | `staged/profiles/<bot>/SOUL.md` | A bot's instructions |
 | `skills/work-items/SKILL.md` | How items are written |
