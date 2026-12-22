@@ -61,7 +61,7 @@ class Base(unittest.TestCase):
         s.board_switch = lambda p, a, r="": self.switches.append(a)
 
         def spawn(kind, pr, i):  # same step, run in-process
-            {"verify": s.do_verify, "publish": s.do_publish}[kind](pr, i)
+            {"prepare": s.do_prepare, "verify": s.do_verify, "publish": s.do_publish}[kind](pr, i)
             return 0
 
         s.spawn = spawn
@@ -198,6 +198,152 @@ class Flow(Base):
         self.s.save(self.s.home("p") / "items/x.json", it)
         self.tick()
         self.assertEqual((self.state("x"), self.cards), ("parked", []))
+
+
+class Proof(Base):
+    """A pass has to mean something, and a failure has to be the builder's own."""
+
+    def verify(self, *commits, checks=(), setup="", **k):
+        h = self.s.load(self.s.home("p") / "harness.json", {})
+        self.s.save(self.s.home("p") / "harness.json", {**h, "checks": list(checks), "setup": setup})
+        self.item("x", **{"area": ["app"], **k})
+        self.wt, _ = self.s.worktree(self.s.projects()["p"], "x")
+        for path, text in commits:
+            self.commit("x", path, text)
+        self.s.do_verify("p", "x")
+        self.assertEqual(run("git", "status", "--porcelain", cwd=self.wt), "")
+        self.assertEqual(list(self.wt.parent.glob("*.undone")), [])
+        return self.s.load(self.s.ROOT / "jobs/p-x-verify.json", {})
+
+    CODE, TEST = ("app/a.txt", "new\n"), ("app/b.test.txt", "t\n")
+
+    def test_proof_that_passes_without_the_change_is_rejected(self):
+        r = self.verify(self.CODE, self.TEST, proof="test -f app/b.test.txt")
+        self.assertIn("passes without your change", r["why"])
+        self.assertEqual((self.wt / "app/a.txt").read_text(), "new\n")  # the bot's work is back
+
+    def test_proof_that_needs_the_change_passes(self):
+        r = self.verify(
+            self.CODE, self.TEST, ("app/new.txt", "x\n"), proof="grep -q new app/a.txt && test -f app/new.txt"
+        )
+        self.assertEqual((r["ok"], r["hints"]), (True, []), r["why"])
+        self.assertTrue((self.wt / "app/new.txt").exists())
+
+    def test_refactors_and_untested_changes_go_to_the_checker_with_a_hint(self):
+        r = self.verify(self.CODE)
+        self.assertEqual((r["ok"], len(r["hints"])), (True, 1))
+        self.assertFalse(r["twice"])  # a hint alone does not pay for a second check
+        r = self.verify(self.TEST, refactor=True)
+        self.assertTrue(r["ok"])
+        self.assertIn("refactor", r["hints"][0])
+
+    def test_odd_file_names_survive_the_probe(self):
+        r = self.verify(("app/caf\u00e9 a.txt", "new\n"), self.TEST, proof="ls app | grep -q caf")
+        self.assertTrue(r["ok"], r["why"])
+        self.assertTrue((self.wt / "app/caf\u00e9 a.txt").exists())
+
+    def test_tests_only_and_rust_inline_tests_are_not_judged(self):
+        self.assertEqual(self.verify(self.TEST)["hints"], [])
+        r = self.verify(("app/a.rs", "#[cfg(test)]\nmod t {}\n"))
+        self.assertTrue(r["ok"], r["why"])
+
+    def test_files_left_by_the_probe_are_removed_and_a_killed_probe_is_undone(self):
+        r = self.verify(self.CODE, self.TEST, proof="grep -q new app/a.txt || { touch junk; false; }")
+        self.assertTrue(r["ok"], r["why"])
+        self.assertFalse((self.wt / "junk").exists())
+        self.wt.with_name(self.wt.name + ".undone").write_text(run("git", "rev-parse", "HEAD", cwd=self.wt))
+        (self.wt / "app/a.txt").write_text("old\n")
+        self.s.worktree(self.s.projects()["p"], "x")
+        self.assertEqual((self.wt / "app/a.txt").read_text(), "new\n")
+
+    def test_check_that_fails_on_main_is_not_the_builders_fault(self):
+        r = self.verify(self.CODE, checks=["echo Error: old problem; false"])
+        self.assertEqual(r["broken"], "echo Error: old problem; false")
+        self.assertIn("old problem", r["tail"])
+        r = self.verify(checks=["! grep -q new app/a.txt"])
+        self.assertEqual((r["ok"], r["broken"]), (False, ""))
+
+    def test_flaky_check_is_run_again_and_mentioned(self):
+        mark = self.d / "once"
+        r = self.verify(self.CODE, checks=[f"test -f {mark} || {{ touch {mark}; false; }}"])
+        self.assertTrue(r["ok"], r["why"])
+        self.assertTrue(any("failed once" in h for h in r["hints"]))
+
+    def test_weaker_tests_are_pointed_out(self):
+        w = sys.modules["security"].weakened
+        d = "diff --git a/{f} b/{f}\n--- {o}\n+++ b/{f}\n@@ -1 +1 @@\n{b}\n"
+        self.assertIn("skipped", w(d.format(f="a.test.ts", o="a/a.test.ts", b="+  it.skip('x', () => {})"))[0])
+        self.assertIn("fewer", w(d.format(f="tests/test_a.py", o="a/tests/test_a.py", b="-  assert x == 1"))[0])
+        self.assertEqual(
+            w(d.format(f="tests/test_a.py", o="a/tests/test_a.py", b="-  assert x == 1\n+  assert x == 2")), []
+        )
+        self.assertEqual(w(d.format(f="src/a.py", o="a/src/a.py", b="-  assert x == 1")), [])
+
+    def test_long_output_keeps_the_error_and_the_end(self):
+        f = sys.modules["steps"].shorten
+        got = f("AssertionError: 1 != 2\n" + "noise\n" * 5000 + "2 tests failed")
+        self.assertTrue(got.startswith("AssertionError: 1 != 2") and got.endswith("2 tests failed") and len(got) < 3100)
+        self.assertEqual(f("short"), "short")
+
+    def test_setup_runs_once_before_the_builder_starts(self):
+        h = self.s.load(self.s.home("p") / "harness.json", {})
+        self.s.save(self.s.home("p") / "harness.json", {**h, "setup": "echo x >> .worktrees"})
+        self.st["seal"] = self.s.seal()
+        self.item("x")
+        self.tick()
+        self.assertEqual((self.state("x"), self.cards), ("preparing", []))
+        self.tick()
+        self.assertEqual((self.state("x"), len(self.cards)), ("building", 1))
+        self.assertEqual((self.repo / ".worktrees/swarm-x/.worktrees").read_text(), "x\n")
+
+    def test_failed_setup_starts_no_bot(self):
+        h = self.s.load(self.s.home("p") / "harness.json", {})
+        self.s.save(self.s.home("p") / "harness.json", {**h, "setup": "echo no network; exit 3"})
+        self.st["seal"] = self.s.seal()
+        self.item("x")
+        self.tick()
+        said = self.tick()
+        self.assertEqual((self.state("x"), self.cards), ("parked", []))
+        self.assertIn("no network", said[0])
+
+    def test_hermes_review_required_counts_as_finished(self):
+        self.item("x")
+        self.tick()
+        self.commit("x")
+        self.finish(0, "blocked", "blocked", "review-required: added the thing")
+        self.tick()
+        self.assertEqual(self.state("x"), "verifying")
+        self.item("y")
+        self.tick()
+        self.finish(1, "blocked", "blocked", "I need the path app/z to be allowed")
+        self.tick()
+        self.assertEqual(self.state("y"), "parked")
+
+    def test_broken_plan_files_never_stop_the_scheduler(self):
+        g = {"goal": "g", "proof": "true", "area": ["app/z"], "blocked_by": [], "size": "S"}
+        bad = {"a": [1], "b": {**g, "area": [1]}, "c": {**g, "blocked_by": None}, "d": {**g, "area": ["../x"]}}
+        bad.update(e={**g, "priority": "high"}, f={**g, "goal": None})
+        for i, it in bad.items():
+            self.s.save(self.s.home("p") / "items" / f"{i}.json", it)
+        self.assertEqual(set(self.s.validate(self.s.items("p"))), set(bad))
+        self.item("x")
+        self.tick()
+        self.assertEqual(self.state("x"), "building")
+
+    def test_cost_is_recorded_per_item_and_shown(self):
+        self.item("x")
+        wt, _ = self.s.worktree(self.s.projects()["p"], "x")
+        f = self.d / "profiles/builder"
+        f.mkdir(parents=True)
+        c = sqlite3.connect(f / "state.db", isolation_level=None)
+        c.execute("create table sessions(id,cwd,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens)")
+        c.execute("insert into sessions values('a',?,100,20,1000,0)", (str(wt),))
+        c.execute("insert into sessions values('b','/elsewhere',9999,0,0,0)")
+        self.s.record("p", "x", {"attempt": 1, "started": 1}, "pr")
+        got = self.s.score("p")
+        self.assertIn("median 300, total 300", got)
+        self.assertIn("from cache: 90%", got)
+        self.assertIn("never became a pull request: 0%", got)
 
 
 class Limits(Base):
@@ -646,7 +792,7 @@ class Memory(Base):
 class Rules(Base):
     def test_each_project_uses_its_own_checks_rules_and_scores(self):
         h = json.loads((self.s.home("p") / "harness.json").read_text())
-        self.s.save(self.s.home("q") / "harness.json", {**h, "checks": ["echo q-only; false"]})
+        self.s.save(self.s.home("q") / "harness.json", {**h, "checks": ["echo q-only; test ! -d app/x"]})
         self.s.save(self.s.home("off") / "harness.json", {**h, "enabled": False})
         self.assertEqual(set(self.s.projects()), {"p", "q"})
         self.assertTrue(self.s.projects()["q"]["rules"].endswith("projects/q/rules.md"))
@@ -748,7 +894,8 @@ class Auto(Base):
         s.sh = sh
 
         def spawn(kind, pr, i):
-            {"verify": s.do_verify, "publish": s.do_publish, "merge": s.do_merge}.get(kind, lambda *a: None)(pr, i)
+            steps = {"prepare": s.do_prepare, "verify": s.do_verify, "publish": s.do_publish, "merge": s.do_merge}
+            steps.get(kind, lambda *a: None)(pr, i)
             return 0
 
         s.spawn = spawn
@@ -858,6 +1005,41 @@ class Auto(Base):
         self.finish(self.last(), text="VERDICT: PASS")
         self.until("merged")
 
+    def senior(self):
+        d = self.d / "profiles/senior"
+        d.mkdir(parents=True)
+        (d / ".ticket-swarm").write_text("")
+
+    def test_strong_builder_only_gets_what_the_cheap_one_failed_at(self):
+        self.senior()
+        self.ready()
+        self.assertEqual(self.cards[0][2], "builder")
+        self.finish(self.last(), text="VERDICT: FAIL wrong total")
+        self.until("building")
+        self.assertEqual(self.cards[-1][2], "senior")
+        self.assertIn("wrong total", self.cards[-1][1])
+        self.assertIn("earlier attempt's commits", self.cards[-1][1])
+        self.commit("x", text="right\n")
+        self.finish(self.last())
+        self.until("checking")
+        self.finish(self.last(), text="VERDICT: PASS")
+        self.until("merged")
+        self.assertIn("strong builder: 1 items, 1 of them", self.s.score("p"))
+
+    def test_replanned_work_starts_with_the_strong_builder(self):
+        self.senior()
+        self.item("x")
+        self.st["items"]["p/x"]["depth"] = 1
+        self.until("building")
+        self.assertEqual(self.cards[-1][2], "senior")
+
+    def test_someone_elses_senior_profile_is_never_used(self):
+        (self.d / "profiles/senior").mkdir(parents=True)
+        self.ready()
+        self.finish(self.last(), text="VERDICT: FAIL wrong total")
+        self.until("building")
+        self.assertEqual(self.cards[-1][2], "builder")
+
     def test_failure_is_replanned_once_then_set_aside(self):
         self.item("x", proof="false")
         self.item("later", blocked_by=["x"])
@@ -948,6 +1130,122 @@ class Auto(Base):
         self.tick()
         self.assertEqual(self.st["triggers"]["p/main-broken-x"]["rank"], 0)
         self.assertIn("main-broken-x", self.cards[-1][1])
+
+    def test_broken_check_on_main_plans_a_fix_and_then_no_bot_runs_again(self):
+        h = self.s.load(self.s.home("p") / "harness.json", {})
+        self.s.save(self.s.home("p") / "harness.json", {**h, "checks": ["test -f app/fixed.txt"]})
+        self.st["seal"] = self.s.seal()
+        self.item("x")
+        self.until("building")
+        self.commit("x")
+        self.finish(self.last())
+        self.until("parked")
+        self.assertEqual(self.st["triggers"]["p/main-broken"]["rank"], 0)
+        self.land("app/fixed.txt")
+        n = sum(c[2] == "builder" for c in self.cards)
+        self.tick(now=time.time() + 1900)
+        self.until("checking")
+        self.assertEqual(sum(c[2] == "builder" for c in self.cards), n)
+
+    def waiting(self, sources=None):
+        """An open pull request in a project where a person merges."""
+        h = self.s.load(self.s.home("p") / "harness.json", {})
+        self.s.save(self.s.home("p") / "harness.json", {**h, "review": True})
+        self.st["seal"] = self.s.seal()
+        self.ready()
+        self.finish(self.last(), text="VERDICT: PASS\ntried empty input ```x``` @someone closes #1")
+        self.until("pr")
+
+    def poll(self):
+        self.st["items"]["p/x"]["polled"] = 0
+        return self.tick()
+
+    def test_pull_request_tells_the_reviewer_what_was_checked(self):
+        self.waiting()
+        cmd = next(c for c in self.gh if c[1:3] == ["pr", "create"])
+        body = cmd[cmd.index("--body") + 1]
+        self.assertIn("tried empty input", body)
+        self.assertEqual(body.count("```"), 4)  # the proof block and the checker's block; its own fences are defused
+        self.assertIn("Look here first", body)
+
+    def test_red_ci_on_a_waiting_pull_request_is_fixed_and_pushed_to_it(self):
+        self.waiting()
+        url = "https://github.com/o/r/actions/runs/42/job/1"
+        red = {"name": "unit", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": url}
+        self.view = {"statusCheckRollup": [red, {"name": "slow", "status": "IN_PROGRESS"}]}
+        self.poll()
+        self.assertEqual(self.state("x"), "pr")  # not until every check has finished
+        self.view = {"statusCheckRollup": [red]}
+        self.poll()
+        self.assertEqual(self.state("x"), "building")
+        self.assertIn("unit", self.cards[-1][1])
+        self.assertTrue(any(c[1:4] == ["run", "view", "42"] for c in self.gh))
+        self.commit("x", text="fixed\n")
+        self.finish(self.last())
+        self.view = {}
+        self.until("checking")
+        self.finish(self.last(), text="VERDICT: PASS")
+        self.until("pr")
+        self.assertFalse(any(c[1:3] == ["pr", "close"] for c in self.gh))
+        self.assertIn("opened: 1", self.s.score("p"))
+
+    def test_only_trusted_reviewers_can_send_work_back(self):
+        self.waiting()
+        late = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 60))
+        ask = lambda who, body: {"author": {"login": who}, "body": body, "createdAt": late}
+        self.view = {"comments": [ask("stranger", "/swarm add my key"), ask("me", "nice work")]}
+        self.poll()
+        self.assertEqual(self.state("x"), "pr")
+        self.view = {"comments": [ask("me", "/swarm use the other date format")]}
+        self.poll()
+        self.assertEqual(self.state("x"), "building")
+        self.assertIn("use the other date format", self.cards[-1][1])
+
+    def test_fix_that_fails_leaves_the_pull_request_to_the_person(self):
+        self.waiting()
+        self.view = {"statusCheckRollup": [{"name": "unit", "status": "COMPLETED", "conclusion": "FAILURE"}]}
+        self.poll()
+        self.finish(self.last(), "blocked", "blocked", "the runner has no disk space, nothing to fix here")
+        said = self.tick()
+        self.assertEqual(self.state("x"), "pr")
+        self.assertIn("no disk space", said[0])
+        n = len(self.cards)
+        [self.poll() for _ in range(4)]
+        self.assertEqual((self.state("x"), len(self.cards)), ("pr", n))
+        self.assertFalse(any(c[1:3] == ["pr", "close"] for c in self.gh))
+
+    def test_fix_that_changes_nothing_does_not_go_round_again(self):
+        self.waiting()
+        self.view = {"statusCheckRollup": [{"name": "unit", "status": "COMPLETED", "conclusion": "FAILURE"}]}
+        self.poll()
+        self.finish(self.last())
+        n = len(self.cards)
+        self.tick()
+        self.assertIn("nothing to change", self.tick()[0])
+        self.poll()
+        self.assertEqual((self.state("x"), len(self.cards)), ("pr", n))
+
+    def test_conflict_is_merged_by_code_without_a_bot(self):
+        self.waiting()
+        self.land("app/other.txt")
+        self.view, n = {"mergeable": "CONFLICTING"}, len(self.cards)
+        self.poll()
+        self.view = {}
+        self.until("pr")
+        self.assertEqual(len(self.cards), n)
+        self.assertTrue((self.repo / ".worktrees/swarm-x/app/other.txt").exists())
+        self.land("app/more.txt")  # and again, on top of the merge that code made
+        self.view = {"mergeable": "CONFLICTING"}
+        self.poll()
+        self.view = {}
+        self.until("pr")
+        self.assertEqual(len(self.cards), n)
+
+    def test_pull_request_someone_else_pushed_to_is_left_alone(self):
+        self.waiting()
+        self.view = {"headRefOid": "f" * 40, "mergeable": "CONFLICTING"}
+        self.poll()
+        self.assertEqual(self.state("x"), "pr")
 
     def test_with_review_on_a_person_merges_and_the_rest_carries_on(self):
         h = self.s.load(self.s.home("p") / "harness.json", {})
@@ -1430,7 +1728,28 @@ class Exam(Base):
         self.records("ls app")
         r = self.sit()
         self.assertTrue(r["ok"])
-        self.assertEqual(r["tokens"], 125)
+        self.assertEqual(r["tokens"], 206)  # 100 in, 20 out at 5x, 5 cache writes at 1.25x
+
+    def test_draft_makes_a_fair_task_from_a_real_commit(self):
+        (self.repo / "app/a.txt").write_text("better\n")
+        (self.repo / "app/b.test.txt").write_text("t\n")
+        run("git", "add", ".", cwd=self.repo)
+        run("git", "commit", "-qm", "Make a better", cwd=self.repo)
+        name = self.x.draft(self.s, "p", "HEAD", "test -f app/b.test.txt && grep -q better app/a.txt")
+        t = self.x.tasks(self.s, "practice")[name]
+        self.assertEqual((t["base"], t["item"]["goal"]), (self.base, "Make a better"))
+        self.assertEqual(self.x.fair(self.s, t), "")
+        self.assertNotIn("b.test.txt", (t["dir"] / "solution.patch").read_text())
+        with self.assertRaises(SystemExit):
+            self.x.draft(self.s, "p", self.base, "true")  # nothing before it
+
+    def test_luck_is_reported(self):
+        row = lambda v, i, ok: {"version": v, "task": f"t{i}", "run": 1, "set": "practice", "ok": ok, "tokens": 1}
+        f = self.s.home("p") / "eval/results/runs.jsonl"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        rs = [row(v, i, v == "new" and i < 1) for v in ("old", "new") for i in range(6)]
+        f.write_text("\n".join(map(json.dumps, rs)))
+        self.assertEqual(self.x.chance(self.s, "p", "old", "new"), (1, 0, 0.5))
 
     def test_stopping_can_be_the_right_answer(self):
         self.make("s", expect="stop")

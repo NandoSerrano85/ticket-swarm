@@ -34,6 +34,7 @@ The checker and builder limits are instructions backed by checks on the result. 
 **What keeps it honest**
 - An item gets two attempts, one new plan, and is then set aside. Five failures in a row pause the project.
 - Items that touch the same files never run together. Each repo has a merge queue, and what is tested is exactly the commit that lands.
+- A proof that also passes without the change is rejected, so a green test means something. A check that was already failing on main is not blamed on the builder.
 - Every change is scanned for secrets and unsafe settings before its code runs. Risky changes are checked twice.
 - A change to a protected file is rejected, and any change to the harness, its rules or its exams stops everything until you resume it.
 - Screens can be opened in a real browser and rejected for accessibility, speed and layout faults ([how](docs/frontend.md)).
@@ -50,9 +51,9 @@ python3 install.py                 # add --deliver discord to get messages in ch
 hermes gateway restart
 ```
 
-The installer adds four Hermes profiles, a `swarm` command and one schedule. It stops if you already have profiles with those names. `python3 install.py --uninstall` moves everything it added aside.
+The installer adds four Hermes profiles (five with `--fast`), a `swarm` command and one schedule. It stops if you already have profiles with those names. `python3 install.py --uninstall` moves everything it added aside.
 
-By default every bot uses your Hermes model. A strong planner with a cheaper builder can cost far less ([research](docs/research.md)): `--strong <model> --fast <model>`.
+By default every bot uses your Hermes model. A strong planner with a cheaper builder can cost far less ([research](docs/research.md)): `--strong <model> --fast <model>`. Work the cheap builder fails at then goes to a second builder on the strong model.
 
 For chat messages, put a bot token of its own in `~/.hermes/profiles/planner/.env`. The installer copies model keys only.
 
@@ -80,6 +81,7 @@ Settings, sources of work and several repos per project are in [docs/configurati
 | [Configuration](docs/configuration.md) | Every setting, sources of work, several repos |
 | [Frontend work](docs/frontend.md) | How screens are kept accessible, fast, right on every size and not generic |
 | [Exams](docs/exams.md) | How to test a change to the bots |
+| [Gaps](docs/gaps.md) | What was missing, what is fixed and what to do next |
 | [Evaluation design](docs/evals.md) | What makes a fair test, and an exam for each bot |
 | [Self-improvement](docs/self-improvement.md) | How the bots will be allowed to improve themselves (planned) |
 | [Roadmap](docs/roadmap.md) | What is built, what is next, and when it counts as done |

@@ -11,6 +11,9 @@ What exists, what comes next, and how we will know each piece is done.
 - Notes per project
 - Browser check and skills for frontend work
 - Exam runner with fairness checks, cheat detection and resume
+- A check that each proof fails when the change is taken out
+- Fixes for failed CI, conflicts and `/swarm` comments on an open pull request
+- Cost by item and bot, and a strong builder for second attempts
 - Install, upgrade and undo
 
 It has automated tests with fake bots. **It has no published record on real tickets yet.** Getting one comes first.
@@ -71,6 +74,11 @@ The design is in [self-improvement.md](self-improvement.md). It needs 2, 4 and 6
 
 ## Later
 
+The reasons for some of these are in [gaps.md](gaps.md).
+
+- **Stop runaway runs** at a multiple of the normal cost.
+- **Let the checker open the app** when a project has no `frontend` settings.
+- **Small faults in changed lines** on risky paths, to test the tests.
 - **Isolation.** Run bots in a container or as a separate user. Today they run as you.
 - **Other runners.** Hermes Agent is the only one supported.
 - **Harbor tasks.** Harbor also gives a task its own folder with instructions, tests and a solution [16], so an exporter looks practical.
