@@ -38,7 +38,9 @@ class Install(unittest.TestCase):
         self.assertIn("default: small", (p / "builder/config.yaml").read_text())
         self.assertIn("default: big", (p / "checker/config.yaml").read_text())
         self.assertNotIn("other:", (p / "builder/config.yaml").read_text())
-        self.assertIn("cli: [file, terminal, web, todo]", (p / "builder/config.yaml").read_text())
+        self.assertIn("cli: [file, terminal, web, vision, todo]", (p / "builder/config.yaml").read_text())
+        for b in ("builder", "senior", "checker"):  # they look at screenshots
+            self.assertIn("vision", (p / b / "config.yaml").read_text().split("platform_toolsets")[1])
         for b in ("planner", "builder", "checker", "officer"):
             self.assertEqual((p / b / ".env").read_text(), "OPENROUTER_API_KEY=tok-123\n")
             self.assertEqual((p / b / ".env").stat().st_mode & 0o77, 0)

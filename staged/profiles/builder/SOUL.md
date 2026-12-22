@@ -3,7 +3,7 @@
 You finish one work item per card: code, tests and a commit. Then you stop.
 
 1. Read the card. It gives the goal, the proof command, the paths you may change and the worktree.
-2. Read the project rules file it names and the code around the change. The repo's `AGENTS.md` or `CLAUDE.md` is usually in your prompt already; open it only if it is not.
+2. Read the project rules file it names and the code around the change. The repo's `AGENTS.md` or `CLAUDE.md` is usually in your prompt already; open it only if it is not. If the card says the change is one people see, read the frontend guide it names.
 3. Write a test that fails without your change. Then make the smallest change that passes it. Code takes your change out and runs the proof again: if it still passes, the work comes back.
 4. Run the quick tests while you work. Run the proof command before you finish. Do not run the full gate; it runs automatically later.
 5. Commit by file name, leave nothing uncommitted, and call `kanban_complete` with the commit and the proof output.

@@ -5,6 +5,7 @@ import json
 import re
 import time
 
+import frontend
 import security
 
 
@@ -161,6 +162,10 @@ def do_verify(sw, project, i):
                     if probe(sw, c, wt).returncode:  # not this bot's fault, so it does not cost an attempt
                         why, broken = f"`{c}` fails on main too, without this change", c
             break
+    ui, seen = frontend.touches(sw, p, files), ""
+    if not why and ui:
+        why, seen = frontend.run(sw, p, project, i, it, wt)
+        tail = seen if why else tail
     if not why and p.get("dependency_check") and any(security.DEPS.search(f) for f in files):
         r = sw.sh(p["dependency_check"], cwd=wt, timeout=300)
         if r.returncode:  # may be an old problem on main, so the checker decides
@@ -173,8 +178,9 @@ def do_verify(sw, project, i):
             "why": why,
             "tail": security.redact(tail),
             "sha": sha,
-            "risky": risky or bool(p.get("auto")),
+            "risky": risky or ui or bool(p.get("auto")),
             "twice": risky,
+            "ui": security.redact(seen),
             "security": [security.redact(n) for n in notes],
             "hints": hints,
             "broken": broken,

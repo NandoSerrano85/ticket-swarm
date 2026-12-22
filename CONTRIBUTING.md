@@ -10,6 +10,8 @@ python3 -B tests/test_install.py
 ruff check . && ruff format --check .
 ```
 
+Looking for something to do? Start with the [roadmap](docs/roadmap.md).
+
 **What fits**
 - Standard library only, Python 3.9 and up.
 - Decisions belong in code. Ask a model only for what code cannot do.
