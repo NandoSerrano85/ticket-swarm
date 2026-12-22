@@ -1041,6 +1041,7 @@ class Auto(Base):
         self.assertEqual(self.cards[-1][2], "builder")
 
     def test_failure_is_replanned_once_then_set_aside(self):
+        self.st["seen"]["digest"] = time.strftime("%Y-%m-%d")  # after 18:00 the summary would go out and empty the list
         self.item("x", proof="false")
         self.item("later", blocked_by=["x"])
         self.tick()
