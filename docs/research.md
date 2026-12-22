@@ -84,3 +84,13 @@ There are no published results for this project. Nothing here claims it beats a 
 21. [Automated Testing Study Identifies 57 Percent of Digital Accessibility Issues](https://www.deque.com/blog/automated-testing-study-identifies-57-percent-of-digital-accessibility-issues), Deque, 10 March 2021.
 22. [Web Vitals](https://web.dev/articles/vitals), web.dev, Google.
 23. [Improving frontend design through Skills](https://claude.com/blog/improving-frontend-design-through-skills), Anthropic, 12 November 2025.
+24. Xiaonan Xu and Wenjing Wu, [Validation Evidence in LLM Repair Agents](https://arxiv.org/abs/2607.28871), arXiv:2607.28871, July 2026.
+25. Ramtin Ehsani et al., [Where Do AI Coding Agents Fail?](https://arxiv.org/abs/2601.15195), arXiv:2601.15195, January 2026.
+26. Parker Whitfill, Cheryl Wu, Joel Becker and Nate Rush, [Many SWE-bench-Passing PRs Would Not Be Merged into Main](https://metr.org/notes/2026-03-10-many-swe-bench-passing-prs-would-not-be-merged-into-main/), METR, 10 March 2026.
+27. Longju Bai et al., [How Do AI Agents Spend Your Money?](https://arxiv.org/abs/2604.22750), arXiv:2604.22750, April 2026.
+28. Ziqian Zhong, Aditi Raghunathan and Nicholas Carlini, [ImpossibleBench](https://arxiv.org/abs/2510.20270), arXiv:2510.20270, October 2025.
+29. [Quantifying infrastructure noise in agentic coding evals](https://www.anthropic.com/engineering/infrastructure-noise), Anthropic.
+30. Shubham Gandhi et al., [An Empirical Study on Strong-Weak Model Collaboration for Repo-level Code Generation](https://arxiv.org/abs/2505.20182), arXiv:2505.20182, May 2025.
+31. Thibaud Gloaguen et al., [Evaluating AGENTS.md](https://arxiv.org/abs/2602.11988), arXiv:2602.11988, February 2026.
+32. Jai Lal Lulla et al., [On the Impact of AGENTS.md Files on the Efficiency of AI Coding Agents](https://arxiv.org/abs/2601.20404), arXiv:2601.20404, January 2026.
+33. Kristen Pereira et al., [CR-Bench-v2](https://arxiv.org/abs/2611.02566), arXiv:2611.02566, November 2026.

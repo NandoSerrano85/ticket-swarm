@@ -53,9 +53,9 @@ BOTS = {
 # Every tool a bot has is sent with every call, so each gets only what its job needs. Hermes adds the task board itself.
 TOOLS = {
     "planner": "file, terminal, web, skills, todo",
-    "builder": "file, terminal, web, vision, todo",
-    "senior": "file, terminal, web, vision, todo",
-    "checker": "file, terminal, web, browser, vision, todo",
+    "builder": "file, terminal, web, skills, vision, todo",
+    "senior": "file, terminal, web, skills, vision, todo",
+    "checker": "file, terminal, web, browser, skills, vision, todo",
     "officer": "file, kanban, skills, todo",  # no internet, no shell: it reads private code
 }
 

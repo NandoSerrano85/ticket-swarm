@@ -1566,10 +1566,10 @@ class Frontend(Base):
 
     def test_builder_and_checker_get_the_skills_and_what_was_measured(self):
         self.build()
-        self.assertIn("skills/frontend/SKILL.md", self.cards[0][1])
+        self.assertIn("`frontend` skill", self.cards[0][1])
         self.assertIn("swarm.py ui p web", self.cards[0][1])
         self.assertEqual(self.cards[1][2], "checker")  # even a small change is looked at
-        self.assertIn("skills/frontend-review/SKILL.md", self.cards[1][1])
+        self.assertIn("`frontend-review` skill", self.cards[1][1])
         self.assertIn("fonts Georgia", self.cards[1][1])
 
     def test_problems_send_the_work_back_with_the_reason(self):

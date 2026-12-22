@@ -1,6 +1,7 @@
 """Installs into a throwaway home with a fake `hermes`. Touches nothing real."""
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -38,9 +39,10 @@ class Install(unittest.TestCase):
         self.assertIn("default: small", (p / "builder/config.yaml").read_text())
         self.assertIn("default: big", (p / "checker/config.yaml").read_text())
         self.assertNotIn("other:", (p / "builder/config.yaml").read_text())
-        self.assertIn("cli: [file, terminal, web, vision, todo]", (p / "builder/config.yaml").read_text())
-        for b in ("builder", "senior", "checker"):  # they look at screenshots
-            self.assertIn("vision", (p / b / "config.yaml").read_text().split("platform_toolsets")[1])
+        for b in ("builder", "senior", "checker"):  # screen work loads a skill and looks at screenshots
+            tools = re.search(r"cli: \[(.*)\]", (p / b / "config.yaml").read_text()).group(1).split(", ")
+            self.assertLessEqual({"skills", "vision"}, set(tools))
+            self.assertNotIn("messaging", tools)
         for b in ("planner", "builder", "checker", "officer"):
             self.assertEqual((p / b / ".env").read_text(), "OPENROUTER_API_KEY=tok-123\n")
             self.assertEqual((p / b / ".env").stat().st_mode & 0o77, 0)

@@ -81,9 +81,9 @@ Settings, sources of work and several repos per project are in [docs/configurati
 | [Configuration](docs/configuration.md) | Every setting, sources of work, several repos |
 | [Frontend work](docs/frontend.md) | How screens are kept accessible, fast, right on every size and not generic |
 | [Exams](docs/exams.md) | How to test a change to the bots |
+| [Gaps](docs/gaps.md) | What was missing, what is fixed and what to do next |
 | [Evaluation design](docs/evals.md) | What makes a fair test, and an exam for each bot |
 | [Self-improvement](docs/self-improvement.md) | How the bots will be allowed to improve themselves (planned) |
-| [Gaps](docs/gaps.md) | What was missing, what is fixed and what to do next |
 | [Roadmap](docs/roadmap.md) | What is built, what is next, and when it counts as done |
 | [Research](docs/research.md) | Why it is built this way, with sources, and when not to use a swarm |
 

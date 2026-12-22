@@ -27,8 +27,6 @@ Every page is opened at 360, 768 and 1440 px.
 
 The slow phone is a 4x slower processor on a slow connection, and the middle of three runs counts. These are lab numbers. They catch mistakes early, but only measurements from real visitors show what people get.
 
-The card gives the builder and the checker the path of their guide, so they need no extra Hermes tool to load it.
-
 It also saves a screenshot of every page at every size, and lists fonts, text sizes, colours, corners and gradients. Those are facts for the checker, never a reason to reject by themselves.
 
 A builder can run the same check with `swarm ui <project> <item>`. The check and its limits sit outside the worktree and are sealed, so a builder cannot change them.
