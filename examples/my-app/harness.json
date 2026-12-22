@@ -1,0 +1,19 @@
+{
+  "enabled": false,
+  "board": "swarm-my-app",
+  "repo": "~/code/my-app",
+  "main": "main",
+  "branch": "{id}-s1",
+  "checks": ["make lint", "make test"],
+  "protected": ["CLAUDE.md", "AGENTS.md", ".github", ".githooks"],
+  "risky": ["migrations", "app/auth"],
+  "also_allowed": [],
+  "dependency_check": "npm audit --omit=dev --audit-level=high",
+  "auto": true,
+  "review": true,
+  "merge": "squash",
+  "max_builders": 2,
+  "max_open_prs": 5,
+  "security_audit": true,
+  "sources": [{"type": "github", "repo": "you/my-app", "authors": ["you"], "me": "you"}]
+}

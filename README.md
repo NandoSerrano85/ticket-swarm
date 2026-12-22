@@ -1,0 +1,99 @@
+# ticket-swarm
+
+Four [Hermes Agent](https://github.com/NousResearch/hermes-agent) bots that turn tickets into tested pull requests, or into merged code if you allow it. You add an issue. They plan it, build it, check it and deliver it.
+
+Plain Python decides what starts, what counts as done and when to stop. The bots only do the parts that need a model.
+
+> **Early version.** The harness has an automated test suite, but it has little real-world mileage. Start with a small repo you can afford to break, and keep `review` on.
+
+## How it works
+
+```mermaid
+flowchart LR
+  A[Issue, ticket file or note] --> B[Planner splits it into small items]
+  B --> C{Code checks the plan}
+  C -- problem --> B
+  C -- ok --> D[Builder writes a test and the change]
+  D --> E{Security scan, proof and your checks}
+  E -- fails --> D
+  E -- passes --> F{Checker tries to break it}
+  F -- fails --> D
+  F -- passes --> G[Merge main in, test again, open a pull request]
+  G --> H[You merge, or code does]
+```
+
+| Bot | Job | Not allowed to |
+|---|---|---|
+| **planner** | Turns requests into small items, each with a command that proves it is done | approve or start work |
+| **builder** | Writes one item in its own git worktree | push, merge or leave its paths |
+| **checker** | Tries to break the change and compares it with the original request | edit files |
+| **officer** | Audits each repo weekly for security problems and drafts the fixes | use the internet or a shell |
+
+The checker and builder limits are instructions backed by checks on the result. The officer simply has no web or shell tools.
+
+**What keeps it honest**
+- An item gets two attempts, one new plan, and is then set aside. Five failures in a row pause the project.
+- Items that touch the same files never run together. Each repo has a merge queue, and what is tested is exactly the commit that lands.
+- Every change is scanned for secrets and unsafe settings before its code runs. Risky changes are checked twice.
+- A change to a protected file is rejected, and any change to the harness, its rules or its exams stops everything until you resume it.
+- A usage limit causes one pause, not hundreds of retries. The number of parallel bots follows free processor, memory and disk.
+- Bots keep no memory of their own. Each project has its own rules, checks and notes, and nothing passes between projects.
+
+## Install
+
+You need macOS or Linux, Python 3.9+, git, [`gh`](https://cli.github.com) signed in, and Hermes Agent set up with a model. No Python packages.
+
+```bash
+git clone https://github.com/NandoSerrano85/ticket-swarm && cd ticket-swarm
+python3 install.py                 # add --deliver discord to get messages in chat
+hermes gateway restart
+```
+
+The installer adds four Hermes profiles, a `swarm` command and one schedule. It stops if you already have profiles with those names. `python3 install.py --uninstall` moves everything it added aside.
+
+By default every bot uses your Hermes model. A strong planner with a cheaper builder can cost far less ([research](docs/research.md)): `--strong <model> --fast <model>`.
+
+For chat messages, put a bot token of its own in `~/.hermes/profiles/planner/.env`. The installer copies model keys only.
+
+## Use
+
+```bash
+swarm new my-app ~/code/my-app     # then edit ~/.hermes/swarm/projects/my-app/harness.json
+swarm on my-app
+swarm resume                       # turn the scheduler on
+
+swarm inbox my-app "Let customers export their orders as CSV"
+swarm status
+```
+
+Settings, sources of work and several repos per project are in [docs/configuration.md](docs/configuration.md). There is a filled-in [example](examples/my-app).
+
+**Automatic merging** is off for new projects. When you trust it, set `"review": false`. Code will then merge anything that passes, with nobody looking. If your main branch deploys, that change goes live.
+
+## Documentation
+
+| Page | Answers |
+|---|---|
+| [Architecture](docs/architecture.md) | What happens to a request, and what happens when something fails |
+| [The bots](docs/bots.md) | What each one does and cannot do |
+| [Configuration](docs/configuration.md) | Every setting, sources of work, several repos |
+| [Exams](docs/exams.md) | How to test a change to the bots |
+| [Research](docs/research.md) | Why it is built this way, with sources, and when not to use a swarm |
+
+## Exams
+
+`swarm exam` tests the bots on past work from your own repos, using tests they never see, so you can tell whether a new prompt or model is better. See [docs/exams.md](docs/exams.md).
+
+## Security
+
+Bots run as your user on your machine. **This is not a sandbox.** For anything sensitive, use a separate user, machine or container. Issue text ends up as code, so only people you list in `authors` can start work from GitHub. More in [SECURITY.md](SECURITY.md).
+
+## Develop
+
+```bash
+python3 -B tests/test_swarm.py && python3 -B tests/test_install.py
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+MIT licensed. Not affiliated with Nous Research.

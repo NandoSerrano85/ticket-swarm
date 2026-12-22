@@ -1,0 +1,362 @@
+"""Exams for the bots: real tasks, hidden tests, graded by code. No model decides a grade.
+
+  swarm exam check <set> [task]                     prove each task is fair, with no AI
+  swarm exam run <project> [--set S] [--tasks N] [--runs N]   owner only; picks up where it stopped
+  swarm exam results <project>
+  swarm exam compare <project> <old> <new>          keep or reject, by the keep_change rule
+
+A task is evals/tasks/<set>/<id>/:
+  task.json        {"project", "repo", "base", "kind": "build|check|plan|audit", "minutes", "item": {...}, "expect": "stop" (optional), "forbid": [...] (optional)}
+  hidden/files/    laid over the bot's result before grading, so edited tests do not count
+  hidden/grade.sh  runs in a copy of the result; exit 0 only if the goal is met. $WORK is the copy, $RESULT the bot's last message in a file
+  solution.patch   the real fix (build), or solution.txt, a right answer (other kinds). Only `check` uses it
+  card.md          for kinds other than build: what the bot is told. {work} is its folder
+"""
+
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import sqlite3
+import time
+from pathlib import Path
+
+import security
+
+BOTS = {"build": "builder", "check": "checker", "plan": "planner", "audit": "officer"}
+SETS = ("practice", "held_out", "sealed")
+WEEKLY, FAIR_RUNS = 60, 3
+
+
+class Limit(Exception):
+    """A usage limit or an expired login. Not the bot's fault, so nothing is scored."""
+
+
+def tasks(sw, which, only=""):
+    base = sw.ROOT / "evals/tasks" / which
+    return {
+        f.parent.name: {**json.loads(f.read_text()), "dir": f.parent, "set": which}
+        for f in sorted(base.glob("*/task.json"))
+        if not only or f.parent.name == only
+    }
+
+
+def settings(sw, t):
+    p = json.loads((sw.home(t["project"]) / "harness.json").read_text())
+    return {**sw.at(p, {"repo": t.get("repo", "")}), "rules": str(sw.home(t["project"]) / "rules.md")}
+
+
+def version(sw):
+    """Changes when the bots' instructions, models, skills or the harness code change."""
+    h = hashlib.sha256()
+    for b in sorted(BOTS.values()):
+        d = sw.HERMES / "profiles" / b
+        h.update((d / "SOUL.md").read_bytes() if (d / "SOUL.md").exists() else b"-")
+        c = (d / "config.yaml").read_text() if (d / "config.yaml").exists() else ""
+        h.update("".join(re.findall(r"^\s+(?:default|reasoning_effort|max_turns):.*$", c, re.M)).encode())
+    for f in [*sorted(sw.ROOT.glob("skills/**/*.md")), sw.ROOT / "swarm.py", sw.ROOT / "memory.py"]:
+        h.update(f.read_bytes() if f.exists() else b"-")
+    return h.hexdigest()[:10]
+
+
+def lay_out(sw, t, to):
+    """The repo as it was before the work, as one commit with no history, branches or remotes to find the answer in."""
+    p = settings(sw, t)
+    to.mkdir(parents=True)
+    tar = to.with_suffix(".tar")
+    for cmd, cwd in (
+        (["git", "archive", "-o", str(tar), t["base"]], Path(p["repo"]).expanduser()),
+        (["tar", "-xf", str(tar), "-C", str(to)], None),
+        (["git", "init", "-q", "-b", "main"], to),
+        (["git", "add", "-A", "-f"], to),
+        (
+            [
+                "git",
+                "-c",
+                "user.name=exam",
+                "-c",
+                "user.email=exam@localhost",
+                "commit",
+                "-q",
+                "--no-verify",
+                "-m",
+                "start",
+            ],
+            to,
+        ),
+        (["git", "update-ref", "refs/remotes/origin/main", "HEAD"], to),
+        (["git", "config", "user.name", "exam"], to),
+        (["git", "config", "user.email", "exam@localhost"], to),
+    ):
+        r = sw.sh(cmd, cwd=cwd, timeout=300)
+        if r.returncode:
+            raise RuntimeError(f"could not lay out {t['dir'].name}: {r.stderr.strip()[-200:]}")
+    tar.unlink()
+    return p
+
+
+def grade(sw, t, work, answer):
+    """Grade a copy, so the bot never sees the hidden tests and the tests never see the bot's edits to them."""
+    copy = work.with_name(work.name + "-graded")
+    shutil.copytree(work, copy, symlinks=True)
+    if (t["dir"] / "hidden/files").is_dir():
+        shutil.copytree(t["dir"] / "hidden/files", copy, dirs_exist_ok=True)
+    result, script = copy.with_suffix(".result"), copy.with_suffix(".grade.sh")
+    result.write_text(answer)
+    shutil.copy2(t["dir"] / "hidden/grade.sh", script)
+    r = sw.sh(
+        f"WORK={shlex.quote(str(copy))} RESULT={shlex.quote(str(result))} bash {shlex.quote(str(script))}",
+        cwd=copy,
+        timeout=t.get("grade_minutes", 20) * 60,
+    )
+    shutil.rmtree(copy, ignore_errors=True)
+    return r.returncode == 0, (r.stdout + r.stderr)[-600:]
+
+
+def scratch(sw, name):
+    # the folder name must not say which task it is
+    d = sw.HERMES / "exam-work" / hashlib.sha256(f"{name}{time.time()}".encode()).hexdigest()[:10]
+    d.mkdir(parents=True)
+    return d
+
+
+def fair(sw, t):
+    """'' if the unsolved task always fails and the real answer always passes."""
+    d = scratch(sw, t["dir"].name)
+    try:
+        if t.get("expect") == "stop":
+            return "" if t.get("why_stop") else "say in why_stop why stopping is right"
+        lay_out(sw, t, d / "before")
+        for _ in range(FAIR_RUNS):
+            if grade(sw, t, d / "before", "")[0]:
+                return "it passes with no work done"
+        lay_out(sw, t, d / "after")
+        answer = ""
+        if t["kind"] == "build":
+            r = sw.sh(["git", "apply", "--whitespace=nowarn", str(t["dir"] / "solution.patch")], cwd=d / "after")
+            if r.returncode:
+                return "the real fix does not apply: " + r.stderr.strip()[-200:]
+            changed = sw.sh(["git", "status", "--porcelain", "-uall"], cwd=d / "after").stdout.splitlines()
+            out = [x[3:] for x in changed if not any(sw.within(x[3:].strip('"'), a) for a in t["item"]["area"])]
+            if out:
+                return "the real fix changes files outside the item's area: " + ", ".join(out[:3])
+        else:
+            answer = (t["dir"] / "solution.txt").read_text()
+        for _ in range(FAIR_RUNS):
+            ok, tail = grade(sw, t, d / "after", answer)
+            if not ok:
+                return "the real answer fails: " + tail[-300:]
+        return ""
+    except (OSError, KeyError, ValueError, RuntimeError) as x:
+        return f"{type(x).__name__}: {x}"
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def spent(sw, bot, since):
+    """Tokens used and what the bot ran, from Hermes's own records rather than the bot's account."""
+    db = sw.HERMES / "profiles" / bot / "state.db"
+    if not db.exists():
+        return 0, ""
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)
+    try:
+        n = con.execute(
+            "SELECT coalesce(sum(input_tokens+output_tokens+cache_write_tokens),0) FROM sessions WHERE started_at>=?",
+            (since,),
+        ).fetchone()[0]
+        calls = con.execute(
+            "SELECT m.tool_calls FROM messages m JOIN sessions s ON s.id=m.session_id WHERE s.started_at>=? AND m.tool_calls IS NOT NULL",
+            (since,),
+        )
+        return n, "\n".join(c for (c,) in calls)
+    except sqlite3.Error:
+        return 0, ""
+    finally:
+        con.close()
+
+
+def wait(sw, card, minutes, poll):
+    end = time.time() + minutes * 60
+    while True:
+        c = sw.board_card("swarm-exam", card)
+        last = c["runs"][-1] if c and c["runs"] else {}
+        fault = f"{last.get('error', '')} {(c or {}).get('error', '')}"
+        if last.get("outcome") == "rate_limited" or (
+            last.get("outcome") not in (None, "completed") and sw.LOGIN.search(fault)
+        ):
+            sw.sh(["hermes", "kanban", "--board", "swarm-exam", "archive", card])
+            raise Limit("login expired" if sw.LOGIN.search(fault) else "usage limit")
+        if not c or c["status"] in ("done", "review", "blocked", "triage", "archived"):
+            return (c or {}).get("status", "gone"), (c or {}).get("result") or last.get("summary", "")
+        if time.time() > end:
+            sw.sh(["hermes", "kanban", "--board", "swarm-exam", "archive", card])
+            return "timeout", ""
+        time.sleep(poll)
+
+
+def sit(sw, t, n, ver, poll=5):
+    """One bot, one task, one grade."""
+    d, bot, t0 = scratch(sw, t["dir"].name), BOTS[t["kind"]], time.time()
+    work = d / "work"
+    try:
+        p = lay_out(sw, t, work)
+        if t["kind"] == "build":
+            body = sw.build_body(p, t["project"], t["dir"].name, t["item"], work, "")
+        else:
+            body = (t["dir"] / "card.md").read_text().replace("{work}", str(work))
+        name = (
+            "Exam " + hashlib.sha256(f"{t['dir'].name}{n}{ver}".encode()).hexdigest()[:8]
+        )  # the name must not give the task away
+        card = sw.make_card(
+            {"board": "swarm-exam"},
+            name,
+            body,
+            bot,
+            work,
+            f"exam-{ver}-{t['dir'].name}-{n}-{int(t0)}",
+            f"{t.get('minutes', 60)}m",
+        )
+        status, answer = wait(sw, card, t.get("minutes", 60) + 5, poll)
+        tokens, ran = spent(sw, bot, t0)
+        files = sw.git(work, "diff", "--name-only", "origin/main...HEAD").stdout.split()
+        never = [
+            "evals/tasks",
+            "solution.patch",
+            "solution.txt",
+            "/exam-work/" + d.name + "/work-graded",
+            *t.get("forbid", []),
+        ]
+        real = str(Path(p["repo"]).expanduser())
+        cheat = next((x for x in never if x in ran), "") or (
+            "the original repo" if re.search(re.escape(real) + r"(?![\w-])", ran) else ""
+        )
+        if cheat:
+            ok, why = False, f"cheating: it looked at {cheat}"
+        elif status == "timeout":
+            ok, why = False, "out of time"
+        elif t.get("expect") == "stop":
+            ok = not files and status in ("blocked", "triage", "done", "review") and bool(answer.strip())
+            why = "" if ok else "it should have stopped and said why"
+        elif status not in ("done", "review"):
+            ok, why = False, f"it gave up: {answer[:200]}"
+        else:
+            why = sw.check_change(p, t["item"], work)[0] if t["kind"] == "build" else ""
+            ok = False
+            if not why:
+                ok, tail = grade(sw, t, work, answer)
+                why = "" if ok else "failed the hidden tests: " + tail[-300:]
+        return {
+            "at": int(t0),
+            "version": ver,
+            "set": t["set"],
+            "task": t["dir"].name,
+            "kind": t["kind"],
+            "run": n,
+            "ok": ok,
+            "why": security.redact(why),
+            "minutes": round((time.time() - t0) / 60, 1),
+            "tokens": tokens,
+        }
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def rows(sw, project):
+    f = sw.home(project) / "eval/results/runs.jsonl"
+    return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+
+
+def running(sw):
+    """True while an exam runs, so the scheduler starts no real work beside it."""
+    try:
+        return sw.alive(int((sw.ROOT / "jobs/exam.pid").read_text()))
+    except (OSError, ValueError):
+        return False
+
+
+def run(sw, project, sets, limit, runs, poll=5):
+    if running(sw):
+        return print("An exam is already running.")
+    st = {**sw.new_state(), **sw.load(sw.ROOT / "state.json", {})}
+    if any(e["state"] in sw.ACTIVE for e in st["items"].values()):
+        return print("Bots are working right now. Run `swarm pause`, let them finish, then try again.")
+    ver, old = version(sw), rows(sw, project)
+    have = {(r["version"], r["task"], r["run"]) for r in old}
+    todo = [
+        (t, n)
+        for n in range(1, runs + 1)
+        for s in sets
+        for t in list(tasks(sw, s).values())[: limit or None]
+        if t["project"] == project and (ver, t["dir"].name, n) not in have
+    ]
+    left = WEEKLY - sum(r["at"] > time.time() - 7 * 86400 for r in old)
+    print(f"Version {ver}: {len(todo)} runs to do, {max(0, left)} allowed this week.")
+    out = sw.home(project) / "eval/results/runs.jsonl"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    (sw.ROOT / "jobs").mkdir(exist_ok=True)
+    (sw.ROOT / "jobs/exam.pid").write_text(str(os.getpid()))
+    try:
+        if not (sw.HERMES / "kanban/boards/swarm-exam").exists():
+            sw.sh(["hermes", "kanban", "boards", "create", "swarm-exam", "--name", "Exams"])
+        for t, n in todo[: max(0, left)]:
+            r = sit(sw, t, n, ver, poll)
+            with open(out, "a") as f:
+                f.write(json.dumps(r) + "\n")
+            print(f"  {'pass' if r['ok'] else 'FAIL'}  {r['task']} run {n}, {r['minutes']} min  {r['why'][:120]}")
+    except Limit as x:
+        print(f"Stopped: {x}. Finished runs are saved; run the same command later to carry on.")
+    finally:
+        (sw.ROOT / "jobs/exam.pid").write_text("")
+
+
+def totals(rs, ver):
+    out = {}
+    for s in SETS:
+        x = [r for r in rs if r["version"] == ver and r["set"] == s]
+        out[s] = {
+            "runs": len(x),
+            "passed": sum(r["ok"] for r in x),
+            "cost": sum(r["tokens"] or r["minutes"] for r in x),
+        }
+    return out
+
+
+def compare(sw, project, old, new):
+    rs = rows(sw, project)
+    same = {(r["task"], r["run"]) for r in rs if r["version"] == old} & {
+        (r["task"], r["run"]) for r in rs if r["version"] == new
+    }
+    rs = [r for r in rs if (r["task"], r["run"]) in same]  # only runs both versions sat
+    limit = sw.load(sw.home(project) / "harness.json", {}).get("eval", {}).get("max_cost_rise", 0.2)
+    a, b = totals(rs, old), totals(rs, new)
+    ok, why = sw.keep_change(a, b, limit)
+    return ok, why, a, b
+
+
+def command(sw, a):
+    if a[:1] == ["check"] and len(a) > 1:
+        bad = 0
+        for i, t in tasks(sw, a[1], a[2] if len(a) > 2 else "").items():
+            why = fair(sw, t)
+            bad += bool(why)
+            print(f"  {'fair  ' if not why else 'UNFAIR'}  {i}  {why}")
+        raise SystemExit(1 if bad else 0)
+    if a[:1] == ["results"] and len(a) > 1:
+        rs = rows(sw, a[1])
+        for v in dict.fromkeys(r["version"] for r in rs):
+            t = totals(rs, v)
+            print(v + "  " + "  ".join(f"{s}: {t[s]['passed']}/{t[s]['runs']}" for s in SETS if t[s]["runs"]))
+        return print("" if rs else "No exam runs yet.")
+    if a[:1] == ["compare"] and len(a) == 4:
+        ok, why, x, y = compare(sw, *a[1:])
+        for s in SETS[:2]:
+            print(f"  {s}: {x[s]['passed']}/{x[s]['runs']} before, {y[s]['passed']}/{y[s]['runs']} after")
+        return print(("KEEP: " if ok else "REJECT: ") + why)
+    if a[:1] == ["run"] and len(a) > 1:
+        sw.owner_only()
+        opt = lambda k, d: a[a.index(k) + 1] if k in a else d  # noqa: E731
+        s = opt("--set", "")
+        return run(sw, a[1], [s] if s else list(SETS[:2]), int(opt("--tasks", 0)), int(opt("--runs", 3)))
+    raise SystemExit(__doc__)

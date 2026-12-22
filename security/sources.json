@@ -1,0 +1,5 @@
+[
+  {"name": "Node.js security releases", "url": "https://nodejs.org/en/feed/vulnerability.xml"},
+  {"name": "GitHub security", "url": "https://github.blog/security/feed/"},
+  {"name": "PortSwigger research", "url": "https://portswigger.net/research/rss"}
+]

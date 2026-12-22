@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.worktrees/
+# never commit your own projects, results or state
+/projects/
+/proposed/
+/jobs/
+/previous/
+/state.json
+/defaults.json
+/source
+/security/news.json
+/evals/tasks/*
+!/evals/tasks/README.md

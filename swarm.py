@@ -1,0 +1,1148 @@
+#!/usr/bin/env python3
+"""Ticket swarm: tickets in, tested and merged code out. Plain code decides what starts, what counts as done and when to stop.
+
+  swarm.py status                    what is running, waiting and parked
+  swarm.py validate <project>        check planned items (missing fields, unknown or circular blockers)
+  swarm.py approve <project> [id..]  owner only: allow planned items to start
+  swarm.py retry <project> <id>      owner only: give a parked item two fresh attempts
+  swarm.py resume | pause            owner only: turn the scheduler on or off (it starts off)
+  swarm.py security [project]        scan the code on main and the bot settings for exposed secrets
+  swarm.py audit <project>           owner only: start a full security audit now instead of waiting for the weekly one
+  swarm.py checks <project>          new security checks the officer suggests
+  swarm.py accept-check <project> <n>  owner only: add suggestion n to the project's checklist
+  swarm.py memory <project>          what the project knows, with pending notes marked
+  swarm.py remember <project> "..."  owner only: add something every bot should know about this project
+  swarm.py forget <project> <n>      owner only: remove note n
+  swarm.py new <name> [repo path]    owner only: add a project, from the planner's proposal if there is one
+  swarm.py on | off <project>        owner only: turn building on or off for one project
+  swarm.py inbox <project> "..."     hand over product information or a request as plain text
+  swarm.py upgrade                   owner only: test and install the newest version of this system; --back undoes it
+  swarm.py exam check|run|results|compare   test the bots on real past work; see exam.py
+  swarm.py tickets <project>         which ticket files can start now, and what holds up the rest
+  swarm.py score [project]           results so far, per project
+  swarm.py tick [--dry-run]          one scheduler pass (run by cron every 2 minutes)
+
+Each project has its own harness in projects/<project>/: harness.json, rules.md, items, eval and runs.
+The scheduler is shared because every project uses the same machine and the same model quota. All state lives in state.json, which only this
+program writes. Bots never push or merge; this program does, and only after its checks and the checker pass.
+
+A project with "auto": true needs nobody: tickets are planned, built, checked, merged and closed on their own. See intake.py.
+With "review": true as well, everything is automatic except the merge, which waits for a person.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import exam  # noqa: E402
+import intake  # noqa: E402
+import memory  # noqa: E402
+import officer  # noqa: E402
+import reports  # noqa: E402
+import steps  # noqa: E402
+import upgrade  # noqa: E402
+
+HERMES = Path(os.environ.get("SWARM_HERMES", str(Path.home() / ".hermes")))
+ROOT = Path(os.environ.get("SWARM_HOME", str(HERMES / "swarm")))
+FIELDS = ("goal", "proof", "area", "blocked_by", "size")
+ACTIVE = ("building", "verifying", "checking", "publishing", "merging")
+HOLDING = ACTIVE + ("queued", "pr")  # these keep their paths locked
+MAX_ATTEMPTS = 2
+PROOF_TIMEOUT = 20 * 60
+PUBLISH_TIMEOUT = 45 * 60
+QUOTA = re.compile(r"rate.?limit|quota|usage limit|\b429\b", re.I)
+LOGIN = re.compile(r"no usable login|LoggedOut|\b401\b|auth login", re.I)
+ENV = {**os.environ, "PATH": f"/opt/homebrew/bin:/usr/local/bin:{Path.home()}/.local/bin:" + os.environ.get("PATH", "")}
+
+# Code written by a bot runs without any tokens or passwords from this machine's environment.
+CLEAN_ENV = {k: v for k, v in ENV.items() if not re.search(r"TOKEN|SECRET|PASSW|API_?KEY|PRIVATE|CREDENTIAL", k, re.I)}
+
+
+# ---------- helpers ----------
+def load(path, default):
+    try:
+        return json.loads(Path(path).read_text())
+    except FileNotFoundError:
+        return default
+
+
+def save(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True))
+    tmp.replace(path)
+
+
+def sh(cmd, cwd=None, timeout=120):
+    # a plain string is a proof or a project check, so it runs without secrets
+    try:
+        return subprocess.run(
+            cmd,
+            cwd=cwd,
+            env=CLEAN_ENV if isinstance(cmd, str) else ENV,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            shell=isinstance(cmd, str),
+        )
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(cmd, 124, "", f"timed out after {timeout}s")
+    except OSError as e:
+        return subprocess.CompletedProcess(cmd, 127, "", str(e))
+
+
+def home(project):
+    """Everything about a project lives in its own folder: harness.json, rules.md, items, eval, runs."""
+    return ROOT / "projects" / project
+
+
+def projects():
+    out = {}
+    for f in sorted((ROOT / "projects").glob("*/harness.json")):
+        p = json.loads(f.read_text())
+        if p.get("enabled"):
+            out[f.parent.name] = {**p, "rules": str(f.parent / "rules.md")}
+    return out
+
+
+def audited():
+    """Projects the security officer covers. A project can be audited while building is off."""
+    out = {}
+    for f in sorted((ROOT / "projects").glob("*/harness.json")):
+        p = json.loads(f.read_text())
+        if p.get("security_audit"):
+            out[f.parent.name] = p
+    return out
+
+
+def at(p, it):
+    """The project's settings as they apply to one item. In a project with several repos, that repo's settings win."""
+    many = p.get("repos")
+    return {**p, **many[it["repo"]], "repo_name": it["repo"]} if many else p
+
+
+def main_repo(p):
+    return str(Path(p.get("repo") or next(iter(p["repos"].values()))["repo"]).expanduser())
+
+
+def new_state():
+    return {
+        "enabled": False,
+        "ceiling": 2,
+        "streak": 0,
+        "pressure": 0,
+        "quota_until": 0,
+        "quota_hits": 0,
+        "items": {},
+        "seen": {},
+        "triggers": {},
+        "plans": {},
+        "digest": [],
+        "hold": {},
+        "bad": {},
+    }
+
+
+def items(project):
+    out = {}
+    for f in sorted((home(project) / "items").glob("*.json")):
+        try:
+            out[f.stem] = json.loads(f.read_text())
+        except ValueError as e:
+            out[f.stem] = {"_error": f"not valid JSON: {e}"}
+    return out
+
+
+def fingerprint(it):
+    return hashlib.sha256(json.dumps(it, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def seal():
+    """Fingerprint of the harness itself: scheduler, security rules and every project's settings and rules."""
+    h = hashlib.sha256()
+    for f in [
+        ROOT / "swarm.py",
+        ROOT / "defaults.json",
+        ROOT / "security.py",
+        ROOT / "officer.py",
+        ROOT / "memory.py",
+        ROOT / "intake.py",
+        ROOT / "exam.py",
+        ROOT / "steps.py",
+        ROOT / "upgrade.py",
+        ROOT / "reports.py",
+        ROOT / "measure.sh",
+        *(f for f in sorted((ROOT / "evals").rglob("*")) if f.is_file()),
+        ROOT / "security/sources.json",
+        ROOT / "security/checklist.md",
+        *sorted((ROOT / "projects").glob("*/security/checklist.md")),
+        *sorted((ROOT / "projects").glob("*/harness.json")),
+        *sorted((ROOT / "projects").glob("*/rules.md")),
+        *sorted((ROOT / "projects").glob("*/memory.json")),
+    ]:
+        h.update(str(f.relative_to(ROOT)).encode() + (f.read_bytes() if f.exists() else b"missing"))
+    return h.hexdigest()
+
+
+def within(path, area):
+    path, area = path.strip("/"), area.strip("/")
+    return path == area or path.startswith(area + "/")
+
+
+def overlaps(a, b):
+    return any(within(x, y) or within(y, x) for x in a for y in b)
+
+
+def settled(st, project, i, seen=()):
+    """Merged, or replaced by items that are all merged."""
+    e = st["items"].get(f"{project}/{i}", {})
+    if e.get("state") == "replaced" and i not in seen:
+        return bool(e.get("by")) and all(settled(st, project, x, (*seen, i)) for x in e["by"])
+    return e.get("state") == "merged"
+
+
+def validate(found, p=None):
+    """Return {id: problem}. An item with a problem never starts."""
+    many = (p or {}).get("repos")
+    bad = {}
+    for i, it in found.items():
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,40}", i):
+            bad[i] = "id may only use letters, digits and dashes"
+        elif "_error" in it:
+            bad[i] = it["_error"]
+        elif [f for f in FIELDS if f not in it]:
+            bad[i] = "missing: " + ", ".join(f for f in FIELDS if f not in it)
+        elif many and it.get("repo") not in many:
+            bad[i] = "repo must be one of: " + ", ".join(many)
+        elif not isinstance(it["proof"], str) or not it["proof"].strip():
+            bad[i] = "proof must be a command"
+        elif not isinstance(it["area"], list) or not it["area"] or any(a.strip("/. ") == "" for a in it["area"]):
+            bad[i] = "area must list specific paths"
+        elif it["size"] not in ("S", "M"):
+            bad[i] = "size must be S or M; split anything larger"
+        elif [b for b in it["blocked_by"] if b not in found]:
+            bad[i] = "unknown blocker: " + ", ".join(b for b in it["blocked_by"] if b not in found)
+    # anything that can reach itself is in a cycle
+    edges = {i: [b for b in it.get("blocked_by", []) if b in found] for i, it in found.items()}
+    for i in edges:
+        todo, seen = list(edges[i]), set()
+        while todo:
+            n = todo.pop()
+            if n == i:
+                bad.setdefault(i, "circular blockers")
+                break
+            if n not in seen:
+                seen.add(n)
+                todo += edges[n]
+    return bad
+
+
+# ---------- machine ----------
+def probe():
+    r = sh(["bash", str(ROOT / "measure.sh")])
+    return json.loads(r.stdout)
+
+
+def under_pressure(m):
+    return m["load1"] > 0.85 * m["cores"] or m["mem_free_gb"] < 0.15 * m["mem_total_gb"]
+
+
+def slots(m, st, hard_max):
+    if m["disk_free_gb"] < 10:
+        return 0
+    by_cpu = m["cores"] - 2
+    by_mem = int((m["mem_free_gb"] - 4) // 2)
+    return max(0, min(by_cpu, by_mem, st["ceiling"], hard_max))
+
+
+# ---------- Hermes board ----------
+def board_card(board, card):
+    db = HERMES / "kanban/boards" / board / "kanban.db"
+    if not db.exists():
+        return None
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)
+    try:
+        t = con.execute(
+            "SELECT status, coalesce(result,''), coalesce(last_failure_error,'') FROM tasks WHERE id=?", (card,)
+        ).fetchone()
+        runs = con.execute(
+            "SELECT outcome, coalesce(summary,''), coalesce(error,''), started_at, ended_at "
+            "FROM task_runs WHERE task_id=? ORDER BY id",
+            (card,),
+        ).fetchall()
+    finally:
+        con.close()
+    if not t:
+        return None
+    return {
+        "status": t[0],
+        "result": t[1],
+        "error": t[2],
+        "runs": [dict(zip(("outcome", "summary", "error", "started", "ended"), r)) for r in runs],
+    }
+
+
+def make_card(p, title, body, assignee, workdir, key, runtime="60m"):
+    f = ROOT / "jobs" / f"{re.sub(r'[^A-Za-z0-9-]', '_', key)}.md"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(body)
+    r = sh(
+        [
+            "hermes",
+            "kanban",
+            "--board",
+            p["board"],
+            "create",
+            title,
+            "--body-file",
+            str(f),
+            "--assignee",
+            assignee,
+            "--workspace",
+            f"dir:{workdir}",
+            "--max-runtime",
+            runtime,
+            "--max-retries",
+            "2",
+            "--idempotency-key",
+            key,
+            "--created-by",
+            "swarm",
+            "--json",
+        ]
+    )
+    if r.returncode:
+        raise RuntimeError(f"could not create card: {(r.stderr or r.stdout).strip()[-200:]}")
+    data = json.loads(r.stdout)
+    return data.get("id") or data["task"]["id"]
+
+
+def board_switch(p, action, reason=""):
+    cmd = ["hermes", "kanban", "boards", action, p["board"]]
+    return sh(cmd + (["--reason", reason] if reason else []))
+
+
+def worktree(p, i):
+    """A clean checkout from the latest main, made here so the base is never in doubt."""
+    path, branch = Path(p["repo"]).expanduser() / ".worktrees" / f"swarm-{i}", p.get("branch", "{id}-s1").format(id=i)
+    if path.exists():
+        return path, branch
+    base = f"origin/{p.get('main', 'main')}"
+    for cmd in (["git", "fetch", "origin", "-q"], ["git", "worktree", "add", str(path), "-b", branch, base]):
+        r = sh(cmd, cwd=p["repo"], timeout=300)
+        if r.returncode:
+            raise RuntimeError(f"{' '.join(cmd[:3])} failed: {r.stderr.strip()[-200:]}")
+    return path, branch
+
+
+def spawn(kind, project, i):
+    """Slow steps run on their own so the scheduler never waits for them."""
+    out = ROOT / "jobs" / f"{project}-{i}-{kind}.json"
+    save(out, {"running": True})
+    log = open(ROOT / "jobs" / f"{project}-{i}-{kind}.log", "w")
+    pr = subprocess.Popen(
+        [sys.executable, "-I", str(ROOT / "swarm.py"), "_" + kind, project, i],
+        env=ENV,
+        stdout=log,
+        stderr=log,
+        stdin=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    return pr.pid
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:  # a finished child stays visible until it is collected
+        return os.waitpid(pid, os.WNOHANG)[0] == 0
+    except ChildProcessError:
+        return True
+
+
+# ---------- slow steps, in steps.py ----------
+def git(wt, *a):
+    return sh(["git", *a], cwd=wt, timeout=300)
+
+
+def check_change(p, it, wt):
+    return steps.check_change(sys.modules[__name__], p, it, wt)
+
+
+def do_verify(project, i):
+    return steps.do_verify(sys.modules[__name__], project, i)
+
+
+def do_publish(project, i):
+    return steps.do_publish(sys.modules[__name__], project, i)
+
+
+def do_merge(project, i):
+    return steps.do_merge(sys.modules[__name__], project, i)
+
+
+def score(project):
+    return reports.score(sys.modules[__name__], project)
+
+
+def security_report(project):
+    return reports.security_report(sys.modules[__name__], project)
+
+
+# ---------- scheduler ----------
+def build_body(p, pr, i, it, wt, feedback):
+    text = (
+        f"Goal: {it['goal']}\n\nProof (must exit 0): {it['proof']}\n\nOnly change files under: "
+        f"{', '.join(it['area'] + p.get('also_allowed', []))}\n\nProject rules: {p['rules']}\n\n"
+        f"Worktree: {wt}\nIt is already on the right branch, cut from the latest main. Commit there. Do not push, "
+        f"open a pull request or merge.\n"
+    )
+    if it.get("notes"):
+        text += f"\nDecisions already made:\n{it['notes']}\n"
+    text += memory.for_card(sys.modules[__name__], pr, it["area"])
+    if feedback:
+        text += f"\nThe previous attempt was rejected. Fix this first:\n{feedback}\n"
+    return text
+
+
+def record(project, i, e, result):
+    path = home(project) / "runs.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as f:
+        f.write(
+            json.dumps(
+                {
+                    "at": int(time.time()),
+                    "project": project,
+                    "id": i,
+                    "result": result,
+                    "attempts": e.get("attempt", 0),
+                    "started": e.get("started"),
+                    "why": e.get("why", ""),
+                }
+            )
+            + "\n"
+        )
+
+
+def tick(st, now=None, dry=False):
+    now = now or time.time()
+    said = []
+    if not st["enabled"]:
+        return said
+    if not dry and st.get("seal") != seal():
+        st["enabled"] = False
+        return [
+            "🔒 The harness's own code, settings or rules changed. Everything is stopped. "
+            "If that was you, run `swarm resume`."
+        ]
+    projs = projects()
+
+    def park(pr, i, e, why, infra=False, final=False):
+        """Stop an item. In an auto project a glitch is retried, a real failure goes back to the planner once, then it is set aside."""
+        e.update(state="parked", why=why[:600])
+        st["streak"] = 0
+        record(pr, i, e, "parked")
+        if not projs[pr].get("auto"):
+            return said.append(f"⏸ {i} is parked: {why[:200]}")
+        if infra and e.get("glitches", 0) < 4:
+            e["retry_at"] = int(now + 1800 * 2 ** e.get("glitches", 0))
+            return None
+        it = items(pr).get(i) or {}
+        if not final and not infra and e.get("depth", 0) < 1:
+            e["state"] = "replanning"
+            intake.ask(
+                sys.modules[__name__],
+                st,
+                pr,
+                f"retry-{i}",
+                f"{i} failed and needs a new plan",
+                f"The item `{i}` could not be finished. Plan smaller or different items with new ids that reach the same goal, or skip it if it "
+                f"should not be built. If a bot asked a question, answer it yourself and put the answer in the notes.\n\nWhy it failed:\n{why[:2500]}\n\n"
+                f"The item:\n{json.dumps(it, indent=2)}\n\nIts branch, if any work is worth keeping: {projs[pr].get('branch', '{id}-s1').format(id=i)}\n",
+                depth=1,
+                failed=i,
+            )
+        else:
+            e["state"] = "set aside"
+            st["digest"].append(f"🧱 {pr}: {i} set aside: {why[:160]}")
+        if e.get("url") and not final:
+            sh(
+                ["gh", "pr", "close", e["url"], "--comment", "Closed by the swarm. This work is being planned again."],
+                cwd=main_repo(projs[pr]),
+            )
+        st["bad"][pr] = st["bad"].get(pr, 0) + 1
+        if st["bad"][pr] >= 5:
+            st["bad"][pr], st["hold"][pr] = 0, int(now + 86400)
+            said.append(
+                f"🛑 Five {pr} items in a row failed, so I paused it for a day instead of wasting your quota. Last one, {i}: {why[:200]}"
+            )
+        return None
+
+    def start(pr, i, e, it, feedback=""):
+        p = at(projs[pr], it)
+        wt, _ = worktree(p, i)
+        n = e.get("attempt", 0) + 1
+        e["card"] = make_card(
+            p,
+            f"{i}: {it['goal']}"[:110],
+            build_body(p, pr, i, it, wt, feedback),
+            "builder",
+            wt,
+            f"swarm-{pr}-{i}-{e.get('round', 1)}-build-{n}",
+        )
+        e.update(state="building", attempt=n, started=e.get("started") or int(now), why="")
+
+    def again(pr, i, e, it, why):
+        if e["attempt"] >= MAX_ATTEMPTS:
+            return park(pr, i, e, f"two attempts failed. Last: {why}")
+        start(pr, i, e, it, why)
+
+    def check(pr, i, e, it, second=False):
+        p = at(projs[pr], it)
+        wt, _ = worktree(p, i)
+        body = (
+            f"Goal: {it['goal']}\n\nProof (already passed): {it['proof']}\n\nReview commit {e['sha']} in "
+            f"{wt} against origin/{p.get('main', 'main')}.\n\nProject rules: {p['rules']}\n\n"
+            "Do not change any file. Finish with kanban_complete and a summary that starts "
+            "`VERDICT: PASS` or `VERDICT: FAIL`.\n" + memory.for_card(sys.modules[__name__], pr, it["area"])
+        )
+        if p.get("auto"):
+            src = home(pr) / "intake" / f"{e.get('from', '')}.md"
+            body += "\nNobody reviews this after you. A pass is merged to main by code.\n"
+            if e.get("from") and src.exists():
+                body += (
+                    f"\nThe original request is in {src}. This item may be one part of it. Fail it if what was built does not do what "
+                    "that part asks, or if the proof would pass without the goal being met.\n"
+                )
+        if second:
+            body += (
+                "\nThis is a second, independent check of a risky change. Assume the first one missed something. Look hardest at access "
+                "between users and tenants, lost or changed data, whether a migration is safe on a full database, and what happens if it is deployed right now.\n"
+            )
+        if e["security"]:
+            body += (
+                "\nSecurity notes. Answer each one on a line starting `SECURITY:`\n- "
+                + "\n- ".join(e["security"][:12])
+                + "\n"
+            )
+        e["card"] = make_card(
+            p,
+            f"{'Second check' if second else 'Check'} {i}"[:110],
+            body,
+            "checker",
+            wt,
+            f"swarm-{pr}-{i}-{e.get('round', 1)}-check{'2' if second else ''}-{e['attempt']}",
+        )
+        e.update(state="checking", second=second)
+
+    def quota(why, login):
+        if st["quota_until"] > now:
+            return
+        st["quota_hits"] += 1
+        wait = 3600 if login else min(4 * 3600, 1800 * 2 ** (st["quota_hits"] - 1))
+        st.update(quota_until=int(now + wait), ceiling=max(1, st["ceiling"] // 2), streak=0)
+        for p in [*projs.values(), {"board": "swarm-security"}]:
+            board_switch(p, "pause", "swarm: " + ("login needed" if login else "usage limit"))
+        said.append(
+            "🔑 The model login has expired. Sign in again (for Claude: `claude auth login`). Everything is paused."
+            if login
+            else f"⏳ Usage limit reached. Everything is paused for {wait // 60} minutes."
+        )
+
+    if dry:
+        said.append("dry run: nothing will be changed")
+    if st["quota_until"] and now >= st["quota_until"] and not dry:
+        st["quota_until"] = 0
+        for p in [*projs.values(), {"board": "swarm-security"}]:
+            board_switch(p, "resume")
+
+    # 1. move running items forward
+    for key, e in list(st["items"].items()):
+        pr, i = key.split("/", 1)
+        if dry or pr not in projs:
+            continue
+        if (
+            e["state"] == "parked"
+            and e.get("retry_at", now + 1) <= now
+            and i in items(pr)
+            and i not in validate(items(pr), projs[pr])
+        ):
+            keep = {k: e[k] for k in ("from", "depth", "url", "started") if k in e}
+            st["items"][key] = {
+                **keep,
+                "state": "approved",
+                "round": e.get("round", 1) + 1,
+                "glitches": e.get("glitches", 0) + 1,
+                "hash": fingerprint(items(pr)[i]),
+            }
+            continue
+        if e["state"] not in ACTIVE + ("pr",):
+            continue
+        p, it = projs[pr], items(pr).get(i)
+        if it is None or "_error" in it:
+            park(pr, i, e, "its planned item file is missing or broken")
+            continue
+        if e["state"] != "pr" and fingerprint(it) != e.get("hash"):
+            park(pr, i, e, "its plan changed after you approved it")
+            continue
+        if p.get("repos") and it.get("repo") not in p["repos"]:
+            park(pr, i, e, "its repo is not in the project's settings", final=True)
+            continue
+        p = at(p, it)
+        try:
+            if e["state"] in ("building", "checking"):
+                c = board_card(p["board"], e["card"])
+                if c is None or c["status"] == "archived":
+                    park(pr, i, e, "its card was removed from the board", infra=True)
+                    continue
+                last = c["runs"][-1] if c["runs"] else {"outcome": None, "summary": "", "error": ""}
+                fault = f"{last['error']} {c['error']}"
+                if last["outcome"] == "rate_limited" or (
+                    last["outcome"] not in (None, "completed") and LOGIN.search(fault)
+                ):
+                    if (last.get("ended") or 0) > e.get("quota_seen", 0):
+                        e["quota_seen"] = last.get("ended") or int(now)
+                        quota(fault, bool(LOGIN.search(fault)))
+                    elif c["status"] in ("blocked", "triage") and st["quota_until"] <= now:
+                        sh(["hermes", "kanban", "--board", p["board"], "unblock", e["card"]])
+                    continue
+                text = c["result"] or last["summary"]
+                if c["status"] in ("done", "review"):
+                    learned = memory.notes_in(text)
+                    if learned:
+                        memory.add(
+                            sys.modules[__name__],
+                            pr,
+                            learned,
+                            "builder" if e["state"] == "building" else "checker",
+                            i,
+                            it["area"],
+                        )
+                        st["seal"] = seal()
+                    if e["state"] == "building":
+                        e.update(state="verifying", pid=spawn("verify", pr, i))
+                    elif re.search(r"VERDICT:\s*PASS", text) and e.get("security") and "SECURITY:" not in text:
+                        park(pr, i, e, "the checker passed it without answering the security notes", infra=True)
+                    elif (
+                        re.search(r"VERDICT:\s*PASS", text) and p.get("auto") and e.get("twice") and not e.get("second")
+                    ):
+                        check(pr, i, e, it, second=True)
+                    elif re.search(r"VERDICT:\s*PASS", text) and p.get("auto"):
+                        e.update(state="queued", queued=int(now))
+                    elif re.search(r"VERDICT:\s*PASS", text):
+                        e.update(state="publishing", pid=spawn("publish", pr, i))
+                    elif re.search(r"VERDICT:\s*FAIL", text):
+                        again(pr, i, e, it, "the checker found: " + text[:1200])
+                    else:
+                        park(pr, i, e, "the checker gave no verdict", infra=True)
+                elif c["status"] in ("blocked", "triage", "scheduled"):
+                    park(pr, i, e, (last["summary"] or c["error"] or "the bot stopped and asked for help"))
+                elif (
+                    c["status"] != "running" and sum(r["outcome"] not in (None, "rate_limited") for r in c["runs"]) >= 2
+                ):
+                    sh(
+                        [
+                            "hermes",
+                            "kanban",
+                            "--board",
+                            p["board"],
+                            "block",
+                            "--kind",
+                            "capability",
+                            e["card"],
+                            "swarm: run limit",
+                        ]
+                    )
+                    park(pr, i, e, "the bot ended twice without a result: " + fault[:200], infra=True)
+            elif e["state"] in ("verifying", "publishing", "merging"):
+                kind = {"verifying": "verify", "publishing": "publish", "merging": "merge"}[e["state"]]
+                r = load(ROOT / "jobs" / f"{pr}-{i}-{kind}.json", {"running": True})
+                if r.get("running"):
+                    if not alive(e["pid"]):
+                        park(pr, i, e, f"the {kind} step crashed; see jobs/{pr}-{i}-{kind}.log", infra=True)
+                    continue
+                if not r["ok"] and kind == "merge":
+                    if r.get("person"):
+                        park(pr, i, e, r["why"], final=True)
+                        st["hold"][pr] = int(now + 86400)
+                        said.append(
+                            f"🙋 {pr}: {r['why']}. I won't work around that. Change the repo's rule, or merge {e['url']} yourself. New work is paused for a day."
+                        )
+                    elif r.get("closed"):
+                        memory.settle(sys.modules[__name__], pr, i, False)
+                        st["seal"] = seal()
+                        park(pr, i, e, r["why"], final=True)
+                    elif r.get("stale") and e.get("stale", 0) < 4:
+                        e.update(state="queued", stale=e.get("stale", 0) + 1)
+                    elif r.get("stale") or r.get("infra"):
+                        park(pr, i, e, r["why"], infra=True)
+                    else:
+                        again(pr, i, e, it, f"{r['why']}\n{r.get('tail', '')}")
+                elif not r["ok"]:
+                    same = kind == "verify" and r["sha"] == e.get("sha")
+                    e["sha"] = r.get("sha", e.get("sha"))
+                    if same:
+                        park(pr, i, e, f"the second attempt changed nothing. {r['why']}")
+                    elif r["why"] == "could not open the pull request":
+                        park(pr, i, e, r["why"] + ": " + r["tail"][-200:], infra=True)
+                    else:
+                        again(pr, i, e, it, f"{r['why']}\n{r.get('tail', '')}")
+                elif kind == "publish":
+                    e.update(state="pr", url=r["url"], opened=int(now))
+                    record(pr, i, e, "pr")
+                    st["quota_hits"] = 0
+                    st["streak"] = st["streak"] + 1 if e["attempt"] == 1 else 0
+                    if st["streak"] >= 5:
+                        st.update(ceiling=min(st["ceiling"] + 1, 12), streak=0)
+                    if p.get("auto") and (p.get("local") or not p.get("review")):
+                        e.update(state="merging", pid=spawn("merge", pr, i))
+                    else:
+                        said.append(f"✅ {i} is ready for you to review: {r['url']}")
+                elif kind == "merge":
+                    e.update(state="merged", merged=int(now), url=r["url"])
+                    st["bad"][pr] = 0
+                    memory.settle(sys.modules[__name__], pr, i, True)
+                    st["seal"] = seal()
+                    record(pr, i, e, "merged")
+                    st["digest"].append(
+                        f"✅ {pr}: {it['goal'][:110]} {r['url']}"
+                        + (" (install with: swarm upgrade)" if pr == "harness" else "")
+                    )
+                    if r.get("broken"):
+                        intake.ask(
+                            sys.modules[__name__],
+                            st,
+                            pr,
+                            f"main-broken-{i}",
+                            f"main is broken after {i}",
+                            "Main is broken. Plan the smallest fix, or an item that undoes the change.\n\n"
+                            + r["broken"],
+                        )
+                        said.append(
+                            f"⚠️ {pr}: main broke when {i} landed next to another change. A fix is being planned first."
+                        )
+                else:
+                    e.update(sha=r["sha"], security=r.get("security", []), twice=r.get("twice", False))
+                    if r["risky"]:
+                        check(pr, i, e, it)
+                    else:
+                        e.update(state="publishing", pid=spawn("publish", pr, i))
+            elif now - e.get("polled", 0) > 600:
+                e["polled"] = int(now)
+                r = sh(["gh", "pr", "view", e["url"], "--json", "state"], cwd=p["repo"])
+                s = json.loads(r.stdout)["state"] if r.returncode == 0 else ""
+                if s == "MERGED":
+                    e.update(state="merged", merged=int(now))
+                    memory.settle(sys.modules[__name__], pr, i, True)
+                    st["seal"] = seal()
+                    record(pr, i, e, "merged")
+                elif s == "CLOSED":
+                    memory.settle(sys.modules[__name__], pr, i, False)
+                    st["seal"] = seal()
+                    park(pr, i, e, "you closed its pull request without merging", final=True)
+        except Exception as x:  # one bad item must not stop the others
+            park(pr, i, e, f"scheduler error: {x}", infra=True)
+
+    for a in st.get("security", {}).get("audits", {}).values():  # the officer shares the same usage limit
+        if not dry and a["state"] == "running":
+            c = board_card("swarm-security", a["card"])
+            last = c["runs"][-1] if c and c["runs"] else None
+            if (
+                last
+                and (last["ended"] or 0) > a.get("quota_seen", 0)
+                and (
+                    last["outcome"] == "rate_limited"
+                    or (last["outcome"] != "completed" and LOGIN.search(last["error"]))
+                )
+            ):
+                a["quota_seen"] = last["ended"]
+                quota(last["error"], bool(LOGIN.search(last["error"])))
+
+    if not dry:  # one item at a time goes through the final gate, so what is tested is exactly what lands on main
+        for pr, p in projs.items():
+            mine = {k: e for k, e in st["items"].items() if k.startswith(pr + "/")}
+            plans = items(pr) if any(e["state"] == "queued" for e in mine.values()) else {}
+            where = lambda k: plans.get(k.split("/", 1)[1], {}).get("repo", "")  # noqa: E731
+            taken = {where(k) for k, e in mine.items() if e["state"] in ("publishing", "merging")}
+            for _, k in sorted((e.get("queued", 0), k) for k, e in mine.items() if e["state"] == "queued"):
+                if where(k) not in taken:  # one at a time in each repo
+                    taken.add(where(k))
+                    st["items"][k].update(state="publishing", pid=spawn("publish", pr, k.split("/", 1)[1]))
+            if p.get("auto"):
+                intake.finished(sys.modules[__name__], st, pr, p)
+                idle = not any(
+                    a["state"] == "running"
+                    for n, a in st.get("security", {}).get("audits", {}).items()
+                    if n.split(":")[0] == pr
+                )
+                found = items(pr) if idle else {}
+                bad = validate(found, p)
+                for i in found:  # fixes the security officer wrote
+                    if i.startswith("SEC-") and i not in bad and f"{pr}/{i}" not in st["items"]:
+                        st["items"][f"{pr}/{i}"] = {"state": "approved", "round": 1, "hash": fingerprint(found[i])}
+        for plan in st["plans"].values():
+            if plan.get("quota"):
+                quota(*plan.pop("quota"))
+        day = time.strftime("%Y-%m-%d", time.localtime(now))
+        if st["digest"] and time.localtime(now).tm_hour >= 18 and st["seen"].get("digest") != day:
+            st["seen"]["digest"] = day
+            said.append(
+                "📋 Today:\n"
+                + "\n".join(st["digest"][:30])
+                + (f"\n…and {len(st['digest']) - 30} more: swarm status" if len(st["digest"]) > 30 else "")
+            )
+            st["digest"] = []
+
+    # 2. start new items if there is room
+    if st["quota_until"] > now:
+        return said
+    if exam.running(sys.modules[__name__]):  # an exam and real work would spoil each other's results
+        return said
+    m = probe()
+    swap_up = m["swap_used_mb"] > st["seen"].get("swap", m["swap_used_mb"]) + 512
+    st["seen"]["swap"] = m["swap_used_mb"]
+    st["pressure"] = st["pressure"] + 1 if under_pressure(m) or swap_up else 0
+    if st["pressure"] >= 2:
+        st.update(ceiling=max(1, st["ceiling"] - 1), pressure=0, streak=0)
+    if m["disk_free_gb"] < 10 and not st["seen"].get("disk"):
+        said.append(f"💾 Only {m['disk_free_gb']} GB of disk is free. No new work will start until there is 10 GB.")
+    st["seen"]["disk"] = m["disk_free_gb"] < 10
+    busy = {k: e for k, e in st["items"].items() if e["state"] in ACTIVE}
+    if not dry:
+        said += officer.step(sys.modules[__name__], st, now, len(busy) < slots(m, st, 4))
+        said += intake.step(sys.modules[__name__], st, now, slots(m, st, 4) > 0)
+    busy.update(
+        {f"audit/{n}": a for n, a in st.get("security", {}).get("audits", {}).items() if a["state"] == "running"}
+    )
+    for pr, p in projs.items():
+        if st["hold"].get(pr, 0) > now:
+            continue
+        found = items(pr)
+        bad = validate(found, p)
+        state = lambda i: st["items"].get(f"{pr}/{i}", {}).get("state")  # noqa: E731
+        if sum(state(i) == "pr" for i in found) >= p.get("max_open_prs", 5):
+            if not st["seen"].get(pr + "-prs"):
+                said.append(
+                    f"📬 {pr} has {p.get('max_open_prs', 5)} pull requests waiting for you. New work is on hold."
+                )
+            st["seen"][pr + "-prs"] = True
+            continue
+        st["seen"][pr + "-prs"] = False
+        ready = [
+            i
+            for i in found
+            if state(i) == "approved" and i not in bad and all(settled(st, pr, b) for b in found[i]["blocked_by"])
+        ]
+        ready.sort(key=lambda i: (found[i].get("priority", 9), i))
+        for i in ready:
+            if len(busy) >= slots(m, st, p.get("max_builders", 4)):
+                break
+            # an open pull request still holds its area, so later work cannot collide with it
+            held = [
+                found.get(k.split("/", 1)[1], {})
+                for k, e in st["items"].items()
+                if e["state"] in HOLDING and k.startswith(pr + "/")
+            ]
+            if any(
+                h.get("repo") == found[i].get("repo") and overlaps(found[i]["area"], h.get("area", [])) for h in held
+            ):
+                continue
+            e = st["items"][f"{pr}/{i}"]
+            if fingerprint(found[i]) != e.get("hash"):
+                if not dry:
+                    park(pr, i, e, "its plan changed after you approved it")
+                continue
+            if dry:
+                said.append(f"would start {pr}/{i}")
+                busy[f"{pr}/{i}"] = e
+                continue
+            try:
+                start(pr, i, e, found[i])
+                busy[f"{pr}/{i}"] = e
+            except Exception as x:
+                park(pr, i, e, f"could not start: {x}", infra=True)
+    return said
+
+
+# ---------- keep or reject a change to the agents ----------
+def keep_change(old, new, max_cost_rise=0.20):
+    """Compare two exam results from the same project. A change proven on one project says nothing about another.
+
+    Self-Harness rule: neither exam set may get worse, one must improve, and cost per solved task may not rise past the
+    project's limit (eval.max_cost_rise in its harness.json)."""
+    for s in ("practice", "held_out"):
+        if new[s]["runs"] != old[s]["runs"] or not new[s]["runs"]:
+            return False, f"{s}: the two versions did not run the same number of tasks"
+    d = {s: new[s]["passed"] - old[s]["passed"] for s in ("practice", "held_out")}
+    if min(d.values()) < 0:
+        return False, f"got worse on {min(d, key=d.get)}"
+    if max(d.values()) == 0:
+        return False, "no improvement"
+
+    def per(x):
+        return sum(x[s]["cost"] for s in d) / max(1, sum(x[s]["passed"] for s in d))
+
+    if per(new) > per(old) * (1 + max_cost_rise):
+        return False, "cost per solved task rose too much"
+    return True, f"practice +{d['practice']}, held-out +{d['held_out']}"
+
+
+# ---------- commands ----------
+def owner_only():
+    if not (sys.stdin.isatty() and sys.stdout.isatty()) or os.environ.get("HERMES_KANBAN_TASK"):
+        sys.exit("Only the owner can do this, from a terminal.")
+
+
+def new_project(name, repo):
+    """Every project gets the same empty folder; the bots stay the same and learn it from there."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,40}", name):
+        sys.exit("use lowercase letters, digits and dashes for the name")
+    if (home(name) / "harness.json").exists():
+        sys.exit("that project already exists")
+    plan = ROOT / "proposed" / name
+    h = load(plan / "harness.json", {})
+    repo = str(Path(repo or h.get("repo", "")).expanduser()) if repo or h.get("repo") else ""
+    if not repo or not (Path(repo) / ".git").exists():
+        sys.exit("give the path to the project's git repo")
+    head = sh(["git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], cwd=repo).stdout.strip()
+    base = {
+        "repo": repo,
+        "main": head.split("/", 1)[1] if "/" in head else "main",
+        "branch": "{id}-s1",
+        "checks": [],
+        "protected": ["CLAUDE.md", "AGENTS.md", ".githooks", ".github"],
+        "risky": [],
+        "also_allowed": [],
+        "max_builders": 4,
+        "max_open_prs": 5,
+        "security_audit": True,
+        "auto": True,
+        "review": True,
+        "merge": "squash",
+        "sources": [],
+        **load(ROOT / "defaults.json", {}),
+        "eval": {"practice": 15, "held_out": 10, "sealed": 5, "security": 3, "runs_per_task": 3, "max_cost_rise": 0.2},
+    }
+    h = {**base, **h, "repo": repo, "board": f"swarm-{name}", "enabled": False}
+    rules = (
+        (plan / "rules.md").read_text()
+        if (plan / "rules.md").exists()
+        else (
+            f"# {name} rules\n\nThe repo's `CLAUDE.md` or `AGENTS.md` wins over this file. Keep this file under 8,000 characters.\n"
+        )
+    )
+    if len(rules) > 8000:
+        sys.exit("the proposed rules are over 8,000 characters")
+    r = sh(["hermes", "kanban", "boards", "create", h["board"], "--name", name, "--default-workdir", repo])
+    if r.returncode and "exist" not in (r.stdout + r.stderr).lower():
+        sys.exit("could not create its board: " + (r.stderr or r.stdout).strip()[-200:])
+    for d in ("items", "inbox", "intake", "eval/tasks", "eval/results", "security"):
+        (home(name) / d).mkdir(parents=True, exist_ok=True)
+    save(home(name) / "harness.json", h)
+    (home(name) / "rules.md").write_text(rules)
+    (home(name) / "security/checklist.md").write_text(
+        "# Extra security checks for this project\n\nAdded with `swarm accept-check`.\n"
+    )
+    memory.write(sys.modules[__name__], name, [])
+    checks = ", ".join(h["checks"]) or "none yet, only the proof on each item"
+    print(
+        f"Added {name}. Checks before each pull request: {checks}\n"
+        f"Rules: {home(name)}/rules.md\n"
+        + (
+            'You merge its pull requests. For automatic merges, set "review": false in its harness.json.\n'
+            if h.get("review")
+            else "Work that passes every check is merged without a person.\n"
+        )
+        + f"Building is off. Turn it on with: swarm on {name}"
+    )
+
+
+def main(a):
+    if not a or a[0] in ("-h", "--help"):
+        return print(__doc__)
+    cmd = a[0]
+    if cmd == "_verify":
+        return do_verify(a[1], a[2])
+    if cmd == "_intel":
+        return officer.refresh(sys.modules[__name__])
+    if cmd == "memory":
+        n = memory.read(sys.modules[__name__], a[1])
+        return print(
+            "\n".join(
+                f"{k}. {x['note']}  [{x['by']}, {x['from']}{'' if x['kept'] else ', pending merge'}]"
+                for k, x in enumerate(n, 1)
+            )
+            or "Nothing yet."
+        )
+    if cmd == "checks":
+        c = load(home(a[1]) / "security/suggested-checks.json", [])
+        return print(
+            "\n".join(f"{n}. {x['check']}\n   Why: {x['why']}  {x['source']}" for n, x in enumerate(c, 1))
+            or "No suggestions."
+        )
+    if cmd == "exam":
+        return exam.command(sys.modules[__name__], a[1:])
+    if cmd == "tickets":  # read only
+        k = {}
+        p = load(home(a[1]) / "harness.json", {})
+        for s in (s for s in p.get("sources", []) if s["type"] == "tickets"):
+            got, k = intake.tickets(p, s, intake.finished_ids(load(ROOT / "state.json", new_state()), a[1]))
+            print(
+                "\n".join(
+                    f"{x['repo']:<20} {x['title'][:90]}"
+                    for x in sorted(got.values(), key=lambda x: (x["rank"], x["weight"]))
+                )
+            )
+        return print(json.dumps(k, indent=2))
+    if cmd == "_merge":
+        return do_merge(a[1], a[2])
+    if cmd == "inbox":
+        if not (home(a[1]) / "harness.json").exists() or not " ".join(a[2:]).strip():
+            sys.exit('use: swarm inbox <project> "what you want"')
+        f = home(a[1]) / "inbox" / f"{time.strftime('%Y%m%d-%H%M%S')}.md"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(" ".join(a[2:]) + "\n")
+        return print(f"Got it. It will be planned within about 10 minutes: {f}")
+    if cmd == "_publish":
+        return do_publish(a[1], a[2])
+    if cmd == "score":
+        return print("\n".join(score(x) for x in a[1:] or projects()))
+    if cmd == "security":
+        names = a[1:] or [f.parent.name for f in sorted((ROOT / "projects").glob("*/harness.json"))]
+        return print("\n".join([*(security_report(x) for x in names), reports.settings_report(sys.modules[__name__])]))
+    if cmd == "validate":
+        bad = validate(items(a[1]), load(home(a[1]) / "harness.json", {}))
+        print("\n".join(f"{i}: {w}" for i, w in bad.items()) or f"{len(items(a[1]))} items, no problems")
+        return sys.exit(1 if bad else 0)
+    lock = open(ROOT / "state.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if cmd == "tick" else 0))
+    except BlockingIOError:
+        return None
+    st = {**new_state(), **load(ROOT / "state.json", {})}
+    if cmd == "status":
+        return print(reports.status(sys.modules[__name__], st))
+    if cmd == "tick":
+        dry = "--dry-run" in a
+        if dry:
+            st["enabled"] = True
+        said = tick(st, dry=dry)
+        if not dry:
+            save(ROOT / "state.json", st)
+        return print("\n".join(said)) if said else None
+    if cmd not in (
+        "approve",
+        "retry",
+        "resume",
+        "pause",
+        "audit",
+        "accept-check",
+        "remember",
+        "forget",
+        "new",
+        "on",
+        "off",
+        "upgrade",
+    ):
+        sys.exit(f"unknown command: {cmd}")
+    owner_only()
+    me, clean = sys.modules[__name__], st.get("seal") == seal()
+    if cmd in ("remember", "forget", "on", "off") and not (home(a[1]) / "harness.json").exists():
+        sys.exit(f"no project called {a[1]}")
+    if cmd in ("resume", "pause"):
+        st["enabled"] = cmd == "resume"
+        if cmd == "resume":
+            st["seal"], st["hold"], st["bad"] = seal(), {}, {}
+            for name, p in projects().items():
+                if not (HERMES / "kanban/boards" / p["board"]).exists():
+                    r = sh(
+                        [
+                            "hermes",
+                            "kanban",
+                            "boards",
+                            "create",
+                            p["board"],
+                            "--name",
+                            name,
+                            "--default-workdir",
+                            main_repo(p),
+                        ]
+                    )
+                    if r.returncode and "exist" not in (r.stdout + r.stderr).lower():
+                        sys.exit(f"could not create the board for {name}: " + (r.stderr or r.stdout).strip()[-200:])
+        print("Scheduler is " + ("on" if st["enabled"] else "off. Running bots will finish their current item."))
+    elif cmd == "upgrade":
+        upgrade.upgrade(sys.modules[__name__], st, "--back" in a)
+    elif cmd == "audit":
+        if a[1] not in audited():
+            sys.exit("security_audit is not on for that project")
+        s = st.setdefault("security", {"intel": 0, "audits": {}})
+        for n in officer.units(sys.modules[__name__]):
+            if n.split(":")[0] == a[1]:
+                s["audits"].setdefault(n, {"state": "idle"})["asked"] = True
+        print(
+            f"A security audit of {a[1]} will start on the next pass"
+            + ("." if st["enabled"] else " after you run `swarm resume`.")
+        )
+    elif cmd == "accept-check":
+        f = home(a[1]) / "security/suggested-checks.json"
+        c = load(f, [])
+        x = c.pop(int(a[2]) - 1)
+        with open(home(a[1]) / "security/checklist.md", "a") as out:
+            out.write(f"- {x['check']} (source: {x['source']})\n")
+        save(f, c)
+        print("Added: " + x["check"])
+    elif cmd == "remember":
+        memory.add(me, a[1], [" ".join(a[2:])], "owner", "you", kept=True)
+        print("Every bot will know this when it works on " + a[1])
+    elif cmd == "forget":
+        n = memory.read(me, a[1])
+        print("Forgot: " + n.pop(int(a[2]) - 1)["note"])
+        memory.write(me, a[1], n)
+    elif cmd in ("on", "off"):
+        h = json.loads((home(a[1]) / "harness.json").read_text())
+        save(home(a[1]) / "harness.json", {**h, "enabled": cmd == "on"})
+        print(f"Building is {cmd} for {a[1]}")
+    elif cmd == "new":
+        new_project(a[1], a[2] if len(a) > 2 else "")
+    elif cmd == "approve":
+        found = items(a[1])
+        bad = validate(found, load(home(a[1]) / "harness.json", {}))
+        for i in a[2:] or list(found):
+            if i in bad or i not in found:
+                print(f"skipped {i}: {bad.get(i, 'not found')}")
+            elif f"{a[1]}/{i}" not in st["items"]:
+                print(f"approved {i}: {found[i]['goal']}\n    proof: {found[i]['proof']}")
+                st["items"][f"{a[1]}/{i}"] = {"state": "approved", "round": 1, "hash": fingerprint(found[i])}
+    else:
+        e = st["items"].get(f"{a[1]}/{a[2]}")
+        if not e or e["state"] not in ("parked", "set aside"):
+            sys.exit("that item is not parked")
+        it = items(a[1]).get(a[2])
+        if it is None or a[2] in validate(items(a[1]), load(home(a[1]) / "harness.json", {})):
+            sys.exit("fix that item's plan first")
+        st["items"][f"{a[1]}/{a[2]}"] = {"state": "approved", "round": e.get("round", 1) + 1, "hash": fingerprint(it)}
+        print(f"{a[2]} will be tried again: {it['goal']}\n    proof: {it['proof']}")
+    if clean:  # an owner command may change sealed files, but never hides an earlier unexplained change
+        st["seal"] = seal()
+    save(ROOT / "state.json", st)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

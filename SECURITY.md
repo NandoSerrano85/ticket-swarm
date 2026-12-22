@@ -1,0 +1,11 @@
+# Security
+
+## What to know before you run it
+- Bots run commands as your user. The path limits, protected files and seal catch mistakes and make tampering visible. They do not contain a determined attacker.
+- Text in issues, tickets, code and web pages can carry instructions aimed at the bots. They are told to treat it as information, and only listed `authors` can start work, but no prompt fully prevents this.
+- With `"review": false`, code reaches main with no person looking. Use branch protection, CI and a deploy approval as further layers. The swarm never overrides them.
+- Bot-written code and your checks run with a cleaned environment: variables that look like tokens, keys or passwords are removed. Files on disk are still readable.
+- The security officer sends package names and versions to OSV. It sends no code.
+
+## Reporting a problem
+Please use GitHub's private vulnerability reporting on this repo, not a public issue. Never include real keys or private code.
