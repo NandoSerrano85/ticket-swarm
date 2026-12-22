@@ -8,6 +8,9 @@ Answers every request in a batch with items to build, a commit that already does
 ## builder
 Gets one card: goal, proof, allowed paths, project rules and up to 12 relevant notes. It writes a failing test, makes it pass and commits. It never pushes.
 
+## senior
+The builder again, on the strong model. It exists only when the builder uses a cheaper one. It gets second attempts and work that had to be planned again, with the reason for the failure and the earlier commits. `swarm score` shows how often it is needed and how often it succeeds.
+
 ## checker
 Gets the finished change and the original request. It tries bad input, the wrong user, a failing dependency and running things twice. It fails a change only for something it showed is wrong, never for style.
 

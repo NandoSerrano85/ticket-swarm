@@ -23,11 +23,13 @@ Write one file per item: `~/.hermes/swarm/projects/<project>/items/<id>.json`. U
 The first five fields are required. In a project with several repos, `"repo"` is required too, with the name from `harness.json`. Paths in `area` start at that repo's root, and `blocked_by` may name items in another repo.
 
 - **goal:** one sentence saying what is true when it is done.
-- **proof:** one command that fails today and exits 0 when the goal is met. Name the test file the builder must add. If you cannot write a proof, the item is not ready.
+- **proof:** one command that fails today and exits 0 when the goal is met. Name the test file the builder must add. If you cannot write a proof, the item is not ready. Code runs it again with the change taken out, and rejects the work if it still passes.
 - **area:** the only paths the builder may change, tests included. Items with overlapping areas never run together, so keep them narrow.
 - **blocked_by:** ids of other item files whose code must be merged first. Leave out anything already merged.
 - **size:** `S` is under half a day of human work. `M` is up to a day and always gets the checker. Split anything larger.
 
+- **refactor** (optional): `true` when behaviour must stay the same, so the proof passes before and after. Never use it to get round a weak proof.
+- **notes** (optional): decisions, and where to start: files, functions and a test to copy.
 - **pages** (optional, only for screens): what the browser check should open besides the project's usual pages. Give a path, or a path with steps that reach a state: `["/orders", {"path": "/orders", "name": "delete dialog", "steps": [{"click": "text=Delete"}]}]`. Steps are `click`, `fill` (`["#email", "a@example.com"]`), `press` and `wait`. The page must open without a real account or real data.
 
 Never change an item once it has been planned; it will stop. For a follow-up, write a new item with a new id.

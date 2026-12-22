@@ -57,9 +57,10 @@ import upgrade  # noqa: E402
 HERMES = Path(os.environ.get("SWARM_HERMES", str(Path.home() / ".hermes")))
 ROOT = Path(os.environ.get("SWARM_HOME", str(HERMES / "swarm")))
 FIELDS = ("goal", "proof", "area", "blocked_by", "size")
-ACTIVE = ("building", "verifying", "checking", "publishing", "merging")
+ACTIVE = ("preparing", "building", "verifying", "checking", "publishing", "merging")
 HOLDING = ACTIVE + ("queued", "pr")  # these keep their paths locked
 MAX_ATTEMPTS = 2
+MAX_FIXES = 3  # rounds of fixes on an open pull request before it is left to a person
 PROOF_TIMEOUT = 20 * 60
 PUBLISH_TIMEOUT = 45 * 60
 QUOTA = re.compile(r"rate.?limit|quota|usage limit|\b429\b", re.I)
@@ -160,7 +161,8 @@ def items(project):
     out = {}
     for f in sorted((home(project) / "items").glob("*.json")):
         try:
-            out[f.stem] = json.loads(f.read_text())
+            it = json.loads(f.read_text())
+            out[f.stem] = it if isinstance(it, dict) else {"_error": "must be a JSON object"}
         except ValueError as e:
             out[f.stem] = {"_error": f"not valid JSON: {e}"}
     return out
@@ -220,6 +222,7 @@ def validate(found, p=None):
     """Return {id: problem}. An item with a problem never starts."""
     many = (p or {}).get("repos")
     bad = {}
+    words = lambda x: isinstance(x, list) and all(isinstance(a, str) for a in x)  # noqa: E731
     for i, it in found.items():
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,40}", i):
             bad[i] = "id may only use letters, digits and dashes"
@@ -231,8 +234,18 @@ def validate(found, p=None):
             bad[i] = "repo must be one of: " + ", ".join(many)
         elif not isinstance(it["proof"], str) or not it["proof"].strip():
             bad[i] = "proof must be a command"
-        elif not isinstance(it["area"], list) or not it["area"] or any(a.strip("/. ") == "" for a in it["area"]):
+        elif not isinstance(it["goal"], str) or not it["goal"].strip():
+            bad[i] = "goal must be a sentence"
+        elif (
+            not words(it["area"])
+            or not it["area"]
+            or any(a.strip("/. ") == "" or ".." in a.split("/") for a in it["area"])
+        ):
             bad[i] = "area must list specific paths"
+        elif not words(it["blocked_by"]):
+            bad[i] = "blocked_by must be a list of item ids"
+        elif not isinstance(it.get("priority", 9), (int, float)):
+            bad[i] = "priority must be a number"
         elif it["size"] not in ("S", "M"):
             bad[i] = "size must be S or M; split anything larger"
         elif not frontend.good_pages(it.get("pages", [])):
@@ -240,7 +253,9 @@ def validate(found, p=None):
         elif [b for b in it["blocked_by"] if b not in found]:
             bad[i] = "unknown blocker: " + ", ".join(b for b in it["blocked_by"] if b not in found)
     # anything that can reach itself is in a cycle
-    edges = {i: [b for b in it.get("blocked_by", []) if b in found] for i, it in found.items()}
+    edges = {
+        i: [b for b in it["blocked_by"] if b in found] if words(it.get("blocked_by")) else [] for i, it in found.items()
+    }
     for i in edges:
         todo, seen = list(edges[i]), set()
         while todo:
@@ -343,6 +358,7 @@ def worktree(p, i):
     """A clean checkout from the latest main, made here so the base is never in doubt."""
     path, branch = Path(p["repo"]).expanduser() / ".worktrees" / f"swarm-{i}", p.get("branch", "{id}-s1").format(id=i)
     if path.exists():
+        steps.restore(sys.modules[__name__], path)
         return path, branch
     base = f"origin/{p.get('main', 'main')}"
     for cmd in (["git", "fetch", "origin", "-q"], ["git", "worktree", "add", str(path), "-b", branch, base]):
@@ -394,6 +410,15 @@ def do_verify(project, i):
     return steps.do_verify(sys.modules[__name__], project, i)
 
 
+def has_senior():
+    """The builder on the strong model. The installer adds it when the builder has a cheaper one."""
+    return (HERMES / "profiles/senior/.ticket-swarm").exists()
+
+
+def do_prepare(project, i):
+    return steps.do_prepare(sys.modules[__name__], project, i)
+
+
 def do_publish(project, i):
     return steps.do_publish(sys.modules[__name__], project, i)
 
@@ -441,6 +466,8 @@ def record(project, i, e, result):
                     "attempts": e.get("attempt", 0),
                     "started": e.get("started"),
                     "why": e.get("why", ""),
+                    "senior": bool(e.get("senior")),
+                    "used": reports.used(sys.modules[__name__], project, i),
                 }
             )
             + "\n"
@@ -462,6 +489,10 @@ def tick(st, now=None, dry=False):
 
     def park(pr, i, e, why, infra=False, final=False):
         """Stop an item. In an auto project a glitch is retried, a real failure goes back to the planner once, then it is set aside."""
+        if e.get("fixing") and not final:  # a person already has this pull request, so it stays open for them
+            e.update(state="pr", fixing=False, fixes=MAX_FIXES)
+            record(pr, i, e, "left for you")
+            return said.append(f"🙋 {i} still needs you, I could not fix it: {why[:200]} {e['url']}")
         e.update(state="parked", why=why[:600])
         st["streak"] = 0
         record(pr, i, e, "parked")
@@ -503,13 +534,27 @@ def tick(st, now=None, dry=False):
 
     def start(pr, i, e, it, feedback=""):
         p = at(projs[pr], it)
+        ready = ROOT / "jobs" / f"{pr}-{i}-prepare.json"
+        if p.get("setup") and not (
+            (Path(p["repo"]).expanduser() / ".worktrees" / f"swarm-{i}").exists() and load(ready, {}).get("ok")
+        ):
+            worktree(p, i)
+            e.update(state="preparing", feedback=feedback, started=e.get("started") or int(now), why="")
+            e["pid"] = spawn("prepare", pr, i)
+            return
         wt, _ = worktree(p, i)
         n = e.get("attempt", 0) + 1
+        # a failed attempt or a failed plan is the signal that the cheap model is not enough, never the model's own opinion
+        strong = has_senior() and (n > 1 or e.get("depth", 0) > 0)
+        e["senior"] = strong or e.get("senior", False)
+        body = build_body(p, pr, i, it, wt, feedback)
+        if strong and n > 1:
+            body += "\nThe earlier attempt's commits are on this branch. Find out why it failed, keep what is right and redo the rest.\n"
         e["card"] = make_card(
             p,
             f"{i}: {it['goal']}"[:110],
-            build_body(p, pr, i, it, wt, feedback),
-            "builder",
+            body,
+            "senior" if strong else "builder",
             wt,
             f"swarm-{pr}-{i}-{e.get('round', 1)}-build-{n}",
         )
@@ -537,6 +582,8 @@ def tick(st, now=None, dry=False):
                     f"\nThe original request is in {src}. This item may be one part of it. Fail it if what was built does not do what "
                     "that part asks, or if the proof would pass without the goal being met.\n"
                 )
+        if e.get("hints"):
+            body += "\nWhat code noticed:\n- " + "\n- ".join(e["hints"]) + "\n"
         if second:
             body += (
                 "\nThis is a second, independent check of a risky change. Assume the first one missed something. Look hardest at access "
@@ -591,7 +638,15 @@ def tick(st, now=None, dry=False):
             and i in items(pr)
             and i not in validate(items(pr), projs[pr])
         ):
-            keep = {k: e[k] for k in ("from", "depth", "url", "started") if k in e}
+            if e.get("recheck"):  # the work is done and only main was broken, so no bot is needed again
+                wt, main = worktree(at(projs[pr], items(pr)[i]), i)[0], at(projs[pr], items(pr)[i]).get("main", "main")
+                git(wt, "fetch", "origin", "-q")
+                if git(wt, "merge", f"origin/{main}", "--no-edit").returncode:
+                    git(wt, "merge", "--abort")
+                e.update(state="verifying", glitches=e.get("glitches", 0) + 1, recheck=False, sha="", why="")
+                e["pid"] = spawn("verify", pr, i)
+                continue
+            keep = {k: e[k] for k in ("from", "depth", "url", "started", "senior") if k in e}
             st["items"][key] = {
                 **keep,
                 "state": "approved",
@@ -631,7 +686,16 @@ def tick(st, now=None, dry=False):
                         sh(["hermes", "kanban", "--board", p["board"], "unblock", e["card"]])
                     continue
                 text = c["result"] or last["summary"]
-                if c["status"] in ("done", "review"):
+                # Hermes tells every worker to end coding work by blocking for review. That is finished work, not a question.
+                handed_over = c["status"] == "blocked" and re.match(
+                    r"\W*review.required" if e["state"] == "building" else r"\W*VERDICT:\s*(PASS|FAIL)",
+                    last["summary"] or "",
+                    re.I,
+                )
+                if handed_over:
+                    text = last["summary"]
+                    sh(["hermes", "kanban", "--board", p["board"], "complete", e["card"], "--summary", text[:500]])
+                if c["status"] in ("done", "review") or handed_over:
                     learned = memory.notes_in(text)
                     if learned:
                         memory.add(
@@ -652,11 +716,13 @@ def tick(st, now=None, dry=False):
                     ):
                         check(pr, i, e, it, second=True)
                     elif re.search(r"VERDICT:\s*PASS", text) and p.get("auto"):
+                        save(ROOT / "jobs" / f"{pr}-{i}-check.json", {"sha": e.get("sha"), "text": text})
                         e.update(state="queued", queued=int(now))
                     elif re.search(r"VERDICT:\s*PASS", text):
+                        save(ROOT / "jobs" / f"{pr}-{i}-check.json", {"sha": e.get("sha"), "text": text})
                         e.update(state="publishing", pid=spawn("publish", pr, i))
                     elif re.search(r"VERDICT:\s*FAIL", text):
-                        again(pr, i, e, it, "the checker found: " + text[:1200])
+                        again(pr, i, e, it, "the checker found: " + text[:5000])
                     else:
                         park(pr, i, e, "the checker gave no verdict", infra=True)
                 elif c["status"] in ("blocked", "triage", "scheduled"):
@@ -678,14 +744,43 @@ def tick(st, now=None, dry=False):
                         ]
                     )
                     park(pr, i, e, "the bot ended twice without a result: " + fault[:200], infra=True)
-            elif e["state"] in ("verifying", "publishing", "merging"):
-                kind = {"verifying": "verify", "publishing": "publish", "merging": "merge"}[e["state"]]
+            elif e["state"] in ("preparing", "verifying", "publishing", "merging"):
+                kind = {"preparing": "prepare", "verifying": "verify", "publishing": "publish", "merging": "merge"}[
+                    e["state"]
+                ]
                 r = load(ROOT / "jobs" / f"{pr}-{i}-{kind}.json", {"running": True})
                 if r.get("running"):
                     if not alive(e["pid"]):
                         park(pr, i, e, f"the {kind} step crashed; see jobs/{pr}-{i}-{kind}.log", infra=True)
                     continue
-                if not r["ok"] and kind == "merge":
+                if kind == "prepare":
+                    if r["ok"]:
+                        start(pr, i, e, it, e.pop("feedback", ""))
+                    else:
+                        park(pr, i, e, r["why"], infra=True)
+                elif kind == "verify" and e.get("fixing") and r.get("sha") in (e.get("head"), e.get("sha")):
+                    park(pr, i, e, "the builder found nothing to change")
+                elif not r["ok"] and r.get("broken") and not e.get("from", "").startswith("main-broken"):
+                    # main itself fails, so the builder is not blamed or sent back
+                    e["recheck"] = True
+                    park(pr, i, e, r["why"], infra=True)
+                    old = st["triggers"].get(f"{pr}/main-broken", {})
+                    over = (None, "merged", "set aside", "replaced", "dropped")
+                    under_way = old.get("state") in ("new", "planning") or any(
+                        st["items"].get(f"{pr}/{x}", {}).get("state") not in over for x in old.get("items", [])
+                    )
+                    if p.get("auto") and not under_way:
+                        intake.ask(
+                            sys.modules[__name__],
+                            st,
+                            pr,
+                            "main-broken",
+                            "a project check fails on main",
+                            f"`{r['broken']}` fails on main before any new change{' in ' + p['repo_name'] if p.get('repo_name') else ''}. "
+                            f"Plan the smallest fix.\n\n{r.get('tail', '')}",
+                        )
+                        said.append(f"⚠️ {pr}: `{r['broken']}` fails on main itself. A fix is being planned first.")
+                elif not r["ok"] and kind == "merge":
                     if r.get("person"):
                         park(pr, i, e, r["why"], final=True)
                         st["hold"][pr] = int(now + 86400)
@@ -705,15 +800,18 @@ def tick(st, now=None, dry=False):
                 elif not r["ok"]:
                     same = kind == "verify" and r["sha"] == e.get("sha")
                     e["sha"] = r.get("sha", e.get("sha"))
-                    if same:
+                    if r.get("infra"):
+                        park(pr, i, e, r["why"], infra=True)
+                    elif same:
                         park(pr, i, e, f"the second attempt changed nothing. {r['why']}")
                     elif r["why"] == "could not open the pull request":
                         park(pr, i, e, r["why"] + ": " + r["tail"][-200:], infra=True)
                     else:
                         again(pr, i, e, it, f"{r['why']}\n{r.get('tail', '')}")
                 elif kind == "publish":
-                    e.update(state="pr", url=r["url"], opened=int(now))
-                    record(pr, i, e, "pr")
+                    again_for_you = e.pop("fixing", False)
+                    e.update(state="pr", url=r["url"], opened=int(now), head=r.get("sha"))
+                    record(pr, i, e, "pr updated" if again_for_you else "pr")
                     st["quota_hits"] = 0
                     st["streak"] = st["streak"] + 1 if e["attempt"] == 1 else 0
                     if st["streak"] >= 5:
@@ -721,7 +819,11 @@ def tick(st, now=None, dry=False):
                     if p.get("auto") and (p.get("local") or not p.get("review")):
                         e.update(state="merging", pid=spawn("merge", pr, i))
                     else:
-                        said.append(f"✅ {i} is ready for you to review: {r['url']}")
+                        said.append(
+                            f"🔁 {i} is updated and ready for you again: {r['url']}"
+                            if again_for_you
+                            else f"✅ {i} is ready for you to review: {r['url']}"
+                        )
                 elif kind == "merge":
                     e.update(state="merged", merged=int(now), url=r["url"])
                     st["bad"][pr] = 0
@@ -749,20 +851,31 @@ def tick(st, now=None, dry=False):
                     e.update(
                         sha=r["sha"], security=r.get("security", []), twice=r.get("twice", False), ui=r.get("ui", "")
                     )
+                    e["hints"] = r.get("hints", [])
                     if r["risky"]:
                         check(pr, i, e, it)
                     else:
                         e.update(state="publishing", pid=spawn("publish", pr, i))
             elif now - e.get("polled", 0) > 600:
                 e["polled"] = int(now)
-                r = sh(["gh", "pr", "view", e["url"], "--json", "state"], cwd=p["repo"])
-                s = json.loads(r.stdout)["state"] if r.returncode == 0 else ""
-                if s == "MERGED":
+                s, why = steps.look_at_pr(sys.modules[__name__], p, e)
+                if s in ("fix", "conflict") and st["quota_until"] <= now:
+                    n = e.get("fixes", 0) + 1
+                    if n <= MAX_FIXES:
+                        e.update(fixing=True, fixes=n, attempt=0, round=e.get("round", 1) + 1)
+                        if s == "conflict":  # code merges main; a bot is only needed if that fails
+                            e.update(state="queued", queued=int(now))
+                        else:
+                            start(pr, i, e, it, why)
+                    elif n == MAX_FIXES + 1:
+                        e["fixes"] = n
+                        said.append(f"🙋 {i} still needs you after {MAX_FIXES} rounds of fixes: {e['url']}")
+                elif s == "merged":
                     e.update(state="merged", merged=int(now))
                     memory.settle(sys.modules[__name__], pr, i, True)
                     st["seal"] = seal()
                     record(pr, i, e, "merged")
-                elif s == "CLOSED":
+                elif s == "closed":
                     memory.settle(sys.modules[__name__], pr, i, False)
                     st["seal"] = seal()
                     park(pr, i, e, "you closed its pull request without merging", final=True)
@@ -935,6 +1048,7 @@ def new_project(name, repo):
         "repo": repo,
         "main": head.split("/", 1)[1] if "/" in head else "main",
         "branch": "{id}-s1",
+        "setup": "",
         "checks": [],
         "protected": ["CLAUDE.md", "AGENTS.md", ".githooks", ".github"],
         "risky": [],
@@ -989,6 +1103,8 @@ def main(a):
     cmd = a[0]
     if cmd == "_verify":
         return do_verify(a[1], a[2])
+    if cmd == "_prepare":
+        return do_prepare(a[1], a[2])
     if cmd == "_intel":
         return officer.refresh(sys.modules[__name__])
     if cmd == "memory":

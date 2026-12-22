@@ -2,9 +2,11 @@
 """Install ticket-swarm into Hermes Agent. Adds files and never overwrites a bot you already have.
 
   python3 install.py [--deliver discord] [--strong MODEL] [--fast MODEL]
+  python3 install.py --add-senior [--strong MODEL]   for an older install: adds the strong builder for second attempts
   python3 install.py --uninstall        moves everything it added aside; deletes nothing
 
 By default every bot uses the model Hermes is set to. --strong is for the planner, checker and officer, --fast for the builder.
+When the two differ, a second builder called `senior` is added. It uses the strong model and only gets work the first one failed at.
 --deliver is where messages go: local (the default, saved by Hermes), or any target `hermes cron create --deliver` accepts.
 """
 
@@ -23,6 +25,7 @@ ROOT, BIN = Path.home() / ".hermes/swarm", Path.home() / ".local/bin/swarm"
 BOTS = {
     "planner": ("strong", 120, "high", ["cronjob"], ["work-items"]),
     "builder": ("fast", 200, "medium", ["cronjob", "messaging", "browser"], []),
+    "senior": ("strong", 200, "medium", ["cronjob", "messaging", "browser"], []),  # the builder, on the strong model
     "checker": ("strong", 80, "medium", ["cronjob", "messaging"], []),
     "officer": (
         "strong",
@@ -47,6 +50,16 @@ BOTS = {
 }
 
 
+# Every tool a bot has is sent with every call, so each gets only what its job needs. Hermes adds the task board itself.
+TOOLS = {
+    "planner": "file, terminal, web, skills, todo",
+    "builder": "file, terminal, web, skills, vision, todo",
+    "senior": "file, terminal, web, skills, vision, todo",
+    "checker": "file, terminal, web, browser, skills, vision, todo",
+    "officer": "file, kanban, skills, todo",  # no internet, no shell: it reads private code
+}
+
+
 def block(text, name):
     """One top-level block of the owner's Hermes config, as written."""
     m = re.search(rf"^{name}:.*?(?=^\S|\Z)", text, re.M | re.S)
@@ -66,9 +79,36 @@ def config(bot, main, model):
         f'terminal:\n  backend: local\n  cwd: "."\n  timeout: 600\nskills:\n  auto_load: [{", ".join(skills)}]\n  external_dirs:\n    - {ROOT}/skills\n'
         "compression:\n  enabled: true\n  threshold: 0.65\ntool_output:\n  max_bytes: 20000\nfallback_providers: []         # fail and pause; never fall back to a weaker model\n"
     )
-    if bot == "officer":
-        out += "platform_toolsets:\n  cli: [file, kanban, skills, todo]    # no internet, no shell: it reads private code\n"
-    return out
+    return out + f"platform_toolsets:\n  cli: [{TOOLS[bot]}]\n"
+
+
+def model_in(text):
+    m = re.search(r"^\s+default:\s*(\S+)", block(text, "model"), re.M)
+    return m.group(1).strip("\"'") if m else ""
+
+
+def add_bot(b, cfg, keys):
+    to = HERMES / "profiles" / b
+    shutil.copytree(HERE / "staged/profiles" / ("builder" if b == "senior" else b), to)
+    for d in ("memories", "sessions", "logs", "cron", "scripts"):
+        (to / d).mkdir()
+    (to / "config.yaml").write_text(cfg)
+    (to / ".ticket-swarm").write_text("")
+    (to / ".env").touch(0o600)
+    (to / ".env").write_text(keys)
+
+
+def add_senior(model):
+    to, old = HERMES / "profiles/senior", HERMES / "profiles/builder"
+    if not (old / ".ticket-swarm").exists():
+        sys.exit("ticket-swarm is not installed. Nothing was changed.")
+    if to.exists():
+        sys.exit(f"{to} already exists. Nothing was changed.")
+    cfg = config("senior", (HERMES / "profiles/planner/config.yaml").read_text(), model)
+    if model_in(cfg) == model_in((old / "config.yaml").read_text()):
+        sys.exit(f"The builder already uses {model_in(cfg)}. Name a stronger one with --strong. Nothing was changed.")
+    add_bot("senior", cfg, (old / ".env").read_text())
+    print(f"Added. Second attempts now use {model_in(cfg)}. Restart Hermes: hermes gateway restart")
 
 
 def run(*cmd):
@@ -99,6 +139,8 @@ def main(a):
     if "--uninstall" in a:
         return uninstall()
     opt = lambda k, d="": a[a.index(k) + 1] if k in a and a.index(k) + 1 < len(a) else d  # noqa: E731
+    if "--add-senior" in a:
+        return add_senior(opt("--strong"))
     if sys.version_info < (3, 9):
         sys.exit("Python 3.9 or newer is needed.")
     if HERMES != Path.home() / ".hermes":
@@ -111,10 +153,12 @@ def main(a):
     main_cfg = (HERMES / "config.yaml").read_text()
     if not block(main_cfg, "model"):
         sys.exit("Hermes has no model set. Run `hermes setup` first. Nothing was changed.")
-    taken = [str(f) for f in [ROOT, *(HERMES / "profiles" / b for b in BOTS)] if f.exists()]
+    made = {b: config(b, main_cfg, opt("--" + BOTS[b][0])) for b in BOTS}
+    if model_in(made["senior"]) == model_in(made["builder"]):
+        del made["senior"]  # the same model twice would add nothing
+    taken = [str(f) for f in [ROOT, *(HERMES / "profiles" / b for b in made)] if f.exists()]
     if taken:
         sys.exit("These already exist, so nothing was changed:\n  " + "\n  ".join(taken))
-    made = {b: config(b, main_cfg, opt("--" + BOTS[b][0])) for b in BOTS}
 
     env = HERMES / ".env"
     # model keys only: no chat tokens or other secrets are handed to the bots
@@ -134,15 +178,8 @@ def main(a):
     for d in ("projects", "proposed", "jobs"):
         (ROOT / d).mkdir()
     (ROOT / "source").write_text(str(HERE) + "\n")
-    for b in BOTS:
-        to = HERMES / "profiles" / b
-        shutil.copytree(HERE / "staged/profiles" / b, to)
-        for d in ("memories", "sessions", "logs", "cron", "scripts"):
-            (to / d).mkdir()
-        (to / "config.yaml").write_text(made[b])
-        (to / ".ticket-swarm").write_text("")
-        (to / ".env").touch(0o600)
-        (to / ".env").write_text("".join(keys))
+    for b, cfg in made.items():
+        add_bot(b, cfg, "".join(keys))
     (HERMES / "profiles/planner/scripts/swarm_tick.sh").write_text(
         '#!/bin/bash\nexec python3 -I "$HOME/.hermes/swarm/swarm.py" tick 2>&1\n'
     )

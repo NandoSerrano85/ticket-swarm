@@ -45,6 +45,14 @@ INFRA = re.compile(
     r"(^|/)(Dockerfile[^/]*|docker-compose[^/]*|\.github/|\.railway/|\.npmrc$|Makefile$)|(^|/)migrations?/"
 )
 PROSE = re.compile(r"\.(md|mdx|txt)$|(^|/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|go\.sum)$")
+TEST = re.compile(
+    r"(^|/)(tests?|__tests__|specs?|e2e|testdata|__snapshots__)/|[._-](test|spec)\.[^/]+$|(^|/)(test_[^/]+|conftest)\.py$|Tests?\.(java|kt|cs|swift)$",
+    re.I,
+)
+SKIPPED = re.compile(
+    r"\b(?:it|test|describe|context)\.(?:skip|only|todo|fixme)\b|\bx(?:it|describe|test)\(|pytest\.mark\.(?:skip|xfail)|@(?:unittest\.)?(?:skip|expectedFailure)|@(?:Disabled|Ignore)\b|\bt\.Skip|#\[ignore"
+)
+ASSERTS = re.compile(r"\bassert|\bexpect\(|\.should\b|\brequire\.[A-Z]|\bt\.(?:Error|Fatal)")
 FAKE = re.compile(r"(?i)example|dummy|fake|not-?real|placeholder|changeme|test|xxxx|1234567")
 
 
@@ -82,6 +90,27 @@ def added(patch):
             yield name, ln[1:]
 
 
+def weakened(diff):
+    """Signs that a test was made easier to pass: a new skip, or an existing test file that checks less than before."""
+    out, name, head, old, net = [], "", True, False, {}
+    for ln in diff.splitlines():
+        if ln.startswith("diff --git "):
+            head, name, old = True, "", False
+        elif head and ln.startswith("--- "):
+            old = ln[4:] != "/dev/null"
+        elif head and ln.startswith("+++ "):
+            name = ln[6:] if ln[4:].startswith("b/") else ""
+        elif ln.startswith("@@"):
+            head = False
+        elif not head and name and TEST.search(name) and ln[:1] in "+-":
+            if ln[0] == "+" and SKIPPED.search(ln):
+                out.append(f"a test is skipped or narrowed: {name}")
+            if old and ASSERTS.search(ln):
+                net[name] = net.get(name, 0) + (1 if ln[0] == "+" else -1)
+    out += [f"an existing test checks less than before ({-n} fewer assertions): {f}" for f, n in net.items() if n < 0]
+    return list(dict.fromkeys(out))
+
+
 def scan(history, diff, files):
     """history = every commit on the branch, because a secret that was added then removed still gets pushed."""
     stop, look = [], []
@@ -95,6 +124,7 @@ def scan(history, diff, files):
             continue
         stop += [f"{why} in {f}" for why, rx in STOP.items() if re.search(rx, ln)]
         look += [f"{why}: {f}" for why, rx in LOOK.items() if re.search(rx, ln)]
+    look += weakened(diff)
     look += [f"changes dependencies: {f}" for f in files if DEPS.search(f)]
     look += [f"changes build, deploy or database setup: {f}" for f in files if INFRA.search(f)]
     return list(dict.fromkeys(stop)), list(dict.fromkeys(look))
