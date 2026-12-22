@@ -76,6 +76,7 @@ def config(bot, main, model):
     out = (
         f"{mine}{block(main, 'plugins')}agent:\n  max_turns: {turns}\n  reasoning_effort: {effort}\n  disabled_toolsets: [{', '.join(off)}]\n"
         "memory:\n  memory_enabled: false        # each project keeps its own memory\n  user_profile_enabled: false\nworktree: false\n"
+        "sessions:\n  auto_prune: true  # every card is a new session. Old ones are only needed to count tokens\n  retention_days: 30\n"
         f'terminal:\n  backend: local\n  cwd: "."\n  timeout: 600\nskills:\n  auto_load: [{", ".join(skills)}]\n  external_dirs:\n    - {ROOT}/skills\n'
         "compression:\n  enabled: true\n  threshold: 0.65\ntool_output:\n  max_bytes: 20000\nfallback_providers: []         # fail and pause; never fall back to a weaker model\n"
     )

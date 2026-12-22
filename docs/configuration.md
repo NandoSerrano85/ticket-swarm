@@ -14,7 +14,7 @@ Each project lives in `~/.hermes/swarm/projects/<name>/`. After changing a file 
 | Setting | Meaning |
 |---|---|
 | `repo`, `main` | path to the clone and its main branch |
-| `setup` | command that makes a fresh checkout ready, such as `pnpm install --frozen-lockfile`. It runs once before a builder starts, and must leave no files git does not ignore |
+| `setup` | command that makes a fresh checkout ready, such as `pnpm install --frozen-lockfile`. It runs once before a builder starts, and must leave no files git does not ignore. A server it starts with `&` is stopped when it ends |
 | `checks` | commands that must exit 0 on every change |
 | `protected` | paths no bot may change |
 | `risky` | paths that always get a second check |
