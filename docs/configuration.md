@@ -14,6 +14,7 @@ Each project lives in `~/.hermes/swarm/projects/<name>/`. After changing a file 
 | Setting | Meaning |
 |---|---|
 | `repo`, `main` | path to the clone and its main branch |
+| `setup` | command that makes a fresh checkout ready, such as `pnpm install --frozen-lockfile`. It runs once before a builder starts, and must leave no files git does not ignore |
 | `checks` | commands that must exit 0 on every change |
 | `protected` | paths no bot may change |
 | `risky` | paths that always get a second check |
@@ -39,6 +40,24 @@ Each project lives in `~/.hermes/swarm/projects/<name>/`. After changing a file 
 - **github:** open issues written by `authors`. With `me`, issues assigned only to someone else are skipped.
 - **folder:** every matching file is one request.
 - **tickets:** files with frontmatter `id, repo, lane, priority, phase, depends_on, status`. Only tickets whose dependencies are done are offered. Files are never changed. `swarm tickets <project>` shows what is ready and what blocks the rest.
+
+## Pull requests that wait for you
+
+Every 10 minutes the swarm looks at its open pull requests, and does this by itself:
+
+- **CI fails:** the builder gets the failing part of the log and pushes a fix to the same pull request.
+- **It conflicts with main:** code merges main in. A builder is called only if that fails.
+- **You want a change:** start a comment or review with `/swarm`, for example `/swarm use the other date format`. A review that requests changes works too. Your line comments go with it. Only people in `authors` are listened to, or the repo's owner if there is no GitHub source.
+
+After three rounds, or once anyone else pushes to the branch, it is left to you.
+
+## Tokens
+
+`swarm score` shows what items cost, by bot, how much came from the cache, and how much went on work that never became a pull request. Counts are weighted by price: output 5, cache writes 1.25, cache reads 0.1.
+
+Each bot is given only the tools it needs, in `platform_toolsets` in its `config.yaml`. `swarm upgrade` does not change that file, so for an older install copy the line for each bot from `TOOLS` in `install.py`.
+
+## Editing a request
 
 Editing a request plans it again. Closing it cancels what has not started.
 

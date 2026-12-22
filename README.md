@@ -34,6 +34,7 @@ The checker and builder limits are instructions backed by checks on the result. 
 **What keeps it honest**
 - An item gets two attempts, one new plan, and is then set aside. Five failures in a row pause the project.
 - Items that touch the same files never run together. Each repo has a merge queue, and what is tested is exactly the commit that lands.
+- A proof that also passes without the change is rejected, so a green test means something. A check that was already failing on main is not blamed on the builder.
 - Every change is scanned for secrets and unsafe settings before its code runs. Risky changes are checked twice.
 - A change to a protected file is rejected, and any change to the harness, its rules or its exams stops everything until you resume it.
 - A usage limit causes one pause, not hundreds of retries. The number of parallel bots follows free processor, memory and disk.
@@ -78,6 +79,7 @@ Settings, sources of work and several repos per project are in [docs/configurati
 | [The bots](docs/bots.md) | What each one does and cannot do |
 | [Configuration](docs/configuration.md) | Every setting, sources of work, several repos |
 | [Exams](docs/exams.md) | How to test a change to the bots |
+| [Gaps](docs/gaps.md) | What was missing, what is fixed and what to do next |
 | [Research](docs/research.md) | Why it is built this way, with sources, and when not to use a swarm |
 
 ## Exams

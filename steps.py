@@ -1,5 +1,6 @@
 """The slow steps of one item: check the change, publish it, merge it. Each runs as its own process, so the scheduler never waits."""
 
+import contextlib
 import json
 import re
 import time
@@ -14,7 +15,9 @@ def check_change(sw, p, it, wt):
         return "uncommitted files were left in the worktree", []
     rows = [
         ln.split("\t")
-        for ln in sw.git(wt, "diff", "--name-status", "--no-renames", f"{base}...HEAD").stdout.splitlines()
+        for ln in sw.git(
+            wt, "-c", "core.quotePath=false", "diff", "--name-status", "--no-renames", f"{base}...HEAD"
+        ).stdout.splitlines()
     ]
     files = [r[-1] for r in rows]
     if not files:
@@ -31,32 +34,133 @@ def check_change(sw, p, it, wt):
     return "", files
 
 
+def shorten(text, n=3000):
+    """What a bot needs from a long log: the lines that name an error, then the end."""
+    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text)
+    if len(text) <= n:
+        return text
+    end = text[-n // 2 :]
+    named = [
+        ln[:300] for ln in text[: -n // 2].splitlines() if re.search(r"error|fail|assert|panic|exception", ln, re.I)
+    ]
+    return "\n".join(dict.fromkeys(named))[: n // 2] + "\n...\n" + end
+
+
+def marker(wt):
+    return wt.with_name(wt.name + ".undone")
+
+
+def restore(sw, wt):
+    """Put the bot's commit back if a check was killed while its change was taken out."""
+    if marker(wt).exists():
+        sw.git(wt, "reset", "-q", "--hard", marker(wt).read_text().strip())
+        marker(wt).unlink()
+
+
+@contextlib.contextmanager
+def undone(sw, wt, base, files):
+    """The worktree with these files as they were on main. It keeps installed packages, and is put back exactly after."""
+    new = lambda: set(sw.git(wt, "ls-files", "-o", "--exclude-standard", "-z").stdout.split("\0")) - {""}  # noqa: E731
+    before = new()
+    marker(wt).write_text(sw.git(wt, "rev-parse", "HEAD").stdout)
+    try:
+        for f in files:
+            if sw.git(wt, "cat-file", "-e", f"{base}:{f}").returncode:
+                r = sw.git(wt, "rm", "-q", "-f", "--ignore-unmatch", "--", f)
+            else:
+                r = sw.git(wt, "checkout", "-q", base, "--", f)
+            if r.returncode:
+                raise RuntimeError(f"could not take out {f}: {r.stderr.strip()[-200:]}")
+        yield
+    finally:
+        restore(sw, wt)
+        for f in new() - before:  # only what the check itself just left behind
+            if not f.endswith("/"):  # a nested repo is listed as a folder; leave it to fail the clean check
+                (wt / f).unlink(missing_ok=True)
+
+
+def probe(sw, cmd, wt):
+    # no bytecode is kept, so nothing compiled from the old code can be picked up later
+    return sw.sh("export PYTHONDONTWRITEBYTECODE=1\n" + cmd, cwd=wt, timeout=sw.PROOF_TIMEOUT)
+
+
+def tests_the_change(sw, it, wt, base, files, diff):
+    """Return (problem, hint). A proof that also passes without the change proves nothing."""
+    tests = [f for f in files if security.TEST.search(f)]
+    code = [f for f in files if f not in tests]
+    if it.get("refactor"):
+        return "", "planned as a refactor, so the proof also passes on the old code. Check that behaviour is unchanged"
+    if not code:
+        return "", ""
+    if not tests or any(re.search(r"#\[(cfg\()?test", ln) for _, ln in security.added(diff)):
+        return "", "code could not tell whether a test covers this change. Check that one would fail without it"
+    with undone(sw, wt, base, code):
+        r = probe(sw, it["proof"], wt)
+    if r.returncode:
+        return "", ""
+    return (
+        "the proof also passes without your change, so it does not test it. Add or fix a test, run by the proof, that "
+        "fails on the old code and passes on yours"
+    ), ""
+
+
+def setup(sw, p, wt):
+    """The project's own command that makes a fresh checkout ready, such as installing packages."""
+    r = sw.sh(p["setup"], cwd=wt, timeout=sw.PROOF_TIMEOUT)
+    return "" if r.returncode == 0 else f"setup failed (exit {r.returncode}): " + shorten(r.stdout + r.stderr, 1000)
+
+
+def do_prepare(sw, project, i):
+    p = sw.at(sw.projects()[project], sw.items(project)[i])
+    why = setup(sw, p, sw.worktree(p, i)[0])
+    if not why and sw.git(sw.worktree(p, i)[0], "status", "--porcelain").stdout.strip():
+        why = "setup leaves files that git does not ignore. Add them to .gitignore, or use a command that does not change tracked files"
+    sw.save(sw.ROOT / "jobs" / f"{project}-{i}-prepare.json", {"ok": not why, "why": security.redact(why), "tail": ""})
+
+
 def do_verify(sw, project, i):
     it, out = sw.items(project)[i], sw.ROOT / "jobs" / f"{project}-{i}-verify.json"
     p = sw.at(sw.projects()[project], it)
     wt, _ = sw.worktree(p, i)
     sha, t0 = sw.git(wt, "rev-parse", "HEAD").stdout.strip(), time.time()
     why, files = check_change(sw, p, it, wt)
-    tail, notes = "", []
+    tail, notes, hints, broken = "", [], [], ""
+    base = f"origin/{p.get('main', 'main')}"
+    diff = sw.git(wt, "diff", "--no-color", "--no-ext-diff", f"{base}...HEAD").stdout
     if files:  # before any of the new code runs
-        base = f"origin/{p.get('main', 'main')}"
         stop, notes = security.scan(
             sw.git(wt, "log", "-p", "--no-color", "--no-ext-diff", f"{base}..HEAD").stdout,
-            sw.git(wt, "diff", "--no-color", "--no-ext-diff", f"{base}...HEAD").stdout,
+            diff,
             files,
         )
         if stop:
             why, tail = "security: " + "; ".join(stop[:5]), ""
     if not why:
         r = sw.sh(it["proof"], cwd=wt, timeout=sw.PROOF_TIMEOUT)
-        tail = (r.stdout + r.stderr)[-1500:]
+        tail = shorten(r.stdout + r.stderr)
+        fork = sw.git(wt, "merge-base", base, "HEAD").stdout.strip()
         if r.returncode:
             why = f"proof failed (exit {r.returncode})"
+        elif not sw.git(wt, "status", "--porcelain").stdout.strip():
+            why, hint = tests_the_change(sw, it, wt, fork, files, diff)
+            hints += [hint] if hint else []
+            tail = "" if why else tail
         for c in [] if why else p.get("checks", []):  # this project's own checks
             r = sw.sh(c, cwd=wt, timeout=sw.PROOF_TIMEOUT)
-            if r.returncode:
-                why, tail = f"project check failed: {c} (exit {r.returncode})", (r.stdout + r.stderr)[-1500:]
-                break
+            if not r.returncode:
+                continue
+            tail = shorten(r.stdout + r.stderr)
+            if sw.sh(c, cwd=wt, timeout=sw.PROOF_TIMEOUT).returncode == 0:
+                hints.append(
+                    f"`{c}` failed once and then passed on the same code. Check that this change is not the cause"
+                )
+                continue
+            why = f"project check failed: {c} (exit {r.returncode})"
+            if not sw.git(wt, "status", "--porcelain").stdout.strip():
+                with undone(sw, wt, fork, files):
+                    if probe(sw, c, wt).returncode:  # not this bot's fault, so it does not cost an attempt
+                        why, broken = f"`{c}` fails on main too, without this change", c
+            break
     if not why and p.get("dependency_check") and any(security.DEPS.search(f) for f in files):
         r = sw.sh(p["dependency_check"], cwd=wt, timeout=300)
         if r.returncode:  # may be an old problem on main, so the checker decides
@@ -72,6 +176,8 @@ def do_verify(sw, project, i):
             "risky": risky or bool(p.get("auto")),
             "twice": risky,
             "security": [security.redact(n) for n in notes],
+            "hints": hints,
+            "broken": broken,
             "secs": round(time.time() - t0),
         },
     )
@@ -82,6 +188,11 @@ def do_publish(sw, project, i):
     p = sw.at(sw.projects()[project], it)
     wt, branch = sw.worktree(p, i)
     checked = sw.load(sw.ROOT / "jobs" / f"{project}-{i}-verify.json", {}).get("sha")
+    # an earlier publish may have merged main into the checked code, and that commit is just as good
+    ours = sw.ROOT / "jobs" / f"{project}-{i}-merged.json"
+    mine, verified = sw.load(ours, {}), checked
+    if mine.get("from") == verified and sw.git(wt, "rev-parse", "HEAD").stdout.strip() == mine["to"]:
+        checked = mine["to"]
     if sw.git(wt, "rev-parse", "HEAD").stdout.strip() != checked or sw.git(wt, "status", "--porcelain").stdout.strip():
         return sw.save(out, {"ok": False, "why": "the code changed after it was checked", "tail": ""})
     sw.git(wt, "fetch", "origin", "-q")
@@ -98,6 +209,13 @@ def do_publish(sw, project, i):
                 + f"\nIn the worktree, run `git merge origin/{p.get('main', 'main')}`, keep what both sides meant, and commit.",
             },
         )
+    head = sw.git(wt, "rev-parse", "HEAD").stdout.strip()
+    sw.save(ours, {"from": verified, "to": head})
+    moved = sw.git(wt, "diff", "--name-only", before, head).stdout.splitlines()
+    if p.get("setup") and any(security.DEPS.search(f) for f in moved):  # main brought in new packages
+        why = setup(sw, p, wt)
+        if why:
+            return sw.save(out, {"ok": False, "why": why, "tail": "", "infra": True})
     r = sw.sh(it["proof"], cwd=wt, timeout=sw.PROOF_TIMEOUT)
     if r.returncode:
         return sw.save(
@@ -105,10 +223,9 @@ def do_publish(sw, project, i):
             {
                 "ok": False,
                 "why": "proof fails after merging main",
-                "tail": security.redact((r.stdout + r.stderr)[-1500:]),
+                "tail": security.redact(shorten(r.stdout + r.stderr)),
             },
         )
-    head = sw.git(wt, "rev-parse", "HEAD").stdout.strip()
     for c in p.get("checks", []) if p.get("auto") and head != before else []:  # main moved, so check the combined code
         r = sw.sh(c, cwd=wt, timeout=sw.PROOF_TIMEOUT)
         if r.returncode:
@@ -117,7 +234,7 @@ def do_publish(sw, project, i):
                 {
                     "ok": False,
                     "why": f"after merging main, a project check failed: {c}",
-                    "tail": security.redact((r.stdout + r.stderr)[-1500:]),
+                    "tail": security.redact(shorten(r.stdout + r.stderr)),
                 },
             )
     # the repo's own pre-push gate runs here and is never skipped
@@ -128,7 +245,7 @@ def do_publish(sw, project, i):
             {
                 "ok": False,
                 "why": "push or pre-push gate failed",
-                "tail": security.redact((r.stdout + r.stderr)[-1500:]),
+                "tail": security.redact(shorten(r.stdout + r.stderr)),
             },
         )
     if p.get("local"):  # a repo with no GitHub: the pushed branch is all there is
@@ -136,6 +253,7 @@ def do_publish(sw, project, i):
     body = f"{it['goal']}\n\nProof run on the exact commit:\n\n```\n{it['proof']}\n```\n"
     if re.fullmatch(r"\d+", str(it.get("issue", ""))):
         body += f"\n{'Part of' if p.get('auto') else 'Closes'} #{it['issue']}\n"
+    body += evidence(sw, project, i, wt, p)
     r = sw.sh(
         [
             "gh",
@@ -167,13 +285,97 @@ def do_publish(sw, project, i):
     )
 
 
+def evidence(sw, project, i, wt, p):
+    """What a reviewer needs to decide quickly. Bot text goes in a code block, where GitHub acts on no mention or keyword."""
+    v = sw.load(sw.ROOT / "jobs" / f"{project}-{i}-verify.json", {})
+    said = sw.load(sw.ROOT / "jobs" / f"{project}-{i}-check.json", {})
+    look = [*v.get("security", []), *v.get("hints", [])]
+    size = sw.git(wt, "diff", "--shortstat", f"origin/{p.get('main', 'main')}...HEAD").stdout.strip()
+    out = f"\n**Size:** {size}\n" if size else ""
+    if look:
+        out += "\n**Look here first**\n\n" + "\n".join("- " + x.splitlines()[0][:200] for x in look[:12]) + "\n"
+    if said.get("text") and said.get("sha") == v.get("sha"):
+        text = security.redact(said["text"])[:3000].replace("```", "~~~")
+        out += f"\n**What the checker tried**\n\n```text\n{text}\n```\n"
+    return out
+
+
+def ci(view):
+    """(failed, waiting) from GitHub's list of checks."""
+    checks = view.get("statusCheckRollup") or []
+    failed = [
+        c
+        for c in checks
+        if (c.get("conclusion") or c.get("state") or "")
+        in ("FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE")
+    ]
+    waiting = [
+        c for c in checks if c.get("status", "COMPLETED") != "COMPLETED" or c.get("state") in ("PENDING", "EXPECTED")
+    ]
+    return failed, waiting
+
+
+def ci_log(sw, p, url, failed):
+    """The part of the failed jobs' logs that says what broke, so a bot does not spend tokens fetching them."""
+    out = ""
+    for run in dict.fromkeys(re.findall(r"/actions/runs/(\d+)", " ".join(c.get("detailsUrl") or "" for c in failed))):
+        r = sw.sh(["gh", "run", "view", run, "--log-failed"], cwd=p["repo"], timeout=120)
+        out += shorten(r.stdout, 4000) + "\n" if r.returncode == 0 else ""
+    return security.redact(out)[:6000] or "Read them with: gh pr checks " + url
+
+
+def look_at_pr(sw, p, e):
+    """What an open pull request needs: merged, closed, conflict, fix (with the reason), or '' for nothing."""
+    fields = "state,headRefOid,mergeable,statusCheckRollup,reviews,comments"
+    r = sw.sh(["gh", "pr", "view", e["url"], "--json", fields], cwd=p["repo"])
+    if r.returncode:
+        return "", ""
+    v = json.loads(r.stdout)
+    if v["state"] in ("MERGED", "CLOSED"):
+        return v["state"].lower(), ""
+    if not e.get("head") or v.get("headRefOid") != e["head"]:
+        return "", ""  # a person pushed to it, so it is theirs now
+    # only people who may start work can change it, and only what they wrote since the last push
+    people = {a for s in p.get("sources", []) if s["type"] == "github" for a in s["authors"]}
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(e.get("opened", 0)))
+    may = lambda x: (  # noqa: E731
+        (x.get("author") or {}).get("login") in people if people else x.get("authorAssociation") == "OWNER"
+    )
+    asks = lambda x: re.match(r"\s*/swarm\b", x.get("body") or "")  # noqa: E731
+    said = [x for x in v.get("comments") or [] if may(x) and asks(x) and x.get("createdAt", "") > since]
+    reviews = [
+        x
+        for x in v.get("reviews") or []
+        if may(x) and (x.get("state") == "CHANGES_REQUESTED" or asks(x)) and (x.get("submittedAt") or "") > since
+    ]
+    text = [re.sub(r"^\s*/swarm\b\s*", "", x.get("body") or "") for x in [*said, *reviews]]
+    where = re.match(r"https://github\.com/([^/]+/[^/]+)/pull/(\d+)", e["url"])
+    if reviews and where:
+        r = sw.sh(["gh", "api", f"repos/{where[1]}/pulls/{where[2]}/comments?per_page=100"], cwd=p["repo"])
+        who = {(x.get("author") or {}).get("login") for x in reviews}
+        for c in json.loads(r.stdout or "[]") if r.returncode == 0 else []:
+            if (c.get("user") or {}).get("login") in who and c.get("created_at", "") > since:
+                text.append(f"{c.get('path')}:{c.get('line') or c.get('original_line') or '?'}: {c.get('body')}")
+    if any(x.strip() for x in text):
+        return "fix", security.redact(
+            "The reviewer asked for changes:\n- " + "\n- ".join(x for x in text if x.strip())
+        )[:6000]
+    if v.get("mergeable") == "CONFLICTING":
+        return "conflict", ""
+    failed, waiting = ci(v)
+    if failed and not waiting:
+        names = ", ".join(c.get("name") or c.get("context") or "?" for c in failed)
+        return "fix", f"checks failed on GitHub: {names}\n" + ci_log(sw, p, e["url"], failed)
+    return "", ""
+
+
 def do_merge(sw, project, i):
     """Merge exactly the commit that passed. Never overrides a rule the repo sets."""
     p, out = sw.at(sw.projects()[project], sw.items(project)[i]), sw.ROOT / "jobs" / f"{project}-{i}-merge.json"
     wt, branch = sw.worktree(p, i)
     pub = sw.load(sw.ROOT / "jobs" / f"{project}-{i}-publish.json", {})
     main, sha, url = f"origin/{p.get('main', 'main')}", pub["sha"], pub["url"]
-    no = lambda why, tail="", **k: sw.save(out, {"ok": False, "why": why, "tail": security.redact(tail)[-1500:], **k})  # noqa: E731
+    no = lambda why, tail="", **k: sw.save(out, {"ok": False, "why": why, "tail": security.redact(tail)[-6000:], **k})  # noqa: E731
     if p.get("local"):
         r = sw.git(
             wt, "push", "-q", "origin", f"{sha}:refs/heads/{p.get('main', 'main')}"
@@ -200,21 +402,10 @@ def do_merge(sw, project, i):
             return no("someone else pushed to its pull request", closed=True)
         if v.get("reviewDecision") in ("REVIEW_REQUIRED", "CHANGES_REQUESTED"):
             return no("GitHub requires a person's review on this repo", person=True)
-        checks = v.get("statusCheckRollup") or []
-        failed = [
-            c
-            for c in checks
-            if (c.get("conclusion") or c.get("state") or "")
-            in ("FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE")
-        ]
+        failed, waiting = ci(v)
         if failed:
             names = ", ".join(c.get("name") or c.get("context") or "?" for c in failed)
-            return no(f"checks failed on GitHub: {names}", "Read them with: gh pr checks " + url)
-        waiting = [
-            c
-            for c in checks
-            if c.get("status", "COMPLETED") != "COMPLETED" or c.get("state") in ("PENDING", "EXPECTED")
-        ]
+            return no(f"checks failed on GitHub: {names}", ci_log(sw, p, url, failed))
         if waiting:
             if time.time() > until:
                 return no("GitHub's checks did not finish in 45 minutes", infra=True)

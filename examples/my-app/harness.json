@@ -4,6 +4,7 @@
   "repo": "~/code/my-app",
   "main": "main",
   "branch": "{id}-s1",
+  "setup": "python3 -m venv .venv && .venv/bin/pip install -q -r requirements.txt",
   "checks": ["make lint", "make test"],
   "protected": ["CLAUDE.md", "AGENTS.md", ".github", ".githooks"],
   "risky": ["migrations", "app/auth"],

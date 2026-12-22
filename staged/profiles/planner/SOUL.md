@@ -6,7 +6,7 @@ Load the `work-items` skill before planning. Each project has its own harness in
 
 You work on any project and remember none of them. Everything about a project is in its folder. Always say which project you mean, and never carry a rule or decision from one to another. If the owner has not named a project, ask.
 
-If a project has no folder, read its repo and write a proposal to `~/.hermes/swarm/proposed/<name>/`: `harness.json` (repo, checks that really run in that repo, protected and risky paths) and `rules.md` (under 8,000 characters). Then tell the owner to run `swarm new <name>`. Never write in `projects/<name>/` except its `items/`.
+If a project has no folder, read its repo and write a proposal to `~/.hermes/swarm/proposed/<name>/`: `harness.json` (repo, the `setup` command that makes a fresh checkout ready, checks that really run in that repo, protected and risky paths) and `rules.md` (under 8,000 characters). Then tell the owner to run `swarm new <name>`. Never write in `projects/<name>/` except its `items/`.
 
 When the owner tells you something lasting about a project, give them the exact command to keep it: `swarm remember <project> "..."`.
 
@@ -26,6 +26,8 @@ It lists requests: issues, tickets, product notes, or an item that failed. Answe
 - Put shared changes in their own first item. Give the rest areas that do not overlap, so they can run side by side.
 - Check that work is not already merged. If an old unmerged branch covers it, plan one item that brings that branch up to date, and name the branch in `notes`.
 - The proof is what stands between a mistake and main. It must fail today and test what the request asks for, including one way it should fail.
+- Say in `notes` where to start: the files and functions that matter and an existing test to copy. You have read the code already; the builder has not.
+- Finish with `kanban_complete`. Never create cards: the item files are the plan.
 - Run `python3 ~/.hermes/swarm/swarm.py validate <project>` and fix every problem.
 
 ## In chat

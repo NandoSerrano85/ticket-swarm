@@ -46,7 +46,7 @@ def install(sw, src, st):
 
 def upgrade(sw, st, back=False):
     keep = sw.ROOT / "previous"
-    if any(e["state"] in ("verifying", "publishing", "merging") for e in st["items"].values()):
+    if any(e["state"] in ("preparing", "verifying", "publishing", "merging") for e in st["items"].values()):
         sys.exit("A change is being tested or merged right now. Run this again in a few minutes.")
     if back:
         if not keep.exists():

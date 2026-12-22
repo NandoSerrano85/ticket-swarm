@@ -1,6 +1,7 @@
 """Exams for the bots: real tasks, hidden tests, graded by code. No model decides a grade.
 
   swarm exam check <set> [task]                     prove each task is fair, with no AI
+  swarm exam draft <project> <commit> "<test command>"   owner only; makes a practice task from a finished commit
   swarm exam run <project> [--set S] [--tasks N] [--runs N]   owner only; picks up where it stopped
   swarm exam results <project>
   swarm exam compare <project> <old> <new>          keep or reject, by the keep_change rule
@@ -15,15 +16,19 @@ A task is evals/tasks/<set>/<id>/:
 
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
 import shutil
 import sqlite3
+import subprocess
 import time
 from pathlib import Path
 
+import reports
 import security
+import steps
 
 BOTS = {"build": "builder", "check": "checker", "plan": "planner", "audit": "officer"}
 SETS = ("practice", "held_out", "sealed")
@@ -56,7 +61,10 @@ def version(sw):
         h.update((d / "SOUL.md").read_bytes() if (d / "SOUL.md").exists() else b"-")
         c = (d / "config.yaml").read_text() if (d / "config.yaml").exists() else ""
         h.update("".join(re.findall(r"^\s+(?:default|reasoning_effort|max_turns):.*$", c, re.M)).encode())
-    for f in [*sorted(sw.ROOT.glob("skills/**/*.md")), sw.ROOT / "swarm.py", sw.ROOT / "memory.py"]:
+    for f in [
+        *sorted(sw.ROOT.glob("skills/**/*.md")),
+        *(sw.ROOT / f for f in ("swarm.py", "memory.py", "steps.py", "security.py")),
+    ]:
         h.update(f.read_bytes() if f.exists() else b"-")
     return h.hexdigest()[:10]
 
@@ -94,6 +102,10 @@ def lay_out(sw, t, to):
         if r.returncode:
             raise RuntimeError(f"could not lay out {t['dir'].name}: {r.stderr.strip()[-200:]}")
     tar.unlink()
+    if p.get("setup"):
+        why = steps.setup(sw, p, to)
+        if why:
+            raise RuntimeError(f"could not lay out {t['dir'].name}: {why}")
     return p
 
 
@@ -156,23 +168,20 @@ def fair(sw, t):
 
 
 def spent(sw, bot, since):
-    """Tokens used and what the bot ran, from Hermes's own records rather than the bot's account."""
+    """Tokens used, weighted by price, and what the bot ran, from Hermes's own records rather than the bot's account."""
     db = sw.HERMES / "profiles" / bot / "state.db"
     if not db.exists():
         return 0, ""
+    n = reports.weigh(reports.tokens(sw, bot, "started_at>=?", (since,)))
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)
     try:
-        n = con.execute(
-            "SELECT coalesce(sum(input_tokens+output_tokens+cache_write_tokens),0) FROM sessions WHERE started_at>=?",
-            (since,),
-        ).fetchone()[0]
         calls = con.execute(
             "SELECT m.tool_calls FROM messages m JOIN sessions s ON s.id=m.session_id WHERE s.started_at>=? AND m.tool_calls IS NOT NULL",
             (since,),
         )
         return n, "\n".join(c for (c,) in calls)
     except sqlite3.Error:
-        return 0, ""
+        return n, ""
     finally:
         con.close()
 
@@ -268,6 +277,71 @@ def rows(sw, project):
     return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
 
 
+def draft(sw, project, commit, proof, repo=""):
+    """A task from work that is already merged: its tests become the hidden tests and the rest is the answer."""
+    p = settings(sw, {"project": project, "repo": repo})
+    cwd = Path(p["repo"]).expanduser()
+    git = lambda *a: sw.sh(["git", *a], cwd=cwd, timeout=120)  # noqa: E731
+    new = git("rev-parse", "--verify", "-q", commit + "^{commit}").stdout.strip()
+    old = git("rev-parse", "--verify", "-q", commit + "^1^{commit}").stdout.strip()
+    if not new or not old:
+        raise SystemExit("that is not a commit with something before it")
+    rows = [x.split("\t") for x in git("diff", "--name-status", "--no-renames", old, new).stdout.splitlines()]
+    tests = [f for s, f in rows if security.TEST.search(f) and s != "D"]
+    code = [f for _, f in rows if not security.TEST.search(f)]
+    if not tests or not code:
+        raise SystemExit("that commit does not change both code and tests, so there is nothing to grade with")
+    name = f"{sw.intake.slug(git('log', '-1', '--format=%s', new).stdout)[:40].strip('-').lower()}-{new[:7]}"
+    d = sw.ROOT / "evals/tasks/practice" / name
+    if d.exists():
+        raise SystemExit(f"{d} already exists")
+    for f in tests:
+        to = d / "hidden/files" / f
+        to.parent.mkdir(parents=True, exist_ok=True)
+        blob = subprocess.run(["git", "show", f"{new}:{f}"], cwd=cwd, capture_output=True, check=True)  # may be binary
+        to.write_bytes(blob.stdout)
+    (d / "hidden/grade.sh").write_text(proof + "\n")
+    patch = subprocess.run(["git", "diff", "--binary", old, new, "--", *code], cwd=cwd, capture_output=True, check=True)
+    (d / "solution.patch").write_bytes(patch.stdout)
+    item = {
+        "goal": git("log", "-1", "--format=%s", new).stdout.strip(),
+        "proof": proof,
+        "area": sorted({*code, *tests}),
+        "blocked_by": [],
+        "size": "S",
+    }
+    sw.save(
+        d / "task.json",
+        {
+            "project": project,
+            "base": old,
+            "kind": "build",
+            "minutes": 60,
+            "item": item,
+            **({"repo": repo} if repo else {}),
+        },
+    )
+    why = fair(sw, tasks(sw, "practice", name)[name])
+    print(f"Made {d}\n" + (f"UNFAIR: {why}" if why else "Fair: it fails without the work and passes with it."))
+    print("Read task.json next. The goal must say what the hidden tests expect, without giving away how.")
+    return name
+
+
+def chance(sw, project, old, new):
+    """How likely the gap is to be luck: a sign test on the tasks where the two versions did not score the same."""
+    rs, by = rows(sw, project), {}
+    for r in rs:
+        if r["version"] in (old, new) and r["set"] in SETS[:2]:
+            by.setdefault((r["task"], r["run"]), {})[r["version"]] = r["ok"]
+    diff = {}
+    for (task, _), v in by.items():
+        if len(v) == 2:
+            diff[task] = diff.get(task, 0) + v[new] - v[old]
+    up, down = sum(d > 0 for d in diff.values()), sum(d < 0 for d in diff.values())
+    n = up + down
+    return up, down, sum(math.comb(n, k) for k in range(up, n + 1)) / 2**n
+
+
 def running(sw):
     """True while an exam runs, so the scheduler starts no real work beside it."""
     try:
@@ -353,7 +427,14 @@ def command(sw, a):
         ok, why, x, y = compare(sw, *a[1:])
         for s in SETS[:2]:
             print(f"  {s}: {x[s]['passed']}/{x[s]['runs']} before, {y[s]['passed']}/{y[s]['runs']} after")
+        up, down, p = chance(sw, *a[1:])
+        print(f"  {up} tasks better, {down} worse. Chance of a gap like this by luck alone: {p:.0%}")
+        if ok and p > 0.1:
+            why += ". The evidence is weak: add tasks or runs before you rely on it"
         return print(("KEEP: " if ok else "REJECT: ") + why)
+    if a[:1] == ["draft"] and len(a) in (4, 5):
+        sw.owner_only()
+        return draft(sw, *a[1:])
     if a[:1] == ["run"] and len(a) > 1:
         sw.owner_only()
         opt = lambda k, d: a[a.index(k) + 1] if k in a else d  # noqa: E731

@@ -47,6 +47,15 @@ BOTS = {
 }
 
 
+# Every tool a bot has is sent with every call, so each gets only what its job needs. Hermes adds the task board itself.
+TOOLS = {
+    "planner": "file, terminal, web, skills, todo",
+    "builder": "file, terminal, web, todo",
+    "checker": "file, terminal, web, browser, vision, todo",
+    "officer": "file, kanban, skills, todo",  # no internet, no shell: it reads private code
+}
+
+
 def block(text, name):
     """One top-level block of the owner's Hermes config, as written."""
     m = re.search(rf"^{name}:.*?(?=^\S|\Z)", text, re.M | re.S)
@@ -66,9 +75,7 @@ def config(bot, main, model):
         f'terminal:\n  backend: local\n  cwd: "."\n  timeout: 600\nskills:\n  auto_load: [{", ".join(skills)}]\n  external_dirs:\n    - {ROOT}/skills\n'
         "compression:\n  enabled: true\n  threshold: 0.65\ntool_output:\n  max_bytes: 20000\nfallback_providers: []         # fail and pause; never fall back to a weaker model\n"
     )
-    if bot == "officer":
-        out += "platform_toolsets:\n  cli: [file, kanban, skills, todo]    # no internet, no shell: it reads private code\n"
-    return out
+    return out + f"platform_toolsets:\n  cli: [{TOOLS[bot]}]\n"
 
 
 def run(*cmd):
