@@ -78,6 +78,9 @@ Settings, sources of work and several repos per project are in [docs/configurati
 | [The bots](docs/bots.md) | What each one does and cannot do |
 | [Configuration](docs/configuration.md) | Every setting, sources of work, several repos |
 | [Exams](docs/exams.md) | How to test a change to the bots |
+| [Evaluation design](docs/evals.md) | What makes a fair test, and an exam for each bot |
+| [Self-improvement](docs/self-improvement.md) | How the bots will be allowed to improve themselves (planned) |
+| [Roadmap](docs/roadmap.md) | What is built, what is next, and when it counts as done |
 | [Research](docs/research.md) | Why it is built this way, with sources, and when not to use a swarm |
 
 ## Exams
@@ -94,6 +97,6 @@ Bots run as your user on your machine. **This is not a sandbox.** For anything s
 python3 -B tests/test_swarm.py && python3 -B tests/test_install.py
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md). Coding agents should start with [AGENTS.md](AGENTS.md).
 
 MIT licensed. Not affiliated with Nous Research.
