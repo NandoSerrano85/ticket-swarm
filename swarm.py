@@ -183,6 +183,8 @@ def new_state():
         "pressure": 0,
         "quota_until": 0,
         "quota_hits": 0,
+        "no_pause": False,
+        "held": {},
         "items": {},
         "seen": {},
         "triggers": {},
@@ -351,35 +353,21 @@ def board_card(board, card):
     }
 
 
+MAX_ARGUMENT = 100_000  # Linux refuses a single argument over 128 KB
+
+
 def make_card(p, title, body, assignee, workdir, key, runtime="60m"):
     f = ROOT / "jobs" / f"{re.sub(r'[^A-Za-z0-9-]', '_', key)}.md"
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(body)
-    r = sh(
-        [
-            "hermes",
-            "kanban",
-            "--board",
-            p["board"],
-            "create",
-            title,
-            "--body-file",
-            str(f),
-            "--assignee",
-            assignee,
-            "--workspace",
-            f"dir:{workdir}",
-            "--max-runtime",
-            runtime,
-            "--max-retries",
-            "2",
-            "--idempotency-key",
-            key,
-            "--created-by",
-            "swarm",
-            "--json",
-        ]
-    )
+    start = ["hermes", "kanban", "--board", p["board"], "create", title]
+    rest = ["--assignee", assignee, "--workspace", f"dir:{workdir}", "--max-runtime", runtime, "--max-retries", "2"]
+    rest += ["--idempotency-key", key, "--created-by", "swarm", "--json"]
+    r = sh([*start, "--body-file", str(f), *rest])
+    if r.returncode and re.search(r"unrecognized arguments:.*--body-file", r.stderr):  # Hermes 0.19.0 and older
+        if len(body.encode()) > MAX_ARGUMENT:
+            body = f"This card is too long to show here. Read all of it before you do anything: {f}\n"
+        r = sh([*start, f"--body={body}", *rest])
     if r.returncode:
         raise RuntimeError(f"could not create card: {(r.stderr or r.stdout).strip()[-200:]}")
     data = json.loads(r.stdout)
@@ -389,6 +377,28 @@ def make_card(p, title, body, assignee, workdir, key, runtime="60m"):
 def board_switch(p, action, reason=""):
     cmd = ["hermes", "kanban", "boards", action, p["board"]]
     return sh(cmd + (["--reason", reason] if reason else []))
+
+
+def hold_cards(st, board):
+    """Hermes 0.19.0 and older cannot pause a board, so our waiting cards are taken out of its reach one by one."""
+    db = HERMES / "kanban/boards" / board / "kanban.db"
+    if not db.exists():
+        return
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)
+    try:
+        ready = [c for (c,) in con.execute("SELECT id FROM tasks WHERE status='ready' AND created_by='swarm'")]
+    finally:
+        con.close()
+    for c in ready:  # with no reason given, because Hermes would record one as a run of the bot
+        if sh(["hermes", "kanban", "--board", board, "schedule", c]).returncode == 0:
+            st["held"][c] = board
+
+
+def release_cards(st):
+    for c, board in list(st["held"].items()):
+        sh(["hermes", "kanban", "--board", board, "unblock", c])
+        if (board_card(board, c) or {}).get("status") != "scheduled":  # else it is tried again on the next pass
+            del st["held"][c]
 
 
 def worktree(p, i):
@@ -671,7 +681,10 @@ def tick(st, now=None, dry=False):
         wait = 3600 if login else min(4 * 3600, 1800 * 2 ** (st["quota_hits"] - 1))
         st.update(quota_until=int(now + wait), ceiling=max(1, st["ceiling"] // 2), streak=0)
         for p in [*projs.values(), {"board": "swarm-security"}]:
-            board_switch(p, "pause", "swarm: " + ("login needed" if login else "usage limit"))
+            r = board_switch(p, "pause", "swarm: " + ("login needed" if login else "usage limit"))
+            st["no_pause"] = bool(r and r.returncode and "invalid choice" in r.stderr)
+            if st["no_pause"]:
+                hold_cards(st, p["board"])
         said.append(
             "🔑 The model login has expired. Sign in again (for Claude: `claude auth login`). Everything is paused."
             if login
@@ -684,6 +697,11 @@ def tick(st, now=None, dry=False):
         st["quota_until"] = 0
         for p in [*projs.values(), {"board": "swarm-security"}]:
             board_switch(p, "resume")
+    if not dry and st["quota_until"] > now and st["no_pause"]:  # a bot that hit the limit since then waits again
+        for b in {*(p["board"] for p in projs.values()), "swarm-security"}:
+            hold_cards(st, b)
+    if not dry and st["quota_until"] <= now and st["held"]:
+        release_cards(st)
 
     # 1. move running items forward
     for key, e in list(st["items"].items()):
@@ -730,6 +748,8 @@ def tick(st, now=None, dry=False):
         try:
             if e["state"] in ("building", "checking"):
                 c = board_card(p["board"], e["card"])
+                if e["card"] in st["held"]:
+                    continue
                 if c is None or c["status"] == "archived":
                     park(pr, i, e, "its card was removed from the board", infra=True)
                     continue

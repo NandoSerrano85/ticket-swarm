@@ -15,6 +15,7 @@ What exists, what comes next, and how we will know each piece is done.
 - Fixes for failed CI, conflicts and `/swarm` comments on an open pull request
 - Cost by item and bot, and a strong builder for second attempts
 - Worktrees, branches, cards and leftover processes cleaned up when work ends
+- Works with Hermes 0.19.0, which cannot read a card from a file or pause a board
 - Install, upgrade and undo
 
 It has automated tests with fake bots. **It has no published record on real tickets yet.** Getting one comes first.

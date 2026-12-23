@@ -56,9 +56,10 @@ class Base(unittest.TestCase):
         def make(p, title, body, who, wd, key, runtime="60m"):
             c = f"t{len(self.cards)}"
             self.cards.append((title, body, who, key))
-            self.db.execute("insert into tasks values(?, 'ready', null, null)", (c,))
+            self.db.execute("insert into tasks(id, status) values(?, 'ready')", (c,))
             return c
 
+        self.real = {"make_card": s.make_card, "board_switch": s.board_switch}
         s.make_card, s.probe = make, lambda: self.m
         s.board_switch = lambda p, a, r="": self.switches.append(a)
 
@@ -2041,6 +2042,105 @@ class Cleanup(Base):
         self.assertEqual(ran, [1])
         self.s.main(["_clean"])
         self.assertIn("cleaned", self.s.load(self.s.ROOT / "state.json", {})["items"]["p/x"])
+
+
+class OlderHermes(Base):
+    """Hermes 0.19.0 has no --body-file, and cannot pause a board."""
+
+    def setUp(self):
+        super().setUp()
+        self.calls, real, self.old = [], self.s.sh, True
+        self.db.execute("alter table tasks add column created_by text")
+
+        def sh(cmd, cwd=None, timeout=120):
+            if cmd[0] != "hermes":
+                return real(cmd, cwd, timeout)
+            self.calls.append(cmd)
+            say = lambda code, out="", err="": subprocess.CompletedProcess(cmd, code, out, err)  # noqa: E731
+            if self.old and "--body-file" in cmd:
+                return say(2, err=f"hermes: error: unrecognized arguments: --body-file {cmd[7]}")
+            if self.old and cmd[2] == "boards" and cmd[3] in ("pause", "resume"):
+                return say(2, err=f"error: argument boards_action: invalid choice: '{cmd[3]}'")
+            if cmd[4] == "create":
+                return say(0, json.dumps({"id": "t9"}))
+            if cmd[4] == "schedule":
+                self.db.execute("update tasks set status='scheduled' where id=?", (cmd[5],))
+            if cmd[4] == "unblock" and self.unblocks:
+                self.db.execute("update tasks set status='ready' where id=? and status='scheduled'", (cmd[5],))
+            return say(0)
+
+        self.unblocks = True
+        self.s.sh = sh
+
+    def make(self, body):
+        return self.real["make_card"]({"board": "b"}, "title", body, "builder", "/w", "swarm-p-x-1-build-1")
+
+    def test_the_card_text_is_passed_directly(self):
+        self.assertEqual(self.make("--- a body\nwith lines"), "t9")
+        self.assertIn("--body=--- a body\nwith lines", self.calls[-1])
+        self.assertEqual(len(self.calls), 2)
+
+    def test_a_card_too_long_for_the_command_line_points_to_its_file(self):
+        self.make("é" * 60_000)
+        said = next(a for a in self.calls[-1] if a.startswith("--body="))
+        self.assertLess(len(said), 1000)
+        self.assertEqual(Path(said.split(": ")[-1].strip()).read_text(), "é" * 60_000)
+
+    def test_newer_hermes_is_called_as_before(self):
+        self.old = False
+        self.make("x")
+        self.assertEqual(len(self.calls), 1)
+        self.assertIn("--body-file", self.calls[0])
+
+    def test_another_error_is_not_hidden(self):
+        real = self.s.sh
+        self.s.sh = lambda c, *a, **k: (
+            subprocess.CompletedProcess(c, 1, "", "no such board") if "create" in c else real(c, *a, **k)
+        )
+        with self.assertRaisesRegex(RuntimeError, "no such board"):
+            self.make("x")
+
+    def limit(self):
+        """x hits the usage limit while y waits for its turn. z is the owner's own card."""
+        self.s.board_switch = self.real["board_switch"]
+        self.st["ceiling"] = 4
+        self.item("x")
+        self.item("y")
+        self.tick()
+        self.db.execute("update tasks set created_by='swarm'")
+        self.db.execute("insert into tasks values('mine','ready',null,null,'user')")
+        self.finish(0, status="ready", outcome="rate_limited")
+        return self.tick()
+
+    def status(self):
+        return dict(self.db.execute("select id, status from tasks"))
+
+    def test_waiting_cards_are_held_during_a_usage_limit(self):
+        self.assertIn("Usage limit", self.limit()[0])
+        self.assertEqual(self.status(), {"t0": "scheduled", "t1": "scheduled", "mine": "ready"})
+        self.db.execute("update tasks set status='ready' where id='t1'")  # was running, and hit the limit just now
+        self.tick()
+        self.assertEqual(self.status()["t1"], "scheduled")
+        self.assertEqual((self.state("x"), self.state("y"), len(self.cards)), ("building", "building", 2))
+        later = self.st["quota_until"] + 1
+        self.tick(now=later)
+        self.assertEqual(self.status(), {"t0": "ready", "t1": "ready", "mine": "ready"})
+        self.assertEqual((self.state("x"), self.state("y"), self.st["held"]), ("building", "building", {}))
+
+    def test_a_card_that_does_not_come_back_is_tried_again(self):
+        self.limit()
+        self.unblocks, later = False, self.st["quota_until"] + 1
+        self.tick(now=later)
+        self.assertEqual((self.state("x"), self.state("y")), ("building", "building"))
+        self.unblocks = True
+        self.tick(now=later + 120)
+        self.assertEqual((self.status()["t1"], self.st["held"]), ("ready", {}))
+
+    def test_newer_hermes_pauses_the_board_and_holds_no_card(self):
+        self.old = False
+        self.limit()
+        self.assertEqual((self.st["held"], self.status()["t1"]), ({}, "ready"))
+        self.assertTrue(any(c[2:4] == ["boards", "pause"] for c in self.calls))
 
 
 class Exam(Base):
