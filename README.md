@@ -43,7 +43,7 @@ The checker and builder limits are instructions backed by checks on the result. 
 
 ## Install
 
-You need macOS or Linux, Python 3.9+, git, [`gh`](https://cli.github.com) signed in, and Hermes Agent set up with a model. No Python packages.
+You need macOS or Linux, Python 3.9+, git, [`gh`](https://cli.github.com) signed in, and Hermes Agent 0.19.0 or newer set up with a model. No Python packages.
 
 ```bash
 git clone https://github.com/NandoSerrano85/ticket-swarm && cd ticket-swarm
