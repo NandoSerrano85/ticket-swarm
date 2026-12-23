@@ -26,7 +26,7 @@ One scheduler, written in plain Python, runs every two minutes. It reads state, 
 | A check fails once and passes on a second run | It counts as a pass and the checker is told |
 | CI fails, main conflicts or you ask for a change on an open pull request | Fixed on the same pull request, up to three rounds |
 | A crash, a missing verdict or no answer from GitHub | Retried after 30 minutes, then 1, 2 and 4 hours |
-| Usage limit or expired login | One pause for everything |
+| Usage limit or expired login | One pause for everything. Hermes 0.19.0 and older cannot pause a board, so there the waiting cards are held one by one and come back when the pause ends |
 | Five items fail in a row | That project pauses for a day |
 | GitHub requires a person's review | The project pauses and you are told. The rule is never overridden |
 | Harness, rules or exams changed on disk | Everything stops until you run `swarm resume` |
