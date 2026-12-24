@@ -1,5 +1,7 @@
 """Install a newer version of this system over the running one, and go back if needed. Projects and results are never touched."""
 
+import os
+import re
 import shutil
 import sys
 import tempfile
@@ -48,22 +50,24 @@ def install(sw, src, st):
     st["seal"] = sw.seal()
 
 
-def live_steps(sw, st):
-    """Slow steps that run at this moment, as (project, item, kind). One that has finished or crashed is left for the next tick
-    to collect, which may be a long time from now if its project is off."""
-    out = []
-    for key, e in st["items"].items():
-        if e["state"] in sw.STEPS:
-            (pr, i), kind = key.split("/", 1), sw.STEPS[e["state"]]
-            job = sw.load(sw.ROOT / "jobs" / f"{pr}-{i}-{kind}.json", {"running": True})
-            if job.get("running") and e.get("pid") and sw.alive(e["pid"]):
-                out.append((pr, i, kind))
-    return out
+def live_steps(sw):
+    """Slow steps that run at this moment, as (project, item, kind).
+
+    The list of programs is asked, not the state. A finished or crashed step may stay in the state for a long time if its
+    project is off, a parked item's step may still run, and the number of a dead step may belong to another program."""
+    running = sw.cleanup.processes(sw)
+    if os.getpid() not in running:  # then the list is not to be trusted
+        sys.exit(
+            "`ps` does not show which programs run, so I cannot tell if a change is being tested. Nothing was changed."
+        )
+    step = re.compile(rf"{re.escape(str(sw.ROOT / 'swarm.py'))} _({'|'.join(sw.STEPS.values())}) (\S+) (\S+)$")
+    found = (step.search(args.strip()) for *_, args in running.values())
+    return sorted({(m[2], m[3], m[1]) for m in found if m})
 
 
 def upgrade(sw, st, back=False):
     keep = sw.ROOT / "previous"
-    live = live_steps(sw, st)
+    live = live_steps(sw)
     if live:
         off = sorted({pr for pr, _, _ in live} - set(sw.projects()))
         sys.exit(

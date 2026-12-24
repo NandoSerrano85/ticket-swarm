@@ -33,7 +33,7 @@ def branch_of(p, i):
 
 # ---------- processes ----------
 def processes(sw):
-    r = sw.sh(["ps", "-A", "-o", "pid=,ppid=,uid=,tty=,args="])
+    r = sw.sh(["ps", "-A", "-ww", "-o", "pid=,ppid=,uid=,tty=,args="])
     rows = [ln.split(None, 4) for ln in r.stdout.splitlines()]
     return {int(x[0]): (int(x[1]), int(x[2]), x[3], x[4]) for x in rows if len(x) == 5}
 
