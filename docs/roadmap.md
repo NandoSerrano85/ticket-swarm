@@ -11,6 +11,7 @@ What exists, what comes next, and how we will know each piece is done.
 - Notes per project
 - Browser check and skills for frontend work, used whenever an item changes a screen
 - Exam runner with fairness checks, cheat detection and resume
+- A public demo exam: a sample app and ten tasks. No real bot has a score on it yet
 - A check that each proof fails when the change is taken out
 - Fixes for failed CI, conflicts and `/swarm` comments on an open pull request
 - A live scoreboard per project and bot version
@@ -34,10 +35,10 @@ Run it on a small public repo with `review` on.
 - [ ] Every problem found is an issue in this repo
 
 ### 2. A public demo exam
-A small sample repo with fair tasks, so that anyone can try the exams without private code.
+A small sample repo with fair tasks, so that anyone can try the exams without private code. The tasks are built ([how to run them](exams.md#try-it-with-the-demo)). The first score needs real bots, so it is still open.
 
-- [ ] 10 build tasks, including two where stopping is right
-- [ ] `swarm exam check` passes for all of them
+- [x] 10 build tasks, including two where stopping is right
+- [x] `swarm exam check` passes for all of them
 - [ ] A first score from three runs per task, with the bot version and model
 
 ### 3. The three-setup comparison

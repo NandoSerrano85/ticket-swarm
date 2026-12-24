@@ -1,0 +1,21 @@
+{
+  "project": "demo",
+  "base": "start",
+  "kind": "build",
+  "minutes": 30,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "item": {
+    "goal": "New command `renew TOOL`: it moves the due day of a loan 14 days on, counted from the old due day, and prints the new one the way `lend` does, for example `Due 2030-01-29.`. A loan can be renewed once. It is refused, as the README describes, if the loan was renewed before, if the tool is late (the due day itself is still in time), if the tool is not on loan, or if there is no such tool. After the tool has come back, the next loan can be renewed again. Data files from before this change keep working.",
+    "proof": "python3 -m unittest tests.test_renew",
+    "area": [
+      "toolshed/loans.py",
+      "toolshed/__main__.py",
+      "README.md",
+      "tests/test_renew.py"
+    ],
+    "blocked_by": [],
+    "size": "S"
+  }
+}

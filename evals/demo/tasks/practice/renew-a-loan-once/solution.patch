@@ -1,0 +1,66 @@
+diff --git a/README.md b/README.md
+index a282734..8865eb4 100644
+--- a/README.md
++++ b/README.md
+@@ -5,6 +5,7 @@ A small lending shed for a street: members borrow tools for 14 days. It needs Py
+ ```bash
+ python3 -m toolshed add Ladder 4500          # the price in cents
+ python3 -m toolshed lend Ladder Ann
++python3 -m toolshed renew Ladder             # 14 more days, once
+ python3 -m toolshed list
+ python3 -m toolshed mine Ann                 # what one member has
+ python3 -m toolshed late
+diff --git a/toolshed/__main__.py b/toolshed/__main__.py
+index e4c1647..cb1a32e 100644
+--- a/toolshed/__main__.py
++++ b/toolshed/__main__.py
+@@ -16,6 +16,7 @@ def parser():
+     for name, words in (
+         ("add", ["tool", "price"]),
+         ("lend", ["tool", "member"]),
++        ("renew", ["tool"]),
+         ("back", ["tool"]),
+         ("mine", ["member"]),
+         ("list", []),
+@@ -39,6 +40,8 @@ def run(shed, a):
+         return [f"Added {a.tool}."]
+     if a.do == "lend":
+         return [f"Due {loans.lend(shed, a.tool, a.member, a.today)['due']}."]
++    if a.do == "renew":
++        return [f"Due {loans.renew(shed, a.tool, a.today)['due']}."]
+     if a.do == "back":
+         fee = loans.give_back(shed, a.tool, a.today)
+         return [f"Late fee: {dollars(fee)}" if fee else "Thank you."]
+@@ -59,7 +62,7 @@ def main(argv=None):
+     except loans.Refused as x:
+         print(x, file=sys.stderr)
+         return 1
+-    if a.do in ("add", "lend", "back"):
++    if a.do in ("add", "lend", "renew", "back"):
+         store.save(a.file, shed)
+     print("\n".join(lines))
+     return 0
+diff --git a/toolshed/loans.py b/toolshed/loans.py
+index 86144ca..d9cef09 100644
+--- a/toolshed/loans.py
++++ b/toolshed/loans.py
+@@ -29,6 +29,19 @@ def lend(shed, tool, member, today):
+     return loan
+ 
+ 
++def renew(shed, tool, today):
++    loan = find(shed, tool)
++    if not loan:
++        raise Refused(f"{tool} is not on loan.")
++    due = date.fromisoformat(loan["due"])
++    if loan.get("renewed"):
++        raise Refused(f"{tool} was renewed before.")
++    if due < today:
++        raise Refused(f"{tool} is late.")
++    loan.update(due=(due + timedelta(DAYS)).isoformat(), renewed=True)
++    return loan
++
++
+ def give_back(shed, tool, today):
+     """Ends the loan and returns the late fee in cents."""
+     loan = find(shed, tool)

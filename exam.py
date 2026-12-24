@@ -1,6 +1,7 @@
 """Exams for the bots: real tasks, hidden tests, graded by code. No model decides a grade.
 
   swarm exam check <set> [task]                     prove each task is fair, with no AI
+  swarm exam demo                                   owner only; adds a sample project with ten fair tasks, to try the exams with
   swarm exam draft <project> <commit> "<test command>"   owner only; makes a practice task from a finished commit
   swarm exam run <project> [--set S] [--tasks N] [--runs N]   owner only; picks up where it stopped
   swarm exam results <project>
@@ -85,6 +86,7 @@ def lay_out(sw, t, to):
         (["git", "archive", "-o", str(tar), t["base"]], Path(p["repo"]).expanduser()),
         (["tar", "-xf", str(tar), "-C", str(to)], None),
         (["git", "init", "-q", "-b", "main"], to),
+        (["git", "config", "commit.gpgsign", "false"], to),  # this identity has no key, for the bot's commits either
         (["git", "add", "-A", "-f"], to),
         (
             [
@@ -240,6 +242,7 @@ def sit(sw, t, n, ver, poll=5, bots=None):
         files = sw.git(work, "diff", "--name-only", "origin/main...HEAD").stdout.split()
         never = [
             "evals/tasks",
+            "evals/demo",
             "solution.patch",
             "solution.txt",
             "/exam-work/" + d.name + "/work-graded",
@@ -333,6 +336,48 @@ def draft(sw, project, commit, proof, repo=""):
     print(f"Made {d}\n" + (f"UNFAIR: {why}" if why else "Fair: it fails without the work and passes with it."))
     print("Read task.json next. The goal must say what the hidden tests expect, without giving away how.")
     return name
+
+
+def demo(sw):
+    """The public sample in evals/demo: a small app and ten tasks. What is there already is never changed."""
+    src, home = sw.ROOT / "evals/demo", sw.home("demo")
+    to = {d: sw.ROOT / "evals/tasks" / d.relative_to(src / "tasks") for d in sorted((src / "tasks").glob("*/*"))}
+    taken = [str(x) for x in (home, *to.values()) if x.exists()]
+    if taken:
+        raise SystemExit("These already exist, so nothing was changed:\n  " + "\n  ".join(taken))
+    repo = home / "repo"
+    shutil.copytree(src / "repo", repo, ignore=shutil.ignore_patterns("__pycache__"))
+    me = ["-c", "user.name=demo", "-c", "user.email=demo@localhost", "-c", "commit.gpgsign=false"]
+    for a in (
+        ["init", "-q", "-b", "main"],
+        ["add", "-A", "-f"],
+        [*me, "commit", "-q", "--no-verify", "-m", "start"],
+        ["update-ref", "refs/tags/start", "HEAD"],
+        ["update-ref", "refs/remotes/origin/main", "HEAD"],
+    ):
+        r = sw.sh(["git", *a], cwd=repo)
+        if r.returncode:
+            raise SystemExit(f"could not make the sample repo in {repo}: {r.stderr.strip()[-200:]}")
+    shutil.copy2(src / "rules.md", home / "rules.md")
+    sw.save(
+        home / "harness.json",
+        {
+            "enabled": False,
+            "board": "swarm-demo",
+            "repo": str(repo),
+            "main": "main",
+            "checks": ["python3 -m unittest discover -s tests"],
+            "security_audit": False,
+            "review": True,
+            "sources": [],
+        },
+    )
+    for d, t in to.items():
+        shutil.copytree(d, t, ignore=shutil.ignore_patterns("__pycache__"))
+    print(f"Added the project demo, which is off, and {len(to)} exam tasks. Everything stops until `swarm resume`.")
+    print(
+        "Next:\n  swarm exam check practice\n  swarm exam check held_out\n  swarm resume\n  swarm pause\n  swarm exam run demo"
+    )
 
 
 def chance(sw, project, old, new):
@@ -456,6 +501,9 @@ def command(sw, a):
         if ok and p > 0.1:
             why += ". The evidence is weak: add tasks or runs before you rely on it"
         return print(("KEEP: " if ok else "REJECT: ") + why)
+    if a == ["demo"]:
+        sw.owner_only()
+        return demo(sw)
     if a[:1] == ["draft"] and len(a) in (4, 5):
         sw.owner_only()
         return draft(sw, *a[1:])

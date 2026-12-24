@@ -1,0 +1,64 @@
+diff --git a/README.md b/README.md
+index a282734..a8fd93d 100644
+--- a/README.md
++++ b/README.md
+@@ -7,6 +7,7 @@ python3 -m toolshed add Ladder 4500          # the price in cents
+ python3 -m toolshed lend Ladder Ann
+ python3 -m toolshed list
+ python3 -m toolshed mine Ann                 # what one member has
++python3 -m toolshed export                   # all tools as CSV
+ python3 -m toolshed late
+ python3 -m toolshed back Ladder              # says what the late fee is
+ python3 -m toolshed report
+diff --git a/toolshed/__main__.py b/toolshed/__main__.py
+index e4c1647..c981cb2 100644
+--- a/toolshed/__main__.py
++++ b/toolshed/__main__.py
+@@ -4,7 +4,7 @@ import argparse
+ import sys
+ from datetime import date
+ 
+-from . import loans, report, store
++from . import export, loans, report, store
+ from .fees import dollars
+ 
+ 
+@@ -19,6 +19,7 @@ def parser():
+         ("back", ["tool"]),
+         ("mine", ["member"]),
+         ("list", []),
++        ("export", []),
+         ("late", []),
+         ("report", []),
+     ):
+@@ -46,6 +47,8 @@ def run(shed, a):
+         return loan_lines(loans.of(shed, a.member))
+     if a.do == "late":
+         return loan_lines(loans.late(shed, a.today))
++    if a.do == "export":
++        return [export.text(shed)]
+     if a.do == "list":
+         return report.listing(shed)
+     return report.summary(shed, a.today)
+diff --git a/toolshed/export.py b/toolshed/export.py
+new file mode 100644
+index 0000000..eb322a6
+--- /dev/null
++++ b/toolshed/export.py
+@@ -0,0 +1,16 @@
++"""All tools as CSV, for a spreadsheet."""
++
++import csv
++import io
++
++from . import report
++
++
++def text(shed):
++    out, loans = io.StringIO(newline=""), {x["tool"]: x for x in shed["loans"]}
++    rows = csv.writer(out, lineterminator="\n")
++    rows.writerow(["tool", "price", "member", "due"])
++    for x in report.names(shed):
++        price, loan = shed["tools"][x]["price"], loans.get(x, {})
++        rows.writerow([x, f"{price // 100}.{price % 100:02}", loan.get("member", ""), loan.get("due", "")])
++    return out.getvalue().rstrip("\n")
