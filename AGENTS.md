@@ -5,6 +5,7 @@ Read this before changing code. [docs/architecture.md](docs/architecture.md) exp
 ## Check your work
 ```bash
 python3 -B tests/test_swarm.py
+python3 -B tests/test_score.py
 python3 -B tests/test_install.py
 pip install ruff==0.17.8 && ruff check . && ruff format --check .
 ```

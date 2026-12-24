@@ -183,6 +183,7 @@ def ask(sw, st, project, key, title, text, rank=0, **more):
         "hash": digest_of(text),
         "rank": rank,
         "own": True,
+        "first": int(time.time()),
         **more,
     }
 
@@ -209,6 +210,8 @@ def refresh(sw, st, project, p, now):
             "rank": x["rank"],
             "seen": int(now),
             "before": (t or {}).get("items", []),
+            # for the scoreboard, and never changed again. A request from before it was kept gets none: a guess would be wrong
+            **({"first": int(now)} if not t else {"first": t["first"]} if "first" in t else {}),
             **{f: x[f] for f in ("issue", "repo", "weight") if f in x},
         }
     for k, t in st["triggers"].items():  # closed or deleted at the source

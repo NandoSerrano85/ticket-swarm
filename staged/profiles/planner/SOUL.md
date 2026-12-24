@@ -28,6 +28,7 @@ It lists requests: issues, tickets, product notes, or an item that failed. Answe
 - Check that work is not already merged. If an old unmerged branch covers it, plan one item that brings that branch up to date, and name the branch in `notes`.
 - The proof is what stands between a mistake and main. It must fail today and test what the request asks for, including one way it should fail.
 - Say in `notes` where to start: the files and functions that matter and an existing test to copy. You have read the code already; the builder has not.
+- When an item repairs something an earlier merged item broke, name that item in `fixes`.
 - Finish with `kanban_complete`. Never create cards: the item files are the plan.
 - Run `python3 ~/.hermes/swarm/swarm.py validate <project>` and fix every problem.
 

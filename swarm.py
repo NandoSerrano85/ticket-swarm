@@ -302,6 +302,8 @@ def validate(found, p=None):
             bad[i] = "area must list specific paths"
         elif not words(it["blocked_by"]):
             bad[i] = "blocked_by must be a list of item ids"
+        elif not words(it.get("fixes", [])):
+            bad[i] = "fixes must be a list of item ids"
         elif not isinstance(it.get("priority", 9), (int, float)):
             bad[i] = "priority must be a number"
         elif it["size"] not in ("S", "M"):
@@ -537,7 +539,8 @@ def build_body(p, pr, i, it, wt, feedback):
     return text
 
 
-def record(project, i, e, result):
+def record(project, i, e, result, told=False):
+    """One line for `swarm score`. `told` is true when the owner was asked for something."""
     path = home(project) / "runs.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a") as f:
@@ -553,6 +556,9 @@ def record(project, i, e, result):
                     "why": e.get("why", ""),
                     "senior": bool(e.get("senior")),
                     "version": exam.version(sys.modules[__name__]),
+                    "cards": len(e.get("cards", [])),
+                    "fixes": (items(project).get(i) or {}).get("fixes", []),
+                    "told": told,
                     "used": reports.used(sys.modules[__name__], project, i),
                 }
             )
@@ -573,14 +579,14 @@ def tick(st, now=None, dry=False):
         ]
     projs = projects()
 
-    def park(pr, i, e, why, infra=False, final=False):
+    def park(pr, i, e, why, infra=False, final=False, told=False):
         """Stop an item. In an auto project a glitch is retried, a real failure goes back to the planner once, then it is set aside."""
         if e.get("fixing") and not final:  # a person already has this pull request, so it stays open for them
             e.update(state="pr", fixing=False, fixes=MAX_FIXES)
-            record(pr, i, e, "left for you")
+            record(pr, i, e, "left for you", told=True)
             return said.append(f"🙋 {i} still needs you, I could not fix it: {why[:200]} {e['url']}")
         e.update(state="parked", why=why[:600])
-        record(pr, i, e, "parked")
+        record(pr, i, e, "parked", told=told or not projs[pr].get("auto"))
         if not projs[pr].get("auto"):
             return said.append(f"⏸ {i} is parked: {why[:200]}")
         if infra and e.get("glitches", 0) < 4:
@@ -696,9 +702,6 @@ def tick(st, now=None, dry=False):
     def quota(why, login):
         if st["quota_until"] > now:
             return
-        for k, x in st["items"].items():  # runs lost to the limit, for the scoreboard
-            if x["state"] in ("building", "checking") and k.split("/", 1)[0] in projs:
-                record(k.split("/", 1)[0], k.split("/", 1)[1], x, "login" if login else "limit")
         # One failed login is often a glitch, so the first pause is short and quiet. A failed login uses no quota.
         if login:
             st["login_fails"] += 1
@@ -818,7 +821,9 @@ def tick(st, now=None, dry=False):
                 ):
                     if (last.get("ended") or 0) > e.get("quota_seen", 0):
                         e["quota_seen"] = last.get("ended") or int(now)
-                        quota(fault, bool(LOGIN.search(fault)))
+                        login, before = bool(LOGIN.search(fault)), len(said)
+                        quota(fault, login)
+                        record(pr, i, e, "login" if login else "limit", told=login and len(said) > before)
                     elif c["status"] in ("blocked", "triage") and st["quota_until"] <= now:
                         sh(["hermes", "kanban", "--board", p["board"], "unblock", e["card"]])
                     continue
@@ -924,7 +929,7 @@ def tick(st, now=None, dry=False):
                         said.append(f"⚠️ {pr}: `{r['broken']}` fails on main itself. A fix is being planned first.")
                 elif not r["ok"] and kind == "merge":
                     if r.get("person"):
-                        park(pr, i, e, r["why"], final=True)
+                        park(pr, i, e, r["why"], final=True, told=True)
                         st["hold"][pr] = int(now + 86400)
                         said.append(
                             f"🙋 {pr}: {r['why']}. I won't work around that. Change the repo's rule, or merge {e['url']} yourself. New work is paused for a day."
@@ -1016,6 +1021,7 @@ def tick(st, now=None, dry=False):
                             start(pr, i, e, it, why)
                     elif n == MAX_FIXES + 1:
                         e["fixes"] = n
+                        record(pr, i, e, "left for you", told=True)
                         said.append(f"🙋 {i} still needs you after {MAX_FIXES} rounds of fixes: {e['url']}")
                 elif s == "merged":
                     e.update(state="merged", merged=int(now))
@@ -1069,17 +1075,18 @@ def tick(st, now=None, dry=False):
             if plan.get("quota"):
                 quota(*plan.pop("quota"))
         day = time.strftime("%Y-%m-%d", time.localtime(now))
-        sunday = time.localtime(now).tm_wday == 6
-        if (st["digest"] or sunday) and time.localtime(now).tm_hour >= 18 and st["seen"].get("digest") != day:
+        evening = time.localtime(now).tm_hour >= 18
+        if evening and time.localtime(now).tm_wday == 6 and st["seen"].get("board") != day:
+            st["seen"]["board"] = day
+            board = [x for pr in projs for x in reports.digest_lines(sys.modules[__name__], pr, st, now)]
+            if board:
+                said.append("📋 Scoreboard, last 28 days:\n" + "\n".join(board))
+        if evening and st["digest"] and st["seen"].get("digest") != day:
             st["seen"]["digest"] = day
-            board = (
-                [x for pr in projs for x in reports.digest_lines(sys.modules[__name__], pr, st, now)] if sunday else []
-            )
             said.append(
                 "📋 Today:\n"
                 + "\n".join(st["digest"][:30])
                 + (f"\n…and {len(st['digest']) - 30} more: swarm status" if len(st["digest"]) > 30 else "")
-                + ("\nScoreboard, last 28 days:\n" + "\n".join(board) if board else "")
             )
             st["digest"] = []
 
@@ -1103,8 +1110,6 @@ def tick(st, now=None, dry=False):
     if not dry:
         said += officer.step(sys.modules[__name__], st, now, len(busy) < slots(m, st, 4))
         said += intake.step(sys.modules[__name__], st, now, slots(m, st, 4) > 0)
-        for t in st["triggers"].values():  # intake's `seen` moves on every refresh; `first` never does
-            t.setdefault("first", int(now))
     busy.update(
         {f"audit/{n}": a for n, a in st.get("security", {}).get("audits", {}).items() if a["state"] == "running"}
     )

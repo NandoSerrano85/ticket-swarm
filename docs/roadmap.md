@@ -13,6 +13,7 @@ What exists, what comes next, and how we will know each piece is done.
 - Exam runner with fairness checks, cheat detection and resume
 - A check that each proof fails when the change is taken out
 - Fixes for failed CI, conflicts and `/swarm` comments on an open pull request
+- A live scoreboard per project and bot version
 - Cost by item and bot, and a strong builder for second attempts
 - Worktrees, branches, cards and leftover processes cleaned up when work ends
 - Works with Hermes 0.19.0, which cannot read a card from a file or pause a board
@@ -60,11 +61,13 @@ Does the [frontend](frontend.md) work make better screens? Same tasks with and w
 - [ ] Results published, even if the skills make no difference
 
 ### 6. Live scoreboard
+Built. How each number is counted is in [evals.md](evals.md#the-live-scoreboard). It has no real numbers yet.
+
 `swarm score` for the last 7 and 28 days, per project and bot version.
 
-- [ ] Shows merged, passed first time, replanned, set aside, faults that reached main, median hours, runs lost to usage limits, and times the owner was interrupted
-- [ ] Every rate shows its count, and says "too few to tell" under ten items
-- [ ] Reads run records only and uses no AI
+- [x] Shows merged, passed first time, replanned, set aside, faults that reached main, median hours, runs lost to usage limits, and times the owner was interrupted
+- [x] Every rate shows its count, and says "too few to tell" under ten items
+- [x] Reads run records only and uses no AI
 
 ### 7. Self-improvement
 The design is in [self-improvement.md](self-improvement.md). It needs 2, 4 and 6 first.

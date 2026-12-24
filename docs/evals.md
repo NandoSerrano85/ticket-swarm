@@ -8,7 +8,7 @@ This page explains how the swarm decides whether work is good and whether a chan
 |---|---|---|---|---|
 | Item checks | Every change | Is this item done? | Its proof, the project's checks, the security scan, then the checker | Built |
 | Exams | Before keeping a change to the bots | Is the new version better? | Hidden tests on real past work | Runner built, tasks are yours to add |
-| Live scoreboard | Weekly | Is it working in practice? | Run records, no AI | Planned |
+| Live scoreboard | Every Sunday, or `swarm score` | Is it working in practice? | Run records, no AI | Built |
 
 ## What makes a good task
 
@@ -35,6 +35,28 @@ One ticket never appears in two sets.
 3. **A model grades only what code cannot,** such as whether a screen matches its design. Before its score counts, compare it with 20 examples a person graded and require at least 85% agreement. Those two numbers are this project's choice.
 
 Bots give different results on different runs, so each task runs three times. At a 75% pass rate, a bot passes all three only about 42% of the time [13]. Report passes out of runs, and read the transcripts of failures: sometimes the grader is wrong, not the bot.
+
+## The live scoreboard
+
+`swarm score` shows each project and bot version for the last 7 and 28 days. The same numbers for 28 days go out on Sunday evening, all versions together. Under ten merged items it says "too few to tell".
+
+| Line | How it is counted | Target |
+|---|---|---|
+| Merged | Items that reached main | |
+| Passed first time | Merged items that were never sent back to a builder, also not by CI or a review | at least 70% |
+| Median hours | From when the swarm first saw the ticket to the merge. A failed item and its replacement count from the original ticket | under 4 |
+| Lost to limits | Builder and checker runs that ended in a usage limit or a failed login, out of all their runs | under 5% |
+| Faults reaching main | Main broke when an item landed, or a later item says in `fixes` that it repairs one merged up to 14 days before | none in 28 days |
+| Replanned, set aside | Items that failed and got a new plan, and items given up on | |
+| Owner interrupted | Times you were asked for something: a parked item, a pull request left to you, a login. A pull request that is ready for review does not count | |
+
+The targets are this project's choice. Things to know when you read it:
+
+- An item belongs to the version in use when it merged.
+- Requests from before the scoreboard have no start time. Their items count as merged and show no time.
+- Work from before the scoreboard is listed as version `unknown`. Lost runs, broken mains and interruptions were not recorded for it.
+- Runs of the planner and the officer are not counted.
+- A fault that nobody plans a fix for, or whose fix does not name it, is not seen.
 
 ## Deciding
 
