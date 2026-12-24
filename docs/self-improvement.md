@@ -65,3 +65,22 @@ With few tasks, a small gap is often luck. The message says how likely that is.
 - Planned, not built: once a quarter, remove each rule in turn and run the exam again. Delete the ones that make no difference.
 
 Smaller tends to be better here. In one benchmark, focused skills of up to three modules beat larger bundles [6].
+
+## Problems that bots report
+
+**Status: `lessons.py` is built and tested, but nothing calls it yet.** Bots are not asked for these lines, so no request is ever written.
+
+A bot may end its summary with one line:
+
+```
+IMPROVE: <what slowed me down, and what would fix it>
+```
+
+Facts about a project still go in `REMEMBER:` lines.
+
+1. **Drop.** Code drops a line that asks to weaken a safeguard, such as "skip the slow tests". It is a word list, so it drops some harmless lines and cannot catch every wording.
+2. **Clean.** Secrets, links, addresses, paths, long keys, and the name and folder of every project are taken out. The rest is cut to 200 characters and kept in `lessons.jsonl` in the swarm's folder. The project and the item are stored as a code made with a random key, `lessons.key`, so that "three different items" can be counted without naming them.
+3. **Group.** Lines belong together if they start the same once numbers and paths are gone, or share at least half of their words. Only the newest 1,000 lines count.
+4. **Ask.** When one problem comes from three different items, code writes one request to `lesson-requests/` and tells you. At most one a week, the most frequent first, and never the same one twice.
+
+Nothing else happens by itself. **Read a request before you pass it on:** code can only take out the names and keys that it recognises. A person's name or a customer's name stays in. Each request says so at the top.

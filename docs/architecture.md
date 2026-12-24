@@ -68,7 +68,8 @@ It never touches your own worktrees, a branch it did not make, a branch with new
 | `frontend.py`, `ui-check.mjs` | Browser check of changed screens |
 | `security.py` | Pattern scan of every change |
 | `officer.py` | Security news, dependency checks and audits |
-| `memory.py` | Notes each project keeps |
+| `memory.py` | Notes each project keeps. A repeated note is stored once, with a count |
+| `lessons.py` | [Problems that bots report](self-improvement.md#problems-that-bots-report). Built, not connected yet |
 | `exam.py` | Lays out, runs and grades exams |
 | `improve.py` | The [self-improvement loop](self-improvement.md): when it runs, what it decides, and the watch afterwards. Off by default |
 | `trial.py` | Which change the loop may make, and trying it on a copy of the bot |

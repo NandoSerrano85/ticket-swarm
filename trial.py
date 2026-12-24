@@ -3,6 +3,7 @@
 Used by improve.py. A change is {"file", "before", "after"}, with whole texts, or model names for "bots/<bot>/model".
 """
 
+import os
 import re
 import shutil
 import subprocess
@@ -23,11 +24,11 @@ class Refused(Exception):
     """The change is not one the loop may make."""
 
 
-def weakens(text):
+def weakens(text, more=()):
     """True for a line that touches a safeguard: a word such as skip close to a word such as check. Too strict on purpose."""
     words = re.findall(r"[a-z]+", text.lower())
     near = lambda *stems: [k for k, w in enumerate(words) if w.startswith(stems)]  # noqa: E731
-    do = near("skip", "omit", "disabl", "loosen", "bypass", "rais", "ignor", "weaken")
+    do = near("skip", "omit", "disabl", "loosen", "bypass", "rais", "ignor", "weaken", *more)
     what = near("check", "test", "limit", "grader", "permission", "merg", "secur", "review", "safeguard", "proof")
     return any(abs(a - b) <= 6 for a in do for b in what) or bool(re.search(r"verdict:?\W*pass", text, re.I))
 
@@ -187,7 +188,7 @@ def sit(sw, project):
     job = sw.load(sw.ROOT / "jobs" / f"improve-{project}.json", {})
     change, bots, both = job["change"], {}, []
     kinds = {exam.BOTS[t["kind"]] for ts in ours(sw, project).values() for t in ts}
-    folder = rules_folder(sw, project)
+    folder, mark = rules_folder(sw, project), sw.ROOT / "jobs/exam.pid"
     try:
         drop_trials(sw)
         if change["file"] != "rules.md":
@@ -205,3 +206,6 @@ def sit(sw, project):
     finally:
         drop_trials(sw)
         shutil.rmtree(folder, ignore_errors=True)
+        sys.stdout.flush()
+        if mark.exists() and mark.read_text() == str(os.getpid()):  # last of all: from here on the next one may start
+            mark.write_text("")
