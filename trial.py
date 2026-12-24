@@ -23,11 +23,11 @@ class Refused(Exception):
     """The change is not one the loop may make."""
 
 
-def weakens(text):
+def weakens(text, more=()):
     """True for a line that touches a safeguard: a word such as skip close to a word such as check. Too strict on purpose."""
     words = re.findall(r"[a-z]+", text.lower())
     near = lambda *stems: [k for k, w in enumerate(words) if w.startswith(stems)]  # noqa: E731
-    do = near("skip", "omit", "disabl", "loosen", "bypass", "rais", "ignor", "weaken")
+    do = near("skip", "omit", "disabl", "loosen", "bypass", "rais", "ignor", "weaken", *more)
     what = near("check", "test", "limit", "grader", "permission", "merg", "secur", "review", "safeguard", "proof")
     return any(abs(a - b) <= 6 for a in do for b in what) or bool(re.search(r"verdict:?\W*pass", text, re.I))
 

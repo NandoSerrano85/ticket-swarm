@@ -5,6 +5,8 @@ __pycache__/
 /projects/
 /proposed/
 /jobs/
+/lessons.jsonl
+/lesson-requests/
 /previous/
 /state.json
 /defaults.json
