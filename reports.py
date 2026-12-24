@@ -160,7 +160,8 @@ def status(sw, st):
     lines = [f"Scheduler: {'on' if st['enabled'] else 'off'} · up to {st['ceiling']} items at once"]
     if st["quota_until"] > time.time():
         lines.append(
-            f"Paused for a usage limit or login until {time.strftime('%H:%M', time.localtime(st['quota_until']))}"
+            f"{'Paused because the model login failed. Next try' if st['pause'] == 'login' else 'Paused for a usage limit until'} "
+            f"{time.strftime('%H:%M', time.localtime(st['quota_until']))}"
         )
     for pr in sw.projects():
         found = sw.items(pr)
