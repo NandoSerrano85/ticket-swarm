@@ -387,7 +387,8 @@ def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY):
     out = sw.home(project) / "eval/results/runs.jsonl"
     out.parent.mkdir(parents=True, exist_ok=True)
     (sw.ROOT / "jobs").mkdir(exist_ok=True)
-    (sw.ROOT / "jobs/exam.pid").write_text(str(os.getpid()))
+    if not both:  # improve.py's exams are marked by the scheduler that starts them, and trial.sit takes the mark away
+        (sw.ROOT / "jobs/exam.pid").write_text(str(os.getpid()))
     try:
         if not (sw.HERMES / "kanban/boards/swarm-exam").exists():
             sw.sh(["hermes", "kanban", "boards", "create", "swarm-exam", "--name", "Exams"])
@@ -401,7 +402,8 @@ def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY):
         print(f"Stopped: {x}. Finished runs are saved; run the same command later to carry on.")
         return str(x)
     finally:
-        (sw.ROOT / "jobs/exam.pid").write_text("")
+        if not both:
+            (sw.ROOT / "jobs/exam.pid").write_text("")
 
 
 def totals(rs, ver):

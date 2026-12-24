@@ -3,6 +3,7 @@
 Used by improve.py. A change is {"file", "before", "after"}, with whole texts, or model names for "bots/<bot>/model".
 """
 
+import os
 import re
 import shutil
 import subprocess
@@ -187,7 +188,7 @@ def sit(sw, project):
     job = sw.load(sw.ROOT / "jobs" / f"improve-{project}.json", {})
     change, bots, both = job["change"], {}, []
     kinds = {exam.BOTS[t["kind"]] for ts in ours(sw, project).values() for t in ts}
-    folder = rules_folder(sw, project)
+    folder, mark = rules_folder(sw, project), sw.ROOT / "jobs/exam.pid"
     try:
         drop_trials(sw)
         if change["file"] != "rules.md":
@@ -205,3 +206,6 @@ def sit(sw, project):
     finally:
         drop_trials(sw)
         shutil.rmtree(folder, ignore_errors=True)
+        sys.stdout.flush()
+        if mark.exists() and mark.read_text() == str(os.getpid()):  # last of all: from here on the next one may start
+            mark.write_text("")
