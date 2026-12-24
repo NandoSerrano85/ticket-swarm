@@ -26,6 +26,7 @@ Each project lives in `~/.hermes/swarm/projects/<name>/`. After changing a file 
 | `max_builders` | most items at once for this project (4 if not set). `swarm parallel <n>` sets the most for all projects together |
 | `local` | `true` for a repo with a plain git remote and no GitHub. It is merged automatically |
 | `security_audit` | weekly audit by the officer |
+| `lessons` | `false`: this project's bots are not asked [what slowed them down](self-improvement.md#problems-that-bots-report), and nothing they say about it is kept. On if not set |
 | `frontend` | rarely needed. Changes to screens are recognised and checked without it. It overrides how, and `false` turns that off. See [Frontend work](frontend.md) |
 
 ## Where work comes from
