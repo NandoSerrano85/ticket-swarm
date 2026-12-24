@@ -40,7 +40,7 @@ The checker and builder limits are instructions backed by checks on the result. 
 - When an item changes a screen, code notices, opens it in a real browser and rejects it for accessibility, speed and layout faults ([how](docs/frontend.md)).
 - A usage limit causes one pause, not hundreds of retries. The number of parallel bots follows free processor, memory and disk, and projects take turns.
 - When Docker is off or a login fails for a moment, work waits and goes on by itself. It does not count against the bots.
-- Bots keep no memory of their own. Each project has its own rules, checks and notes, and nothing passes between projects.
+- Bots keep no memory of their own. Each project has its own rules, checks and notes, and nothing passes between projects. If a bot reports a problem with the swarm itself, only you see it, without the project's name ([how](docs/self-improvement.md#problems-that-bots-report)).
 
 ## Install
 
