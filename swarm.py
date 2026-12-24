@@ -58,6 +58,7 @@ import lessons  # noqa: E402
 import memory  # noqa: E402
 import officer  # noqa: E402
 import reports  # noqa: E402
+import review  # noqa: E402
 import steps  # noqa: E402
 import trial  # noqa: E402
 import upgrade  # noqa: E402
@@ -247,6 +248,7 @@ def seal():
         ROOT / "improve.py",
         ROOT / "trial.py",
         ROOT / "lessons.py",
+        ROOT / "review.py",
         ROOT / "cleanup.py",
         ROOT / "frontend.py",
         ROOT / "ui-check.mjs",
@@ -566,6 +568,8 @@ def record(project, i, e, result, told=False):
                     "cards": len(e.get("cards", [])),
                     "fixes": (items(project).get(i) or {}).get("fixes", []),
                     "told": told,
+                    "reviews": e.get("reviews", 0),
+                    "review_fails": e.get("review_fails", 0),
                     "used": reports.used(sys.modules[__name__], project, i),
                 }
             )
@@ -664,6 +668,43 @@ def tick(st, now=None, dry=False):
             return park(pr, i, e, f"two attempts failed. Last: {why}")
         start(pr, i, e, it, why)
 
+    def verified(pr, i, e, it):
+        """The proof passed. A code review comes first if the project asks for one, and never instead of a check."""
+        p = at(projs[pr], it)
+        if not p.get("code_review"):
+            return onward(pr, i, e, it)
+        if not review.ready(sys.modules[__name__]):
+            e["recheck"] = True  # the work is done, so no bot builds it again
+            return park(pr, i, e, "this project wants a code review, but the reviewer is not installed", infra=True)
+        wt, _ = worktree(p, i)
+        e["card"] = make_card(
+            p,
+            f"Review {i}"[:110],
+            review.card(sys.modules[__name__], p, pr, it, e, wt),
+            review.BOT,
+            wt,
+            f"swarm-{pr}-{i}-{e.get('round', 1)}-review-{e['attempt']}",
+        )
+        e.setdefault("cards", []).append(e["card"])
+        return e.update(state="checking", reading=True, second=False)
+
+    def reviewed(pr, i, e, it, text):
+        v = review.verdict(text)
+        if not v:
+            return park(pr, i, e, "the reviewer gave no verdict", infra=True)
+        e["reviews"] = e.get("reviews", 0) + 1
+        if v == "FAIL":
+            e["review_fails"] = e.get("review_fails", 0) + 1
+            return again(pr, i, e, it, "the code review found: " + text[:5000])
+        save(ROOT / "jobs" / f"{pr}-{i}-review.json", {"sha": e.get("sha"), "text": text})
+        return onward(pr, i, e, it)
+
+    def onward(pr, i, e, it):
+        if e.get("risky", True):
+            check(pr, i, e, it)
+        else:
+            e.update(state="publishing", pid=spawn("publish", pr, i))
+
     def check(pr, i, e, it, second=False):
         p = at(projs[pr], it)
         wt, _ = worktree(p, i)
@@ -706,7 +747,7 @@ def tick(st, now=None, dry=False):
             f"swarm-{pr}-{i}-{e.get('round', 1)}-check{'2' if second else ''}-{e['attempt']}",
         )
         e.setdefault("cards", []).append(e["card"])
-        e.update(state="checking", second=second)
+        e.update(state="checking", reading=False, second=second)
 
     def quota(why, login):
         if st["quota_until"] > now:
@@ -782,7 +823,11 @@ def tick(st, now=None, dry=False):
                 e.pop("ended", None)
                 e["pid"] = spawn("verify", pr, i)
                 continue
-            keep = {k: e[k] for k in ("from", "depth", "url", "started", "senior", "cards") if k in e}
+            keep = {
+                k: e[k]
+                for k in ("from", "depth", "url", "started", "senior", "cards", "reviews", "review_fails")
+                if k in e
+            }
             st["items"][key] = {
                 **keep,
                 "state": "approved",
@@ -854,7 +899,7 @@ def tick(st, now=None, dry=False):
                             sys.modules[__name__],
                             pr,
                             learned,
-                            "builder" if e["state"] == "building" else "checker",
+                            "builder" if e["state"] == "building" else review.BOT if e.get("reading") else "checker",
                             i,
                             it["area"],
                         )
@@ -863,6 +908,8 @@ def tick(st, now=None, dry=False):
                     text = lessons.without(text)  # what is left may go on the pull request
                     if e["state"] == "building":
                         e.update(state="verifying", pid=spawn("verify", pr, i))
+                    elif e.get("reading"):
+                        reviewed(pr, i, e, it, text)
                     elif re.search(r"VERDICT:\s*PASS", text) and e.get("security") and "SECURITY:" not in text:
                         park(pr, i, e, "the checker passed it without answering the security notes", infra=True)
                     elif (
@@ -1014,11 +1061,8 @@ def tick(st, now=None, dry=False):
                     e.update(
                         sha=r["sha"], security=r.get("security", []), twice=r.get("twice", False), ui=r.get("ui", "")
                     )
-                    e["hints"] = r.get("hints", [])
-                    if r["risky"]:
-                        check(pr, i, e, it)
-                    else:
-                        e.update(state="publishing", pid=spawn("publish", pr, i))
+                    e.update(hints=r.get("hints", []), risky=r["risky"])
+                    verified(pr, i, e, it)
             elif now - e.get("polled", 0) > 600:
                 e["polled"] = int(now)
                 s, why = steps.look_at_pr(sys.modules[__name__], p, e)
@@ -1137,6 +1181,15 @@ def tick(st, now=None, dry=False):
     for pr, p in projs.items():
         if st["hold"].get(pr, 0) > now or any(e.get("waits") for k, e in st["items"].items() if k.startswith(pr + "/")):
             continue
+        if review.wanted(p) and not review.ready(sys.modules[__name__]):
+            if not st["seen"].get(pr + "-reviewer"):
+                said.append(
+                    f"👀 {pr} wants a code review, but the reviewer is not installed. New work is on hold. In your clone of "
+                    "ticket-swarm, run `python3 install.py --add-reviewer`, then `hermes gateway restart`."
+                )
+            st["seen"][pr + "-reviewer"] = True
+            continue
+        st["seen"][pr + "-reviewer"] = False
         found = items(pr)
         bad = validate(found, p)
         state = lambda i: st["items"].get(f"{pr}/{i}", {}).get("state")  # noqa: E731

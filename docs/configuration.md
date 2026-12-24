@@ -22,6 +22,7 @@ Each project lives in `~/.hermes/swarm/projects/<name>/`. After changing a file 
 | `dependency_check` | audit command, run when dependencies change |
 | `auto` | plan and start work without asking |
 | `review` | `true`: a person merges. `false`: code merges |
+| `code_review` | `true`: a separate bot [reads every change with fresh eyes](#code-review-with-fresh-eyes) before the checker. Off if not set |
 | `merge` | `squash`, `merge` or `rebase` |
 | `max_builders` | most items at once for this project (4 if not set). `swarm parallel <n>` sets the most for all projects together |
 | `local` | `true` for a repo with a plain git remote and no GitHub. It is merged automatically |
@@ -42,6 +43,18 @@ Each project lives in `~/.hermes/swarm/projects/<name>/`. After changing a file 
 - **github:** open issues written by `authors`. With `me`, issues assigned only to someone else are skipped.
 - **folder:** every matching file is one request.
 - **tickets:** files with frontmatter `id, repo, lane, priority, phase, depends_on, status`. Only tickets whose dependencies are done are offered. Files are never changed. `swarm tickets <project>` shows what is ready and what blocks the rest.
+
+## Code review with fresh eyes
+
+The [swarm-reviewer](bots.md#swarm-reviewer) reads every change of a project that asks for it. To switch it on:
+
+1. In your clone of this repo, run `python3 install.py --add-reviewer`. It uses the checker's model. Add `--strong <model>` for another one from the same provider.
+2. Run `hermes gateway restart`.
+3. Put `"code_review": true` in the project's `harness.json`, and run `swarm resume`.
+
+Without step 1, the project starts no new work and you are told once. A change is never passed without the review you asked for.
+
+It costs one more bot run for every attempt. `swarm score` shows how many items it read, how many it sent back, and its share of the tokens. Fewer items may pass first time, because there is one more way to fail. Read what it sent back for the first few items: if it is often wrong, switch it off. With `"review": true`, its verdict is on the pull request too.
 
 ## Pull requests that wait for you
 

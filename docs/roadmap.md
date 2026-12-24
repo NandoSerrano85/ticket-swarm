@@ -92,6 +92,15 @@ Built. Three different items with the same problem become one written request fo
 - [x] `lessons.py` is in `seal()`
 - [x] Connected: cards invite the line, dropped lines are in the daily summary, and `swarm score` shows the top five
 
+### 9. Code review with fresh eyes
+Built, and off by default. A separate bot reads each change and is told nothing about how it was made ([how](bots.md#swarm-reviewer)). It has no real numbers yet.
+
+- [x] Its card has nothing that another bot or a test said
+- [x] A pass takes no other check away, and a fail costs an attempt
+- [x] A project that asks for it never gets work through without it
+- [ ] An exam with planted faults compares the checker alone with the checker and the reviewer
+- [ ] Good changes that it rejects are counted in the same exam
+
 ## Later
 
 The reasons for some of these are in [gaps.md](gaps.md).
