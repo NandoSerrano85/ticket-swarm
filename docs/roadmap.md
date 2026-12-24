@@ -79,6 +79,18 @@ Built, and off by default. How it works is in [self-improvement.md](self-improve
 - [x] An attempt to edit a grader is blocked and reported
 - [x] A good change is kept, and a later drop rolls it back
 
+### 8. Problems that bots report
+Three different items with the same problem become one written request for the owner. How it works is in [self-improvement.md](self-improvement.md#problems-that-bots-report).
+
+- [x] Three similar lines from three items make one request. Two do not, and three from one item do not
+- [x] A line that asks to weaken a check is dropped
+- [x] A project's path or name and a fake key never reach the file or the request
+- [x] No second request within a week
+- [x] A repeated note is stored once, with its count
+- [x] No project's notes or rules change
+- [ ] `lessons.py` is in `seal()`
+- [ ] Connected: cards invite the line, dropped lines are in the daily summary, and `swarm score` shows the top five
+
 ## Later
 
 The reasons for some of these are in [gaps.md](gaps.md).
