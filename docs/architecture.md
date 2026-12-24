@@ -26,7 +26,9 @@ One scheduler, written in plain Python, runs every two minutes. It reads state, 
 | A check fails once and passes on a second run | It counts as a pass and the checker is told |
 | CI fails, main conflicts or you ask for a change on an open pull request | Fixed on the same pull request, up to three rounds |
 | A crash, a missing verdict or no answer from GitHub | Retried after 30 minutes, then 1, 2 and 4 hours |
-| Usage limit or expired login | One pause for everything. Hermes 0.19.0 and older cannot pause a board, so there the waiting cards are held one by one and come back when the pause ends |
+| Docker is off and a proof, check or push needs it | The item keeps its place and costs no attempt. That project starts nothing new, other projects go on, and it continues by itself when Docker runs. Code asks Docker, so printing the message is not enough |
+| A bot cannot log in | A quiet 3 minute pause, because one failure is often a glitch. After a second one you are told, and it tries again every 15 minutes |
+| Usage limit | One pause for everything, from 30 minutes up to 4 hours. Hermes 0.19.0 and older cannot pause a board, so there the waiting cards are held one by one and come back when the pause ends |
 | Five items fail in a row | That project pauses for a day |
 | GitHub requires a person's review | The project pauses and you are told. The rule is never overridden |
 | Harness, rules or exams changed on disk | Everything stops until you run `swarm resume` |
@@ -80,6 +82,8 @@ It never touches your own worktrees, a branch it did not make, a branch with new
 
 Everything lives in `~/.hermes/swarm`, and only the scheduler writes `state.json`. Deleting it forgets which requests were handled, so keep it.
 
-How many bots run at once is the lowest of: free cores less two, free memory less 4 GB at 2 GB per bot, a learned ceiling that starts at 2 and never passes 12, and each project's `max_builders`. The ceiling rises after five clean items in a row and falls under load. Nothing new starts with less than 10 GB of free disk.
+How many bots run at once is the lowest of: free cores less two, free memory less 4 GB at 2 GB per bot, a learned ceiling, and each project's `max_builders`. The ceiling starts at 2, rises by one after every three finished items and stops at 4. A first usage limit halves it but leaves at least 2, a second one in a row can leave 1, and a busy machine lowers it by one. `swarm parallel <n>` sets both the ceiling and where it stops, up to 12.
+
+Projects share the slots. The one with the least running goes first, then the one that has waited longest. Nothing new starts with less than 10 GB of free disk.
 
 Why it is built this way: [research.md](research.md).

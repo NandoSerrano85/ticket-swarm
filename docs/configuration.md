@@ -23,7 +23,7 @@ Each project lives in `~/.hermes/swarm/projects/<name>/`. After changing a file 
 | `auto` | plan and start work without asking |
 | `review` | `true`: a person merges. `false`: code merges |
 | `merge` | `squash`, `merge` or `rebase` |
-| `max_builders` | most items at once for this project |
+| `max_builders` | most items at once for this project (4 if not set). `swarm parallel <n>` sets the most for all projects together |
 | `local` | `true` for a repo with a plain git remote and no GitHub. It is merged automatically |
 | `security_audit` | weekly audit by the officer |
 | `frontend` | rarely needed. Changes to screens are recognised and checked without it. It overrides how, and `false` turns that off. See [Frontend work](frontend.md) |
