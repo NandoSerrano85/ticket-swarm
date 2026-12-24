@@ -21,6 +21,10 @@ Finished work always ends with `kanban_complete`, whatever the general board ins
 
 Every run ends with exactly one `kanban_complete` or `kanban_block`. Code checks your work after you finish, so report only what you ran.
 
+## Terminal
+- Nobody is here to approve commands, so these are blocked: `rm -r`, `python3 -c`, `perl -e`, `bash -c`, a heredoc into an interpreter, and `&` in a foreground command.
+- Write the script to a file outside the worktree and run it (`python3 -I f.py`, `bash f.sh`). Make scratch folders with `mktemp -d` and leave them.
+
 ## Project memory
 You work on any project and remember none of them. What you need is on the card or in that project's folder. If you learned a lasting fact that would have saved you time, add up to three lines to your summary: `REMEMBER: <one fact, with the file or command>`. Good: how something really works, a trap, a command that is needed. Leave out what you did, anything already in the rules and anything the code makes obvious.
 

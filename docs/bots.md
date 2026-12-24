@@ -17,5 +17,8 @@ Gets the finished change and the original request. It tries bad input, the wrong
 ## officer
 Audits each repo once a week across 13 areas. Every area needs a status and evidence, and a report that leaves one out is rejected. It has no web, browser or shell tools; plain code gathers the news and dependency data for it. Hermes's task board can still attach a public link, and the officer is told never to use that. Its fixes join the same queue as other work.
 
+## The terminal
+Nobody is there to approve a command in an unattended run, so Hermes 0.19.0 turns some down. The builder and the checker are told which ones, and what to do instead, in the same two lines. The list was read from the published `hermes-agent` 0.19.0 package and each command was run through its own check. With its default `smart` approvals, a second model may let a harmless one through; `&` in a foreground command is always refused. Whether the two lines save turns has not been measured.
+
 ## Changing a bot
 Edit `SOUL.md`, then measure it with an [exam](exams.md) before you keep the change. Shorter usually wins.
