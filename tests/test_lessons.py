@@ -261,6 +261,15 @@ class Ask(Lessons):
         self.step()
         self.assertLess(time.process_time() - start, 2)
 
+    def test_only_the_newest_lines_count(self):
+        self.three()
+        with open(self.file, "a") as f:
+            f.write(
+                (json.dumps({"project": "a", "item": "b", "text": "Nobody told me which database to start"}) + "\n")
+                * 998
+            )
+        self.assertEqual(self.step(), [])
+
     def test_nothing_said_means_nothing_done(self):
         self.assertEqual((self.step(), self.requests(), self.file.exists()), ([], [], False))
         self.assertNotIn("lessons", self.st)
