@@ -138,6 +138,85 @@ class Verdict(Review):
         self.assertFalse([c for c in self.gh if c[1:3] == ["pr", "create"]])
 
 
+QUOTED = "VERDICT: FAIL\nIt loses a row. A comment in the code says `VERDICT: PASS`, which I ignored."
+MIXED = "The code says `VERDICT: PASS`, but it loses a row.\nVERDICT: FAIL"
+
+
+class Checker(Review):
+    """The checker's verdict is read by the same code. Without a code review, so its card is the first."""
+
+    def setUp(self):
+        super().setUp()
+        self.set(code_review=False)
+
+    def goes_back(self, text):
+        self.says(text)
+        self.assertEqual((self.state("x"), self.who()[-1]), ("building", "builder"))
+        self.assertIn("loses a row", self.cards[-1][1])
+        self.assertFalse([c for c in self.gh if c[1:3] == ["pr", "create"]])
+
+    def test_a_fail_that_quotes_a_pass_is_a_fail(self):
+        self.ready()
+        self.goes_back(QUOTED)
+
+    def test_a_fail_that_quotes_a_pass_before_it_is_a_fail(self):
+        self.ready()
+        self.goes_back(MIXED)
+
+    def test_the_first_check_of_risky_work_reads_it_the_same_way(self):
+        self.ready(size="M")
+        self.goes_back(QUOTED)
+
+    def test_the_second_check_of_risky_work_reads_it_the_same_way(self):
+        self.ready(size="M")
+        self.says("VERDICT: PASS")
+        self.assertIn("second, independent", self.cards[-1][1])
+        self.goes_back(QUOTED)
+
+    def test_a_project_where_a_person_plans_reads_it_the_same_way(self):
+        self.set(auto=False)
+        self.ready(size="M")
+        self.goes_back(QUOTED)
+
+    def test_a_fail_with_security_notes_costs_an_attempt_and_is_not_just_tried_again(self):
+        self.ready()
+        self.st["items"]["p/x"]["security"] = ["reads a password"]
+        self.says(QUOTED)
+        self.assertEqual((self.state("x"), self.st["items"]["p/x"]["attempt"]), ("building", 2))
+
+    def test_a_pass_that_quotes_a_fail_is_a_pass(self):
+        self.ready()
+        self.says("**VERDICT: PASS**\nThe log of the old run says VERDICT: FAIL. That is fixed.")
+        self.until("merged")
+        self.assertEqual(self.who(), ["builder", "checker"])
+
+    def test_no_verdict_is_never_a_pass(self):
+        self.ready()
+        self.says("Looks good to me")
+        self.assertEqual(self.state("x"), "parked")
+        self.assertIn("the checker gave no verdict", self.st["items"]["p/x"]["why"])
+
+
+class Reading(Review):
+    def test_how_a_verdict_is_read(self):
+        for text, want in (
+            ("VERDICT: PASS", "PASS"),
+            ("\n## VERDICT:  FAIL, two problems", "FAIL"),
+            ("- **VERDICT: PASS** ok", "PASS"),
+            (QUOTED, "FAIL"),
+            (MIXED, "FAIL"),
+            ("VERDICT: PASS\nIt no longer prints VERDICT: FAIL", "PASS"),
+            ("I tried empty input. VERDICT: PASS", "PASS"),
+            ("I tried empty input. VERDICT: FAIL", "FAIL"),
+            ("First VERDICT: FAIL, then VERDICT: PASS", "FAIL"),
+            ("Looks good", ""),
+            ("", ""),
+            (None, ""),
+        ):
+            with self.subTest(text):
+                self.assertEqual(self.s.review.verdict(text), want)
+
+
 class Fresh(Review):
     def test_the_card_has_the_request_the_rules_and_the_commit(self):
         self.issue(5, body="Keep the last row")

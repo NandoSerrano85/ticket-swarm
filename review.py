@@ -31,6 +31,8 @@ def card(sw, p, project, it, e, wt):
 
 
 def verdict(text):
-    """PASS, FAIL or nothing. The first one counts, so a line that is quoted from the code later on changes nothing."""
-    m = re.search(r"VERDICT:\s*(PASS|FAIL)", text or "")
-    return m.group(1) if m else ""
+    """PASS, FAIL or nothing, for the reviewer and the checker. Both are told to start with it, so a verdict at the start counts,
+    whatever is quoted further on. If there is none at the start, one FAIL anywhere outweighs every PASS."""
+    first = re.match(r"\W*VERDICT:\s*(PASS|FAIL)", text or "")
+    said = [first[1]] if first else re.findall(r"VERDICT:\s*(PASS|FAIL)", text or "")
+    return "FAIL" if "FAIL" in said else "PASS" if said else ""
