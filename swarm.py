@@ -912,19 +912,17 @@ def tick(st, now=None, dry=False):
                         e.update(state="verifying", pid=spawn("verify", pr, i))
                     elif e.get("reading"):
                         reviewed(pr, i, e, it, text)
-                    elif re.search(r"VERDICT:\s*PASS", text) and e.get("security") and "SECURITY:" not in text:
+                    elif review.verdict(text) == "PASS" and e.get("security") and "SECURITY:" not in text:
                         park(pr, i, e, "the checker passed it without answering the security notes", infra=True)
-                    elif (
-                        re.search(r"VERDICT:\s*PASS", text) and p.get("auto") and e.get("twice") and not e.get("second")
-                    ):
+                    elif review.verdict(text) == "PASS" and p.get("auto") and e.get("twice") and not e.get("second"):
                         check(pr, i, e, it, second=True)
-                    elif re.search(r"VERDICT:\s*PASS", text) and p.get("auto"):
+                    elif review.verdict(text) == "PASS" and p.get("auto"):
                         save(ROOT / "jobs" / f"{pr}-{i}-check.json", {"sha": e.get("sha"), "text": text})
                         e.update(state="queued", queued=int(now))
-                    elif re.search(r"VERDICT:\s*PASS", text):
+                    elif review.verdict(text) == "PASS":
                         save(ROOT / "jobs" / f"{pr}-{i}-check.json", {"sha": e.get("sha"), "text": text})
                         e.update(state="publishing", pid=spawn("publish", pr, i))
-                    elif re.search(r"VERDICT:\s*FAIL", text):
+                    elif review.verdict(text) == "FAIL":
                         again(pr, i, e, it, "the checker found: " + text[:5000])
                     else:
                         park(pr, i, e, "the checker gave no verdict", infra=True)
