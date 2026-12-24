@@ -88,6 +88,7 @@ Three different items with the same problem become one written request for the o
 - [x] No second request within a week
 - [x] A repeated note is stored once, with its count
 - [x] No project's notes or rules change
+- [ ] `lessons.py` is in `seal()`
 - [ ] Connected: cards invite the line, dropped lines are in the daily summary, and `swarm score` shows the top five
 
 ## Later

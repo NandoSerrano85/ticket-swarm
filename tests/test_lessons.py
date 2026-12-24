@@ -1,5 +1,6 @@
 """What bots say slowed them down: cleaned, grouped, and turned into a request for the owner. Run: python3 -B tests/test_lessons.py"""
 
+import hashlib
 import json
 import random
 import sys
@@ -160,6 +161,21 @@ class Collect(Lessons):
         self.assertEqual((rows[0]["bot"], rows[0]["version"], rows[0]["text"]), ("builder", "v1", SLOW))
         self.assertEqual((rows[0]["project"], rows[0]["item"]), (rows[1]["project"], rows[1]["item"]))
 
+    def test_a_guessed_name_cannot_be_checked_against_the_file(self):
+        self.collect(SLOW, "ACME-1", "acme-shop")
+        row, key = json.loads(self.file.read_text()), self.s.ROOT / "lessons.key"
+        for guess in ("acme-shop", "acme-shop\nACME-1"):
+            self.assertNotIn(hashlib.sha256(guess.encode()).hexdigest()[:12], row.values())
+        self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+        self.collect(SLOW, "ACME-1", "acme-shop", card="later")  # the same swarm still knows it is the same item
+        again = json.loads(self.file.read_text().splitlines()[1])
+        self.assertEqual((again["project"], again["item"]), (row["project"], row["item"]))
+        self.file.unlink(), key.unlink()
+        self.collect(SLOW, "ACME-1", "acme-shop")
+        self.assertNotEqual(
+            json.loads(self.file.read_text())["project"], row["project"]
+        )  # another swarm has another key
+
     def test_no_projects_files_change(self):
         self.s.memory.add(self.s, "tidepool", ["a fact about the tide"], "owner", "you", kept=True)
         files = lambda: {f: f.read_bytes() for f in (self.s.ROOT / "projects").rglob("*") if f.is_file()}  # noqa: E731
@@ -179,6 +195,9 @@ class Ask(Lessons):
         self.assertIn(str(f), said[0])
         self.assertIn(SLOW, f.read_text())
         self.assertIn("3 items", f.read_text())
+        top = f.read_text().split("##")[0]  # before anything a bot wrote
+        for x in ("Do not pass this on before you have read it", "person", "customer"):
+            self.assertIn(x, top)
 
     def test_two_do_not_and_three_from_one_item_do_not(self):
         self.collect(SLOW, "a"), self.collect(ALSO[0], "b")
