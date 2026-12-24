@@ -540,7 +540,7 @@ def build_body(p, pr, i, it, wt, feedback):
     if it.get("notes"):
         text += f"\nDecisions already made:\n{it['notes']}\n"
     text += frontend.for_builder(sys.modules[__name__], p, pr, i, it, wt)
-    text += memory.for_card(sys.modules[__name__], pr, it["area"]) + lessons.INVITE
+    text += memory.for_card(sys.modules[__name__], pr, it["area"]) + lessons.for_card(p)
     if feedback:
         text += f"\nThe previous attempt was rejected. Fix this first:\n{feedback}\n"
     return text
@@ -673,7 +673,7 @@ def tick(st, now=None, dry=False):
             "Do not change any file. Finish with kanban_complete and a summary that starts "
             "`VERDICT: PASS` or `VERDICT: FAIL`.\n"
             + memory.for_card(sys.modules[__name__], pr, it["area"])
-            + lessons.INVITE
+            + lessons.for_card(p)
         )
         if p.get("auto"):
             src = home(pr) / "intake" / f"{e.get('from', '')}.md"
@@ -859,7 +859,7 @@ def tick(st, now=None, dry=False):
                             it["area"],
                         )
                         st["seal"] = seal()
-                    said += lessons.finished(sys.modules[__name__], st, pr, i, e, text, now)
+                    said += lessons.finished(sys.modules[__name__], st, pr, p, i, e, text, now)
                     text = lessons.without(text)  # what is left may go on the pull request
                     if e["state"] == "building":
                         e.update(state="verifying", pid=spawn("verify", pr, i))

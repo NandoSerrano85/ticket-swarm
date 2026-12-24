@@ -63,6 +63,19 @@ class Cards(Wiring):
         self.built("x", self.l.INVITE)
         self.assertEqual((self.rows(), self.st["digest"]), ([], []))
 
+    def test_it_can_be_switched_off_for_a_project(self):
+        h = self.s.home("p") / "harness.json"
+        self.s.save(h, {**self.s.load(h, {}), "lessons": False})
+        self.st["seal"] = self.s.seal()
+        self.built("x", f"IMPROVE: {SLOW}\nREMEMBER: the port is 5433 here", size="M")
+        self.tick()
+        self.finish(1, text=f"VERDICT: PASS\nIMPROVE: {BAD}")
+        self.tick()
+        self.assertEqual([c[2] for c in self.cards], ["builder", "checker"])
+        self.assertFalse([c for c in self.cards if "IMPROVE" in c[1]])
+        self.assertEqual((self.rows(), self.st["digest"]), ([], []))
+        self.assertEqual(len(self.s.memory.read(self.s, "p")), 1)
+
 
 class Collect(Wiring):
     def test_a_finished_run_is_stored_once(self):
@@ -201,11 +214,16 @@ class Score(Wiring):
 
     def test_old_ones_are_left_out_and_requested_ones_say_so(self):
         self.lines(*["The lint config is nowhere explained"] * 3, at=time.time() - 40 * DAY)
-        self.lines(*[SLOW] * 3)
-        self.s.save(self.s.ROOT / "state.json", {**self.st, "lessons": {"at": 1, "asked": [SLOW]}})
+        day = lambda ago: time.strftime("%Y-%m-%d", time.localtime(time.time() - ago * DAY))  # noqa: E731
+        self.lines(*[SLOW] * 2, at=time.time() - 9 * DAY)
+        self.lines(*[f"{SLOW} please"] * 3, at=time.time() - 9 * DAY)
+        self.assertEqual(len(self.l.step(self.s, self.st, time.time() - 8 * DAY)), 1)
+        self.s.save(self.s.ROOT / "state.json", self.st)
         said = self.score()
         self.assertNotIn("lint", said)
-        self.assertRegex(said, "3 items.*browser.*request written")
+        self.assertRegex(said, f"3 items, last on {day(9)}: .*browser.*request written {day(8)}")
+        self.lines(SLOW, at=time.time() - 2 * DAY)  # so the request has not solved it
+        self.assertRegex(self.score(), f"last on {day(2)}: .*browser.*request written {day(8)}")
 
     def test_nothing_is_added_without_problems_and_nothing_is_written(self):
         files = lambda: {f: f.read_bytes() for f in self.s.ROOT.rglob("*") if f.is_file()}  # noqa: E731

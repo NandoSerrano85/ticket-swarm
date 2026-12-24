@@ -68,7 +68,7 @@ Smaller tends to be better here. In one benchmark, focused skills of up to three
 
 ## Problems that bots report
 
-**Status: built and on for every project.** It has been tested with fake bots only, so nobody knows yet how useful the requests are. It uses no model and changes nothing by itself. The one cost is two sentences on every build and check card.
+**Status: built and on for every project.** To switch it off for one, put `"lessons": false` in its `harness.json` and run `swarm resume`. It has been tested with fake bots only, so nobody knows yet how useful the requests are. It uses no model and changes nothing by itself. The one cost is two sentences on every build and check card.
 
 A build or check card invites the bot to end its summary with one line:
 
@@ -83,6 +83,6 @@ Facts about a project still go in `REMEMBER:` lines.
 3. **Group.** Lines belong together if they start the same once numbers and paths are gone, or share at least half of their words. Only the newest 1,000 lines count.
 4. **Ask.** When one problem comes from three different items, code writes one request to `lesson-requests/` and tells you. At most one a week, the most frequent first, and never the same one twice.
 
-The line is taken out of the bot's summary, so it never reaches a pull request or the next bot. `swarm score` ends with the five most frequent problems of the last 28 days. Code cannot see whether one is solved, so a problem leaves that list when no bot has reported it for 28 days.
+The line is taken out of the bot's summary, so it never reaches a pull request or the next bot. `swarm score` ends with the five most frequent problems of the last 28 days. Code cannot see whether one is solved, so it shows when each was last reported and when a request was written. A problem that is reported after its request is still there. One that no bot has reported for 28 days leaves the list, solved or not.
 
 Nothing else happens by itself. **Read a request before you pass it on:** code can only take out the names and keys that it recognises. A person's name or a customer's name stays in. Each request says so at the top.

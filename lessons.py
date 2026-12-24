@@ -184,7 +184,7 @@ def step(sw, st, now):
     if now - mine.get("at", 0) < WEEK:
         return []
     asked = mine.get("asked", [])
-    new = [g for g in groups(read(sw)) if items(g) >= ITEMS and not any(alike(a, g[0]["text"]) for a in asked)]
+    new = [g for g in groups(read(sw)) if items(g) >= ITEMS and not any(alike(a["text"], g[0]["text"]) for a in asked)]
     if not new:
         return []
     g, day = new[0], time.strftime("%Y-%m-%d", time.localtime(now))
@@ -196,7 +196,7 @@ def step(sw, st, now):
     except FileExistsError:  # this week's request is there already, whatever state.json says
         st["lessons"] = {"at": int(now), "asked": asked}
         return []
-    st["lessons"] = {"at": int(now), "asked": [*asked, g[0]["text"]]}
+    st["lessons"] = {"at": int(now), "asked": [*asked, {"text": g[0]["text"], "at": int(now)}]}
     return [
         f"💡 The same problem slowed bots down on {items(g)} items: {g[0]['text']}\nI wrote a request. Read it, and pass it on if you agree: {f}"
     ]
@@ -231,10 +231,15 @@ def trouble(st, x):
     return [] if before == what else [f"⚠️ I could not handle the problems that bots report: {what}"]
 
 
-def finished(sw, st, project, item, e, summary, now):
+def for_card(p):
+    """The invitation. `"lessons": false` in a project's harness.json takes it off its cards, and stores nothing from it."""
+    return INVITE if p.get("lessons", True) else ""
+
+
+def finished(sw, st, project, p, item, e, summary, now):
     """A build or a check has ended. Its line is kept, or dropped and put in the daily summary."""
     try:
-        if not lines_in(summary):
+        if not p.get("lessons", True) or not lines_in(summary):
             return []
         bot = "checker" if e["state"] == "checking" else "senior" if e.get("senior") else "builder"
         dropped = collect(sw, project, item, bot, exam.version(sw), summary, e["card"], now)
@@ -257,12 +262,12 @@ def tick(sw, st, now):
 
 
 def top(sw, st, now):
-    """The most frequent problems of the last 28 days. Nobody can see from here whether one is solved, so it goes when it is not reported again."""
-    found = groups([r for r in read(sw) if now - r["at"] < OPEN])[:TOP]
-    asked = st.get("lessons", {}).get("asked", [])
-    lines = [
-        f"  {items(g)} item{'s' * (items(g) > 1)}: {g[0]['text']}"
-        + (" (request written)" if any(alike(a, g[0]["text"]) for a in asked) else "")
-        for g in found
-    ]
+    """The most frequent problems of the last 28 days. Nobody can see from here whether one is solved. The dates help: one that
+    is reported after its request is not, and one that is no longer reported leaves the list."""
+    day = lambda at: time.strftime("%Y-%m-%d", time.localtime(at))  # noqa: E731
+    asked, lines = st.get("lessons", {}).get("asked", []), []
+    for g in groups([r for r in read(sw) if now - r["at"] < OPEN])[:TOP]:
+        written = next((f" (request written {day(a['at'])})" for a in asked if alike(a["text"], g[0]["text"])), "")
+        last = day(max(r["at"] for r in g))
+        lines.append(f"  {items(g)} item{'s' * (items(g) > 1)}, last on {last}: {g[0]['text']}{written}")
     return ["Top problems that bots reported in the last 28 days:", *lines, ""] if lines else []
