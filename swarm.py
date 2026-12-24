@@ -552,6 +552,7 @@ def record(project, i, e, result):
                     "started": e.get("started"),
                     "why": e.get("why", ""),
                     "senior": bool(e.get("senior")),
+                    "version": exam.version(sys.modules[__name__]),
                     "used": reports.used(sys.modules[__name__], project, i),
                 }
             )
@@ -695,9 +696,11 @@ def tick(st, now=None, dry=False):
     def quota(why, login):
         if st["quota_until"] > now:
             return
-        if (
-            login
-        ):  # one failed login is often a glitch, so the first pause is short and quiet. A failed login uses no quota
+        for k, x in st["items"].items():  # runs lost to the limit, for the scoreboard
+            if x["state"] in ("building", "checking") and k.split("/", 1)[0] in projs:
+                record(k.split("/", 1)[0], k.split("/", 1)[1], x, "login" if login else "limit")
+        # One failed login is often a glitch, so the first pause is short and quiet. A failed login uses no quota.
+        if login:
             st["login_fails"] += 1
             wait = 180 if st["login_fails"] == 1 else 900
         else:
@@ -978,6 +981,7 @@ def tick(st, now=None, dry=False):
                             f"⚠️ {pr}: {i} landed next to another change, and Docker was off, so I could not test the two together."
                         )
                     if r.get("broken"):
+                        record(pr, i, e, "main broke")
                         intake.ask(
                             sys.modules[__name__],
                             st,
@@ -1065,12 +1069,17 @@ def tick(st, now=None, dry=False):
             if plan.get("quota"):
                 quota(*plan.pop("quota"))
         day = time.strftime("%Y-%m-%d", time.localtime(now))
-        if st["digest"] and time.localtime(now).tm_hour >= 18 and st["seen"].get("digest") != day:
+        sunday = time.localtime(now).tm_wday == 6
+        if (st["digest"] or sunday) and time.localtime(now).tm_hour >= 18 and st["seen"].get("digest") != day:
             st["seen"]["digest"] = day
+            board = (
+                [x for pr in projs for x in reports.digest_lines(sys.modules[__name__], pr, st, now)] if sunday else []
+            )
             said.append(
                 "📋 Today:\n"
                 + "\n".join(st["digest"][:30])
                 + (f"\n…and {len(st['digest']) - 30} more: swarm status" if len(st["digest"]) > 30 else "")
+                + ("\nScoreboard, last 28 days:\n" + "\n".join(board) if board else "")
             )
             st["digest"] = []
 
@@ -1094,6 +1103,8 @@ def tick(st, now=None, dry=False):
     if not dry:
         said += officer.step(sys.modules[__name__], st, now, len(busy) < slots(m, st, 4))
         said += intake.step(sys.modules[__name__], st, now, slots(m, st, 4) > 0)
+        for t in st["triggers"].values():  # intake's `seen` moves on every refresh; `first` never does
+            t.setdefault("first", int(now))
     busy.update(
         {f"audit/{n}": a for n, a in st.get("security", {}).get("audits", {}).items() if a["state"] == "running"}
     )
