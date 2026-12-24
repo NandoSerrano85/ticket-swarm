@@ -96,7 +96,16 @@ def upgrade(sw, st, back=False):
             f
             for f in changed
             if f.name
-            in ("security.py", "exam.py", "improve.py", "trial.py", "lessons.py", "sources.json", "checklist.md")
+            in (
+                "security.py",
+                "exam.py",
+                "improve.py",
+                "trial.py",
+                "lessons.py",
+                "review.py",
+                "sources.json",
+                "checklist.md",
+            )
             or f.parts[0] == "evals"
         ]
         if rules:

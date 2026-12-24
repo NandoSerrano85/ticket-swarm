@@ -14,11 +14,31 @@ The builder again, on the strong model. It exists only when the builder uses a c
 ## checker
 Gets the finished change and the original request. It tries bad input, the wrong user, a failing dependency and running things twice. It fails a change only for something it showed is wrong, never for style.
 
+## swarm-reviewer
+Optional, and off by default. It reads the code of a change before the checker runs it. A fail goes back to the builder and costs one of its two attempts, as a fail from the checker does. A pass takes no other check away.
+
+It works in a new session, as every bot does. What is different is its card. It names the goal, the original request, the project's rules and the diff, and nothing else:
+
+| | swarm-reviewer | checker |
+|---|---|---|
+| Goal, original request, rules, commit | yes | yes |
+| That the proof passed, and what code noticed | no | yes |
+| Browser results and security notes | no | yes |
+| Project notes, which other bots wrote | no | yes |
+| What the builder said | no | no |
+| What the other of the two said | no | no |
+
+After a fail, the next review gets the same card with the new commit. It does not say that there was an earlier one.
+
+The bot could still look. Commit messages are in the repo, and its instructions tell it to leave them alone. Nothing in code stops it.
+
+It can also use another model than the builder, so that the two do not have to share the same blind spots. How to switch it on is in [configuration](configuration.md#code-review-with-fresh-eyes). It has been tested with fake bots only. Nobody has measured whether it finds more faults, or how often it is wrong. No [exam](exams.md) covers it yet, and the [self-improvement loop](self-improvement.md) cannot change it.
+
 ## officer
 Audits each repo once a week across 13 areas. Every area needs a status and evidence, and a report that leaves one out is rejected. It has no web, browser or shell tools; plain code gathers the news and dependency data for it. Hermes's task board can still attach a public link, and the officer is told never to use that. Its fixes join the same queue as other work.
 
 ## The terminal
-Nobody is there to approve a command in an unattended run, so Hermes 0.19.0 turns some down. The builder and the checker are told which ones, and what to do instead, in the same two lines. The list was read from the published `hermes-agent` 0.19.0 package and each command was run through its own check. With its default `smart` approvals, a second model may let a harmless one through; `&` in a foreground command is always refused. Whether the two lines save turns has not been measured.
+Nobody is there to approve a command in an unattended run, so Hermes 0.19.0 turns some down. The builder, the checker and the reviewer are told which ones, and what to do instead, in the same two lines. The list was read from the published `hermes-agent` 0.19.0 package and each command was run through its own check. With its default `smart` approvals, a second model may let a harmless one through; `&` in a foreground command is always refused. Whether the two lines save turns has not been measured.
 
 ## Changing a bot
 Edit `SOUL.md`, then measure it with an [exam](exams.md) before you keep the change. Shorter usually wins.

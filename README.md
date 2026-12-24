@@ -27,9 +27,10 @@ flowchart LR
 | **planner** | Turns requests into small items, each with a command that proves it is done | approve or start work |
 | **builder** | Writes one item in its own git worktree | push, merge or leave its paths |
 | **checker** | Tries to break the change and compares it with the original request | edit files |
+| **swarm-reviewer** (optional) | Reads the code of a change and is told nothing about how it was made ([how](docs/bots.md#swarm-reviewer)) | edit files |
 | **officer** | Audits each repo weekly for security problems and drafts the fixes | use the internet or a shell |
 
-The checker and builder limits are instructions backed by checks on the result. The officer simply has no web or shell tools.
+The checker, reviewer and builder limits are instructions backed by checks on the result. The officer simply has no web or shell tools.
 
 **What keeps it honest**
 - An item gets two attempts, one new plan, and is then set aside. Five failures in a row pause the project.

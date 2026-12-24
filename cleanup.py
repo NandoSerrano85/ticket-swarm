@@ -192,11 +192,11 @@ def forget(sw, p, pr, i, e):
     for kind in ("prepare", "verify", "publish", "merge"):
         for end in ("json", "log"):
             (jobs / f"{pr}-{i}-{kind}.{end}").unlink(missing_ok=True)
-    for name in ("check.json", "merged.json", "unfinished.patch"):
+    for name in ("check.json", "review.json", "merged.json", "unfinished.patch"):
         (jobs / f"{pr}-{i}-{name}").unlink(missing_ok=True)
     slug = re.escape(re.sub(r"[^A-Za-z0-9-]", "_", f"swarm-{pr}-{i}"))
     for f in jobs.glob("swarm-*.md"):
-        if re.fullmatch(slug + r"-\d+-(build|check2?)-\d+", f.stem):
+        if re.fullmatch(slug + r"-\d+-(build|review|check2?)-\d+", f.stem):
             f.unlink()
     shutil.rmtree(jobs / "ui" / f"{pr}-{i}", ignore_errors=True)
 
