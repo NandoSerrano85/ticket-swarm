@@ -1424,11 +1424,8 @@ class Local(Base):
         self.ship()
         c = subprocess.Popen([sys.executable, "-c", "", str(self.s.ROOT / "swarm.py"), "_verify", "p", "x"])
         self.addCleanup(c.wait)
-        seen = lambda: self.s.cleanup.processes(self.s)[c.pid][
-            3
-        ]  # its number stays taken until somebody collects it  # noqa: E731
-        end = time.time() + 20
-        while "_verify" in seen() and time.time() < end:
+        end = time.time() + 20  # it ends, but its number stays taken until somebody collects it
+        while "_verify" in self.s.cleanup.processes(self.s)[c.pid][3] and time.time() < end:
             time.sleep(0.05)
         self.step(pid=c.pid)
         self.assertEqual(self.upgrade(), "")
