@@ -16,6 +16,7 @@ What exists, what comes next, and how we will know each piece is done.
 - Cost by item and bot, and a strong builder for second attempts
 - Worktrees, branches, cards and leftover processes cleaned up when work ends
 - Works with Hermes 0.19.0, which cannot read a card from a file or pause a board
+- The builder and the checker are told what the terminal blocks, and what to do instead
 - Install, upgrade and undo
 
 It has automated tests with fake bots. **It has no published record on real tickets yet.** Getting one comes first.
