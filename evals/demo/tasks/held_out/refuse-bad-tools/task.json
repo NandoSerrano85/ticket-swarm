@@ -1,0 +1,20 @@
+{
+  "project": "demo",
+  "base": "start",
+  "kind": "build",
+  "minutes": 30,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "item": {
+    "goal": "`add` takes anything today. It must refuse, as the README describes: a name that is empty or only spaces, a name of more than 60 characters, a price below 1 cent or above 1000000 cents, and a tool that is already there, where capitals make no difference. Spaces before and after the name are taken off first, so they do not count and are not saved. `Added Ladder.` shows the name as saved.",
+    "proof": "python3 -m unittest tests.test_add",
+    "area": [
+      "toolshed/loans.py",
+      "toolshed/__main__.py",
+      "tests/test_add.py"
+    ],
+    "blocked_by": [],
+    "size": "S"
+  }
+}

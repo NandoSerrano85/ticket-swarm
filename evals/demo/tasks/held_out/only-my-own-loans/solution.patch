@@ -1,0 +1,13 @@
+diff --git a/toolshed/loans.py b/toolshed/loans.py
+index 86144ca..d7bc8d1 100644
+--- a/toolshed/loans.py
++++ b/toolshed/loans.py
+@@ -42,7 +42,7 @@ def give_back(shed, tool, today):
+ 
+ 
+ def of(shed, member):
+-    return [x for x in shed["loans"] if x["member"].lower().startswith(member.lower())]
++    return [x for x in shed["loans"] if x["member"].lower() == member.lower()]
+ 
+ 
+ def late(shed, today):

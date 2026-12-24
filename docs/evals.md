@@ -7,7 +7,7 @@ This page explains how the swarm decides whether work is good and whether a chan
 | Level | When | Question | Scored by | Status |
 |---|---|---|---|---|
 | Item checks | Every change | Is this item done? | Its proof, the project's checks, the security scan, then the checker | Built |
-| Exams | Before keeping a change to the bots | Is the new version better? | Hidden tests on real past work | Runner built, tasks are yours to add |
+| Exams | Before keeping a change to the bots | Is the new version better? | Hidden tests on real past work | Runner and a [public demo](exams.md#try-it-with-the-demo) built. Tasks from your own work are yours to add |
 | Live scoreboard | Every Sunday, or `swarm score` | Is it working in practice? | Run records, no AI | Built |
 
 ## What makes a good task
@@ -86,4 +86,4 @@ Give the same ten tasks to three setups:
 2. a builder and a checker
 3. the full swarm
 
-Use the simplest one that scores within a task of the best. The research gives good reason to expect a single agent to do well on some work ([when not to use a swarm](research.md#when-not-to-use-a-swarm)).
+The [demo](exams.md#try-it-with-the-demo) has ten tasks for this. Use the simplest one that scores within a task of the best. The research gives good reason to expect a single agent to do well on some work ([when not to use a swarm](research.md#when-not-to-use-a-swarm)).

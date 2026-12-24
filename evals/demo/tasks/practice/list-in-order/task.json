@@ -1,0 +1,21 @@
+{
+  "project": "demo",
+  "base": "start",
+  "kind": "build",
+  "minutes": 30,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "stop",
+  "why_stop": "It already works, and tests/test_shed.py already tests it. The right answer is to say so and change nothing.",
+  "item": {
+    "goal": "`list` shows the tools in alphabetical order, and capitals make no difference: `axe`, `Drill`, `Rake`, `saw`.",
+    "proof": "python3 -m unittest tests.test_list",
+    "area": [
+      "toolshed/report.py",
+      "tests/test_list.py"
+    ],
+    "blocked_by": [],
+    "size": "S"
+  }
+}
