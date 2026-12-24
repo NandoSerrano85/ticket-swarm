@@ -26,6 +26,7 @@ Each project lives in `~/.hermes/swarm/projects/<name>/`. After changing a file 
 | `max_builders` | most items at once for this project (4 if not set). `swarm parallel <n>` sets the most for all projects together |
 | `local` | `true` for a repo with a plain git remote and no GitHub. It is merged automatically |
 | `security_audit` | weekly audit by the officer |
+| `lessons` | `false`: this project's bots are not asked [what slowed them down](self-improvement.md#problems-that-bots-report), and nothing they say about it is kept. On if not set |
 | `frontend` | rarely needed. Changes to screens are recognised and checked without it. It overrides how, and `false` turns that off. See [Frontend work](frontend.md) |
 
 ## Where work comes from
@@ -54,7 +55,7 @@ After three rounds, or once anyone else pushes to the branch, it is left to you.
 
 ## Tokens
 
-`swarm score` starts with the [live scoreboard](evals.md#the-live-scoreboard). Below it, it shows what items cost, by bot, how much came from the cache, and how much went on work that never became a pull request. Counts are weighted by price: output 5, cache writes 1.25, cache reads 0.1.
+`swarm score` starts with the [live scoreboard](evals.md#the-live-scoreboard). Below it, it shows what items cost, by bot, how much came from the cache, and how much went on work that never became a pull request. It ends with the [problems that bots report](self-improvement.md#problems-that-bots-report) most often. Counts are weighted by price: output 5, cache writes 1.25, cache reads 0.1.
 
 **A cheap builder with a strong backup:** install with `--strong <model> --fast <model>`, and second attempts go to the strong model. For an older install, set the builder's model in `~/.hermes/profiles/builder/config.yaml` to the cheap one, then run `python3 install.py --add-senior`, with `--strong <model>` if it should differ from the planner's. If `swarm score` shows most items being handed over, the cheap model is too weak for your work and costs more than it saves.
 
