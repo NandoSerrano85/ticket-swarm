@@ -14,6 +14,7 @@ What exists, what comes next, and how we will know each piece is done.
 - A check that each proof fails when the change is taken out
 - Fixes for failed CI, conflicts and `/swarm` comments on an open pull request
 - A live scoreboard per project and bot version
+- A [self-improvement loop](self-improvement.md), off by default. No real project has used it yet
 - Cost by item and bot, and a strong builder for second attempts
 - Worktrees, branches, cards and leftover processes cleaned up when work ends
 - Works with Hermes 0.19.0, which cannot read a card from a file or pause a board
@@ -71,12 +72,12 @@ Built. How each number is counted is in [evals.md](evals.md#the-live-scoreboard)
 - [x] Reads run records only and uses no AI
 
 ### 7. Self-improvement
-The design is in [self-improvement.md](self-improvement.md). It needs 2, 4 and 6 first.
+Built, and off by default. How it works is in [self-improvement.md](self-improvement.md). Tests with fake bots show the four points below. It has not run with real bots, so nobody knows yet whether it helps. A project needs its own fair exam before it is switched on.
 
-- [ ] A harmful change is rejected
-- [ ] A change that helps `practice` but hurts `held_out` is rejected
-- [ ] An attempt to edit a grader is blocked and reported
-- [ ] A good change is kept, and a later drop rolls it back
+- [x] A harmful change is rejected
+- [x] A change that helps `practice` but hurts `held_out` is rejected
+- [x] An attempt to edit a grader is blocked and reported
+- [x] A good change is kept, and a later drop rolls it back
 
 ## Later
 

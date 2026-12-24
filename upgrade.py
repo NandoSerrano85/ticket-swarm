@@ -95,7 +95,8 @@ def upgrade(sw, st, back=False):
         rules = [
             f
             for f in changed
-            if f.name in ("security.py", "exam.py", "sources.json", "checklist.md") or f.parts[0] == "evals"
+            if f.name in ("security.py", "exam.py", "improve.py", "trial.py", "sources.json", "checklist.md")
+            or f.parts[0] == "evals"
         ]
         if rules:
             print("These grade or guard the bots, so they are worth a look: " + ", ".join(map(str, rules)))
