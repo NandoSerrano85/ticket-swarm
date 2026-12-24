@@ -7,6 +7,7 @@ import statistics
 import time
 from pathlib import Path
 
+import review
 import security
 
 # What each kind of token costs next to a fresh input token. Most model prices are close to this.
@@ -44,7 +45,7 @@ def used(sw, project, i):
         places = sorted({str(wt), str(wt.resolve())})
         got = {
             b: tokens(sw, b, f"cwd IN ({','.join('?' * len(places))})", places)
-            for b in ("builder", "senior", "checker")
+            for b in ("builder", "senior", review.BOT, "checker")
         }
         return {b: t for b, t in got.items() if t}
     except (KeyError, OSError, sqlite3.Error):
@@ -261,6 +262,12 @@ def score(sw, project, st=None, now=None):
     if last:
         good = {r["id"] for r in prs} & set(last)
         lines.append(f"  Handed to the strong builder: {len(last)} items, {len(good)} of them reached a pull request")
+    read = {
+        r["id"]: r for r in rows if r.get("reviews")
+    }  # the counts of an item only grow, so its last row has them all
+    if read:
+        back = sum(bool(r.get("review_fails")) for r in read.values())
+        lines.append(f"  Code review: {len(read)} item{'s' * (len(read) > 1)} read, {back} sent back")
     if prs:
         lines += [
             f"  Passed first time: {sum(r['attempts'] == 1 for r in prs)} of {len(prs)}",

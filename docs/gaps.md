@@ -59,7 +59,7 @@ In this order. The first two decide whether the rest is worth doing.
 ## Looked at and left out
 
 - **A generated map of the repo on every card.** Overviews in context files did not help agents, and context files raised cost by over 20% [31]. A smaller study found the opposite for run time and output tokens [32], so this is not settled. The planner now names the files that matter for that one item instead.
-- **More checkers.** The strongest of eight review agents found only about a third of known defects [33], so more of the same check buys little. Checks in code come first.
+- **More checkers.** The strongest of eight review agents found only about a third of known defects [33], so more of the same check buys little. Checks in code come first. The optional [swarm-reviewer](bots.md#swarm-reviewer) is not a copy of the checker: it is told less, and it can use another model. Whether that finds more is not measured, so it is off by default.
 - **More builders at once.** See "When not to use a swarm" in [research.md](research.md).
 - **Changing when Hermes compresses a session.** `threshold: 0.65` in the bots' config does nothing for models under a 512K window, because Hermes raises it to 0.75. It is harmless, so it stays until an exam shows a better value.
 

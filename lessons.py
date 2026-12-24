@@ -15,6 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import exam
+import review
 import security
 from improve import cause
 from trial import weakens
@@ -241,7 +242,8 @@ def finished(sw, st, project, p, item, e, summary, now):
     try:
         if not p.get("lessons", True) or not lines_in(summary):
             return []
-        bot = "checker" if e["state"] == "checking" else "senior" if e.get("senior") else "builder"
+        checking = review.BOT if e.get("reading") else "checker"
+        bot = checking if e["state"] == "checking" else "senior" if e.get("senior") else "builder"
         dropped = collect(sw, project, item, bot, exam.version(sw), summary, e["card"], now)
         if dropped:
             st["digest"].append(
