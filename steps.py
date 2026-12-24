@@ -318,15 +318,16 @@ def do_publish(sw, project, i):
 def evidence(sw, project, i, wt, p):
     """What a reviewer needs to decide quickly. Bot text goes in a code block, where GitHub acts on no mention or keyword."""
     v = sw.load(sw.ROOT / "jobs" / f"{project}-{i}-verify.json", {})
-    said = sw.load(sw.ROOT / "jobs" / f"{project}-{i}-check.json", {})
     look = [*v.get("security", []), *v.get("hints", [])]
     size = sw.git(wt, "diff", "--shortstat", f"origin/{p.get('main', 'main')}...HEAD").stdout.strip()
     out = f"\n**Size:** {size}\n" if size else ""
     if look:
         out += "\n**Look here first**\n\n" + "\n".join("- " + x.splitlines()[0][:200] for x in look[:12]) + "\n"
-    if said.get("text") and said.get("sha") == v.get("sha"):
-        text = security.redact(said["text"])[:3000].replace("```", "~~~")
-        out += f"\n**What the checker tried**\n\n```text\n{text}\n```\n"
+    for kind, title in (("review", "What the code review said"), ("check", "What the checker tried")):
+        said = sw.load(sw.ROOT / "jobs" / f"{project}-{i}-{kind}.json", {})
+        if said.get("text") and said.get("sha") == v.get("sha"):
+            text = security.redact(said["text"])[:3000].replace("```", "~~~")
+            out += f"\n**{title}**\n\n```text\n{text}\n```\n"
     return out
 
 

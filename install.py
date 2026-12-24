@@ -3,6 +3,7 @@
 
   python3 install.py [--deliver discord] [--strong MODEL] [--fast MODEL]
   python3 install.py --add-senior [--strong MODEL]   for an older install: adds the strong builder for second attempts
+  python3 install.py --add-reviewer [--strong MODEL] adds the bot for projects with "code_review": true
   python3 install.py --uninstall        moves everything it added aside; deletes nothing
 
 By default every bot uses the model Hermes is set to. --strong is for the planner, checker and officer, --fast for the builder.
@@ -22,11 +23,13 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 HERMES = Path(os.environ.get("HERMES_HOME", str(Path.home() / ".hermes")))
 ROOT, BIN = Path.home() / ".hermes/swarm", Path.home() / ".local/bin/swarm"
+REVIEWER = "swarm-reviewer"
 BOTS = {
     "planner": ("strong", 120, "high", ["cronjob"], ["work-items"]),
     "builder": ("fast", 200, "medium", ["cronjob", "messaging", "browser"], []),
     "senior": ("strong", 200, "medium", ["cronjob", "messaging", "browser"], []),  # the builder, on the strong model
     "checker": ("strong", 80, "medium", ["cronjob", "messaging"], []),
+    REVIEWER: ("strong", 80, "high", ["cronjob", "messaging"], []),  # only with --add-reviewer
     "officer": (
         "strong",
         200,
@@ -56,6 +59,7 @@ TOOLS = {
     "builder": "file, terminal, web, skills, vision, todo",
     "senior": "file, terminal, web, skills, vision, todo",
     "checker": "file, terminal, web, browser, skills, vision, todo",
+    REVIEWER: "file, terminal, todo",
     "officer": "file, kanban, skills, todo",  # no internet, no shell: it reads private code
 }
 
@@ -112,6 +116,20 @@ def add_senior(model):
     print(f"Added. Second attempts now use {model_in(cfg)}. Restart Hermes: hermes gateway restart")
 
 
+def add_reviewer(model):
+    to, old = HERMES / "profiles" / REVIEWER, HERMES / "profiles/checker"
+    if not (old / ".ticket-swarm").exists():
+        sys.exit("ticket-swarm is not installed. Nothing was changed.")
+    if to.exists():
+        sys.exit(f"{to} already exists. Nothing was changed.")
+    cfg = config(REVIEWER, (old / "config.yaml").read_text(), model)
+    add_bot(REVIEWER, cfg, (old / ".env").read_text())
+    print(
+        f"Added. Code reviews will use {model_in(cfg)}.\n\nNext:\n  hermes gateway restart\n"
+        '  put "code_review": true in the harness.json of a project\n  swarm resume'
+    )
+
+
 def run(*cmd):
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:
@@ -142,6 +160,8 @@ def main(a):
     opt = lambda k, d="": a[a.index(k) + 1] if k in a and a.index(k) + 1 < len(a) else d  # noqa: E731
     if "--add-senior" in a:
         return add_senior(opt("--strong"))
+    if "--add-reviewer" in a:
+        return add_reviewer(opt("--strong"))
     if sys.version_info < (3, 9):
         sys.exit("Python 3.9 or newer is needed.")
     if HERMES != Path.home() / ".hermes":
@@ -154,7 +174,7 @@ def main(a):
     main_cfg = (HERMES / "config.yaml").read_text()
     if not block(main_cfg, "model"):
         sys.exit("Hermes has no model set. Run `hermes setup` first. Nothing was changed.")
-    made = {b: config(b, main_cfg, opt("--" + BOTS[b][0])) for b in BOTS}
+    made = {b: config(b, main_cfg, opt("--" + BOTS[b][0])) for b in BOTS if b != REVIEWER}
     if model_in(made["senior"]) == model_in(made["builder"]):
         del made["senior"]  # the same model twice would add nothing
     taken = [str(f) for f in [ROOT, *(HERMES / "profiles" / b for b in made)] if f.exists()]

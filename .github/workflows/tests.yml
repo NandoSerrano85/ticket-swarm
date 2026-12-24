@@ -23,6 +23,7 @@ jobs:
       - run: python -B tests/test_improve.py
       - run: python -B tests/test_lessons.py
       - run: python -B tests/test_lessons_wiring.py
+      - run: python -B tests/test_review.py
       - run: python -B tests/test_install.py
       - run: python -B tests/test_terminal_lines.py
       - run: pip install ruff==0.17.8 && ruff check . && ruff format --check .
