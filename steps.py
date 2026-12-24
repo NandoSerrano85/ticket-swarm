@@ -48,6 +48,11 @@ def shorten(text, n=3000):
     return "\n".join(dict.fromkeys(named))[: n // 2] + "\n...\n" + end
 
 
+def needs(sw, r):
+    """What this machine was missing, when that is why a command failed. Else nothing."""
+    return "docker" if sw.docker_off(r.stdout + r.stderr) else ""
+
+
 def marker(wt):
     return wt.with_name(wt.name + ".undone")
 
@@ -127,7 +132,7 @@ def do_verify(sw, project, i):
     cleanup.stop_processes(sw, wt)  # a dev server the builder forgot would disturb the checks
     sha, t0 = sw.git(wt, "rev-parse", "HEAD").stdout.strip(), time.time()
     why, files = check_change(sw, p, it, wt)
-    tail, notes, hints, broken = "", [], [], ""
+    tail, notes, hints, broken, waits = "", [], [], "", ""
     base = f"origin/{p.get('main', 'main')}"
     diff = sw.git(wt, "diff", "--no-color", "--no-ext-diff", f"{base}...HEAD").stdout
     if files:  # before any of the new code runs
@@ -143,7 +148,7 @@ def do_verify(sw, project, i):
         tail = shorten(r.stdout + r.stderr)
         fork = sw.git(wt, "merge-base", base, "HEAD").stdout.strip()
         if r.returncode:
-            why = f"proof failed (exit {r.returncode})"
+            why, waits = f"proof failed (exit {r.returncode})", needs(sw, r)
         elif not sw.git(wt, "status", "--porcelain").stdout.strip():
             why, hint = tests_the_change(sw, it, wt, fork, files, diff)
             hints += [hint] if hint else []
@@ -158,8 +163,8 @@ def do_verify(sw, project, i):
                     f"`{c}` failed once and then passed on the same code. Check that this change is not the cause"
                 )
                 continue
-            why = f"project check failed: {c} (exit {r.returncode})"
-            if not sw.git(wt, "status", "--porcelain").stdout.strip():
+            why, waits = f"project check failed: {c} (exit {r.returncode})", needs(sw, r)
+            if not waits and not sw.git(wt, "status", "--porcelain").stdout.strip():
                 with undone(sw, wt, fork, files):
                     if probe(sw, c, wt).returncode:  # not this bot's fault, so it does not cost an attempt
                         why, broken = f"`{c}` fails on main too, without this change", c
@@ -199,6 +204,7 @@ def do_verify(sw, project, i):
             "security": [security.redact(n) for n in notes],
             "hints": hints,
             "broken": broken,
+            "waits": waits,
             "secs": round(time.time() - t0),
         },
     )
@@ -245,6 +251,7 @@ def do_publish(sw, project, i):
                 "ok": False,
                 "why": "proof fails after merging main",
                 "tail": security.redact(shorten(r.stdout + r.stderr)),
+                "waits": needs(sw, r),
             },
         )
     for c in p.get("checks", []) if p.get("auto") and head != before else []:  # main moved, so check the combined code
@@ -256,6 +263,7 @@ def do_publish(sw, project, i):
                     "ok": False,
                     "why": f"after merging main, a project check failed: {c}",
                     "tail": security.redact(shorten(r.stdout + r.stderr)),
+                    "waits": needs(sw, r),
                 },
             )
     # the repo's own pre-push gate runs here and is never skipped
@@ -267,6 +275,7 @@ def do_publish(sw, project, i):
                 "ok": False,
                 "why": "push or pre-push gate failed",
                 "tail": security.redact(shorten(r.stdout + r.stderr)),
+                "waits": needs(sw, r),
             },
         )
     if p.get("local"):  # a repo with no GitHub: the pushed branch is all there is
@@ -455,11 +464,14 @@ def do_merge(sw, project, i):
         break
     sw.git(wt, "fetch", "origin", "-q")
     same = sw.git(wt, "rev-parse", f"{main}^{{tree}}").stdout == sw.git(wt, "rev-parse", f"{sha}^{{tree}}").stdout
-    broken = ""
+    broken, untested = "", False
     if not same:  # something else landed at the same moment, so nobody has tested this combination
         sw.git(wt, "checkout", "-q", "--detach", main)
         for c in [sw.items(project)[i]["proof"], *p.get("checks", [])]:
             r = sw.sh(c, cwd=wt, timeout=sw.PROOF_TIMEOUT)
+            if r.returncode and needs(sw, r):
+                untested = True
+                break
             if r.returncode:
                 broken = security.redact(f"`{c}` fails on main after merging {i}:\n{(r.stdout + r.stderr)[-1500:]}")
                 break
@@ -470,4 +482,4 @@ def do_merge(sw, project, i):
         cleanup.stop_processes(sw, wt)
         sw.sh(["git", "worktree", "remove", "--force", str(wt)], cwd=p["repo"], timeout=300)
         sw.sh(["git", "branch", "-D", branch], cwd=p["repo"])
-    sw.save(out, {"ok": True, "url": url, "broken": broken})
+    sw.save(out, {"ok": True, "url": url, "broken": broken, "untested": untested})

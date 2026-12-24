@@ -361,20 +361,9 @@ class Limits(Base):
         self.assertEqual(self.switches, ["pause", "pause"])
         self.assertEqual(len(self.cards), 2)
         self.assertIn("Usage limit", said[0])
-        self.assertEqual(self.st["ceiling"], 1)
+        self.assertEqual(self.st["ceiling"], 2)
         self.tick(now=time.time() + 1900)
         self.assertEqual(self.switches, ["pause", "pause", "resume", "resume"])
-
-    def test_login_failure_asks_once_and_recovers(self):
-        self.item("x")
-        self.tick()
-        self.finish(0, "blocked", "crashed", "", "HTTP 401: no usable login")
-        said = self.tick() + self.tick()
-        self.assertEqual(len(said), 1)
-        self.assertIn("claude auth login", said[0])
-        self.tick(now=time.time() + 3700)
-        self.assertIn("unblock", self.switches)
-        self.assertNotEqual(self.state("x"), "parked")
 
     def test_same_area_never_overlaps(self):
         self.item("a", area=["app/one"])
@@ -2141,6 +2130,242 @@ class OlderHermes(Base):
         self.limit()
         self.assertEqual((self.st["held"], self.status()["t1"]), ({}, "ready"))
         self.assertTrue(any(c[2:4] == ["boards", "pause"] for c in self.calls))
+
+
+class Steady(Base):
+    """The swarm waits for what it needs, carries on by itself, and shares its slots."""
+
+    def setUp(self):
+        super().setUp()
+        self.docker, self.asked, real = True, 0, self.s.sh
+
+        def sh(cmd, cwd=None, timeout=120):
+            if cmd[0] == "docker":
+                self.asked += 1
+                return subprocess.CompletedProcess(cmd, 0 if self.docker else 1, "", "")
+            return real(cmd, cwd, timeout)
+
+        self.s.sh = sh
+
+    def flag(self, **k):
+        f = self.s.home("p") / "harness.json"
+        self.s.save(f, {**json.loads(f.read_text()), **k})
+        self.st["seal"] = self.s.seal()
+
+    def gate(self):
+        """A pre-push gate that needs Docker, like a repo whose tests start a database."""
+        hook = self.repo / ".git/hooks/pre-push"
+        hook.write_text(
+            f"#!/bin/sh\n[ -e {self.d}/up ] || {{ echo 'Cannot connect to the Docker daemon at unix:///x'; exit 1; }}\n"
+        )
+        hook.chmod(0o755)
+
+    def built(self, i="x", **k):
+        self.item(i, proof=f"test -f app/{i}/new.txt", **k)
+        self.tick()
+        self.commit(i, f"app/{i}/new.txt")
+        self.finish(len(self.cards) - 1)
+
+    def start_docker(self):
+        self.docker = True
+        (self.d / "up").write_text("")
+
+    def test_a_push_waits_for_docker_and_costs_no_attempt(self):
+        self.gate()
+        self.docker = False
+        self.built()
+        said = [x for _ in range(6) for x in self.tick()]
+        e = self.st["items"]["p/x"]
+        self.assertEqual((e["state"], e["waits"], e["attempt"]), ("publishing", "docker", 1))
+        self.assertEqual((len(said), len(self.cards), self.st["bad"]), (1, 1, {}))
+        self.assertIn("Docker", said[0])
+        self.assertIn("waiting for Docker", self.s.reports.status(self.s, self.st))
+        self.start_docker()
+        said = [x for _ in range(4) for x in self.tick()]
+        self.assertEqual((self.state("x"), e.get("waits"), len(self.cards)), ("pr", None, 1))
+        self.assertIn("Docker is running again", said[0])
+        self.assertEqual(e["why"], "")
+
+    def test_a_check_waits_for_docker_and_main_is_not_blamed(self):
+        self.flag(auto=True, checks=[f"test -e {self.d}/up || {{ echo Is the docker daemon running?; exit 1; }}"])
+        self.docker = False
+        self.built()
+        [self.tick() for _ in range(4)]
+        e = self.st["items"]["p/x"]
+        self.assertEqual((e["state"], e["waits"]), ("verifying", "docker"))
+        self.assertNotIn("p/main-broken", self.st["triggers"])
+        self.start_docker()
+        [self.tick() for _ in range(2)]
+        self.assertEqual((self.state("x"), e["attempt"]), ("checking", 1))
+
+    def test_a_docker_message_counts_as_a_failure_when_docker_runs(self):
+        self.gate()
+        self.built()
+        [self.tick() for _ in range(3)]
+        self.assertEqual((self.state("x"), self.st["items"]["p/x"]["attempt"]), ("building", 2))
+
+    def test_docker_is_not_asked_about_other_failures(self):
+        self.docker = False
+        self.item("x", proof="echo wrong answer; false")
+        self.tick()
+        self.commit("x")
+        self.finish(0)
+        [self.tick() for _ in range(2)]
+        self.assertEqual((self.asked, self.st["items"]["p/x"]["attempt"]), (0, 2))
+
+    def test_a_bot_that_stopped_for_docker_goes_on(self):
+        self.item("x")
+        self.tick()
+        self.docker = False
+        self.finish(0, "blocked", "blocked", "", "")
+        self.db.execute("update task_runs set summary='The tests need Docker and it is not running.'")
+        [self.tick() for _ in range(3)]
+        self.assertEqual((self.state("x"), self.st["items"]["p/x"]["waits"]), ("building", "docker"))
+        self.assertNotIn("unblock", self.switches)
+        self.docker = True
+        self.tick()
+        self.assertEqual((self.state("x"), self.switches.count("unblock")), ("building", 1))
+
+    def test_no_new_work_in_a_project_that_waits_but_others_go_on(self):
+        self.gate()
+        self.other("q")
+        self.docker = False
+        self.built()
+        [self.tick() for _ in range(3)]
+        self.item("y")
+        self.add("q", "z")
+        self.st["ceiling"] = 1
+        self.tick()
+        self.assertEqual((self.state("y"), self.st["items"]["q/z"]["state"]), ("approved", "building"))
+
+    def test_one_login_error_is_a_short_quiet_pause(self):
+        self.item("x")
+        self.tick()
+        self.finish(0, "blocked", "crashed", "", "Sign in with `claude auth login`")
+        now = time.time()
+        self.assertEqual(self.tick(), [])
+        self.assertLessEqual(self.st["quota_until"], now + 200)
+        self.assertEqual((self.st["ceiling"], self.st["quota_hits"]), (2, 0))
+        self.tick(now=now + 300)
+        self.assertIn("unblock", self.switches)
+        self.finish(0, "done")
+        self.tick(now=now + 400)
+        self.assertEqual(self.st["login_fails"], 0)
+
+    def test_an_expired_login_is_said_once_and_tried_again(self):
+        self.item("x")
+        self.tick()
+        now, said = time.time(), []
+        for n in range(4):
+            self.finish(0, "blocked", "crashed", "", "HTTP 401: no usable login", ended=int(now) + n * 1000)
+            said += self.tick(now=now + n * 1000 + 1)
+        self.assertEqual(len(said), 1)
+        self.assertIn("claude auth login", said[0])
+        self.assertEqual((self.state("x"), self.st["ceiling"], self.st["bad"]), ("building", 2, {}))
+
+    def test_resume_ends_a_login_pause_but_not_a_usage_limit(self):
+        self.s.owner_only = lambda: None
+        for why, left in (("login", 1), ("limit", 9_999_999_999)):
+            self.s.save(
+                self.s.ROOT / "state.json", {**self.st, "pause": why, "quota_until": 9_999_999_999, "enabled": False}
+            )
+            self.s.main(["resume"])
+            self.assertEqual(self.s.load(self.s.ROOT / "state.json", {})["quota_until"], left)
+
+    def test_a_second_usage_limit_goes_down_to_one(self):
+        self.item("x")
+        self.tick()
+        now = time.time()
+        self.finish(0, "ready", "rate_limited", "", ended=int(now))
+        self.tick(now=now)
+        self.assertEqual(self.st["ceiling"], 2)
+        self.finish(0, "ready", "rate_limited", "", ended=int(now) + 2000)
+        self.tick(now=now + 2001)
+        self.assertEqual(self.st["ceiling"], 1)
+
+    def test_a_limit_never_raises_the_number_of_bots(self):
+        self.st["ceiling"] = 1
+        self.item("x")
+        self.tick()
+        self.finish(0, "ready", "rate_limited", "")
+        self.tick()
+        self.assertEqual(self.st["ceiling"], 1)
+
+    def test_three_finished_items_add_one_up_to_the_most(self):
+        for n in range(3):
+            self.built(f"i{n}")
+            self.st["items"][f"p/i{n}"]["attempt"] = 2  # a second try counts too
+            [self.tick() for _ in range(3)]
+            self.assertEqual(self.state(f"i{n}"), "pr")
+        self.assertEqual(self.st["ceiling"], 3)
+        self.st.update(ceiling=4, streak=2)
+        self.built("i3")
+        [self.tick() for _ in range(3)]
+        self.assertEqual(self.st["ceiling"], 4)
+
+    def test_owner_sets_how_many_run_at_once(self):
+        self.s.owner_only = lambda: None
+        self.s.save(self.s.ROOT / "state.json", self.st)
+        self.s.main(["parallel", "3"])
+        st = self.s.load(self.s.ROOT / "state.json", {})
+        self.assertEqual((st["most"], st["ceiling"]), (3, 3))
+        for bad in ("0", "13", "many"):
+            with self.assertRaises(SystemExit):
+                self.s.main(["parallel", bad])
+
+    # ---------- turns ----------
+    def other(self, name, **k):
+        self.s.save(self.s.home(name) / "harness.json", {"enabled": True, "board": "b", "repo": str(self.repo), **k})
+        self.st["seal"] = self.s.seal()
+
+    def add(self, project, i):
+        it = {"goal": "g", "proof": "true", "area": [f"app/{project}-{i}"], "blocked_by": [], "size": "S"}
+        self.s.save(self.s.home(project) / "items" / f"{i}.json", it)
+        self.st["items"][f"{project}/{i}"] = {"state": "approved", "round": 1, "hash": self.s.fingerprint(it)}
+
+    def going(self):
+        return sorted(k for k, e in self.st["items"].items() if e["state"] == "building")
+
+    def test_projects_take_turns_with_one_slot(self):
+        self.other("q")
+        self.st["ceiling"] = 1
+        for i in "abc":
+            self.add("p", i)
+            self.add("q", i + i)
+        order = []
+        for n in range(6):
+            self.tick(now=time.time() + n)
+            order += self.going()
+            self.st["items"][order[-1]]["state"] = "merged"
+        self.assertEqual([k[0] for k in order], ["p", "q"] * 3)
+
+    def test_two_slots_go_to_two_projects(self):
+        self.other("q")
+        for i in "ab":
+            self.add("p", i)
+            self.add("q", i + i)
+        self.tick()
+        self.assertEqual(self.going(), ["p/a", "q/aa"])
+
+    def test_a_project_alone_uses_every_slot_up_to_its_own_limit(self):
+        self.other("q", max_builders=1)
+        self.st["ceiling"] = 4
+        for i in "abc":
+            self.add("p", i)
+            self.add("q", i + i)
+        self.tick()
+        self.assertEqual(self.going(), ["p/a", "p/b", "p/c", "q/aa"])
+
+    def test_a_project_that_is_off_does_not_keep_a_slot(self):
+        self.other("q")
+        self.st["ceiling"] = 1
+        self.add("p", "a")
+        self.tick()
+        self.assertEqual(self.going(), ["p/a"])
+        self.flag(enabled=False)
+        self.add("q", "b")
+        self.tick()
+        self.assertEqual(self.going(), ["p/a", "q/b"])
 
 
 class Exam(Base):

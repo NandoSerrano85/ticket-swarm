@@ -38,7 +38,8 @@ The checker and builder limits are instructions backed by checks on the result. 
 - Every change is scanned for secrets and unsafe settings before its code runs. Risky changes are checked twice.
 - A change to a protected file is rejected, and any change to the harness, its rules or its exams stops everything until you resume it.
 - When an item changes a screen, code notices, opens it in a real browser and rejects it for accessibility, speed and layout faults ([how](docs/frontend.md)).
-- A usage limit causes one pause, not hundreds of retries. The number of parallel bots follows free processor, memory and disk.
+- A usage limit causes one pause, not hundreds of retries. The number of parallel bots follows free processor, memory and disk, and projects take turns.
+- When Docker is off or a login fails for a moment, work waits and goes on by itself. It does not count against the bots.
 - Bots keep no memory of their own. Each project has its own rules, checks and notes, and nothing passes between projects.
 
 ## Install
@@ -63,6 +64,7 @@ For chat messages, put a bot token of its own in `~/.hermes/profiles/planner/.en
 swarm new my-app ~/code/my-app     # then edit ~/.hermes/swarm/projects/my-app/harness.json
 swarm on my-app
 swarm resume                       # turn the scheduler on
+swarm parallel 3                   # optional: how many items may run at once
 
 swarm inbox my-app "Let customers export their orders as CSV"
 swarm status
