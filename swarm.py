@@ -1078,7 +1078,12 @@ def tick(st, now=None, dry=False):
         evening = time.localtime(now).tm_hour >= 18
         if evening and time.localtime(now).tm_wday == 6 and st["seen"].get("board") != day:
             st["seen"]["board"] = day
-            board = [x for pr in projs for x in reports.digest_lines(sys.modules[__name__], pr, st, now)]
+            board = []
+            for pr in projs:
+                try:
+                    board += reports.digest_lines(sys.modules[__name__], pr, st, now)
+                except Exception as x:  # a summary must never stop the work
+                    said.append(f"⚠️ {pr}: I could not make its scoreboard: {str(x)[:200]}")
             if board:
                 said.append("📋 Scoreboard, last 28 days:\n" + "\n".join(board))
         if evening and st["digest"] and st["seen"].get("digest") != day:

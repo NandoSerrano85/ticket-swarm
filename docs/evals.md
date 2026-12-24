@@ -48,15 +48,16 @@ Bots give different results on different runs, so each task runs three times. At
 | Lost to limits | Builder and checker runs that ended in a usage limit or a failed login, out of all their runs | under 5% |
 | Faults reaching main | Main broke when an item landed, or a later item says in `fixes` that it repairs one merged up to 14 days before | none in 28 days |
 | Replanned, set aside | Items that failed and got a new plan, and items given up on | |
-| Owner interrupted | Times you were asked for something: a parked item, a pull request left to you, a login. A pull request that is ready for review does not count | |
+| Owner interrupted | Times you were asked for something: a parked item, a pull request left to you, a login. A pull request that is ready for review does not count, and neither does the time it waits for you | |
 
 The targets are this project's choice. Things to know when you read it:
 
 - An item belongs to the version in use when it merged.
 - Requests from before the scoreboard have no start time. Their items count as merged and show no time.
 - Work from before the scoreboard is listed as version `unknown`. Lost runs, broken mains and interruptions were not recorded for it.
+- With `review` on, the hours from ticket to merge include the time a pull request waits for you. Nothing shows that time on its own.
 - Runs of the planner and the officer are not counted.
-- A fault that nobody plans a fix for, or whose fix does not name it, is not seen.
+- **The number of faults can be too low.** `fixes` is optional and written by the planner. A fault that nobody plans a fix for, or whose fix does not name it, is not seen.
 
 ## Deciding
 

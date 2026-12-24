@@ -87,6 +87,7 @@ def rate(n, of):
 
 
 def read_rows(sw, project):
+    """The run records that can be read. One odd or half-written line must not hide the others."""
     f = sw.home(project) / "runs.jsonl"
     out = []
     for x in f.read_text().splitlines() if f.exists() else []:
@@ -94,7 +95,16 @@ def read_rows(sw, project):
             r = json.loads(x)
         except ValueError:
             continue
-        if isinstance(r, dict) and r.get("result") and r.get("id") and isinstance(r.get("at"), (int, float)):
+        if (
+            isinstance(r, dict)
+            and r.get("result")
+            and isinstance(r.get("id"), str)
+            and isinstance(r.get("at"), (int, float))
+        ):
+            r["version"] = r["version"] if isinstance(r.get("version"), str) and r["version"] else "unknown"
+            r["fixes"] = [x for x in r["fixes"] if isinstance(x, str)] if isinstance(r.get("fixes"), list) else []
+            for k in ("attempts", "cards"):
+                r[k] = r[k] if isinstance(r.get(k), int) else 0
             out.append(r)
     return out
 
@@ -116,7 +126,7 @@ def asked_at(st, project, i, replaced):
 def tally(sw, project, st, now):
     """Counts per (version, days), from the run records and the state alone. A row without a version is `unknown`."""
     rows = read_rows(sw, project)
-    ver = lambda r: r.get("version") or "unknown"  # noqa: E731
+    ver = lambda r: r["version"]  # noqa: E731
     state, replaced = {}, {}
     for k, e in st.get("items", {}).items():
         if k.startswith(project + "/"):
@@ -125,17 +135,17 @@ def tally(sw, project, st, now):
                 replaced.setdefault(x, []).append(k.split("/", 1)[1])
     merged, parked, cards, sent_back = {}, {}, {}, set()
     for r in rows:
-        i, n = r["id"], r.get("cards", 0)
+        i, n = r["id"], r["cards"]
         # each card is one run, and a run lost to a limit is one more, because its card is started again
         r["runs"] = max(0, n - cards.get(i, 0)) + (r["result"] in ("limit", "login"))
         cards[i] = max(n, cards.get(i, 0))
-        if r.get("attempts", 0) > 1 or (r["result"] == "pr updated" and r.get("attempts")):
+        if r["attempts"] > 1 or (r["result"] == "pr updated" and r["attempts"]):
             sent_back.add(i)
         if r["result"] in ("merged", "parked"):
             (merged if r["result"] == "merged" else parked)[i] = r
     faults = [(ver(r), r["at"], r["id"]) for r in rows if r["result"] == "main broke"]
     for i, r in merged.items():  # it repairs an item merged up to 14 days before
-        for x in r["fixes"] if isinstance(r.get("fixes"), list) else []:
+        for x in r["fixes"]:
             if x != i and x in merged and 0 <= r["at"] - merged[x]["at"] <= 14 * DAY:
                 faults.append((ver(merged[x]), r["at"], x))
     out = {}
@@ -210,8 +220,7 @@ def digest_lines(sw, project, st, now):
 
 
 def score(sw, project, st=None, now=None):
-    f = sw.home(project) / "runs.jsonl"
-    rows = [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+    rows = read_rows(sw, project)
     prs = [r for r in rows if r["result"] == "pr"]
     parked = sum(r["result"] == "parked" for r in rows)
     board = scoreboard(sw, project, st if st is not None else sw.load(sw.ROOT / "state.json", {}), now or time.time())
