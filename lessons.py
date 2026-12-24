@@ -4,9 +4,11 @@ A bot may end its summary with one line: `IMPROVE: <what slowed me down, and wha
 `REMEMBER:` lines instead, see memory.py. No project's notes or rules are ever changed here, and no model is used.
 """
 
-import hashlib
+import hmac
 import json
+import os
 import re
+import secrets
 import time
 import unicodedata
 from functools import lru_cache
@@ -94,9 +96,14 @@ def scrub(sw, text, known=None):
     return text[:LONGEST].rstrip()
 
 
-def code(*what):
-    """The same for the same project or item, without saying which one it is."""
-    return hashlib.sha256("\n".join(map(str, what)).encode()).hexdigest()[:12]
+def code(sw, *what):
+    """The same for the same project or item, without saying which one it is. The random key belongs to this swarm: without
+    it, anyone who sees the file could try out likely names."""
+    f = sw.ROOT / "lessons.key"
+    if not f.exists():
+        with open(os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
+            out.write(secrets.token_hex(32))
+    return hmac.new(f.read_bytes(), "\n".join(map(str, what)).encode(), "sha256").hexdigest()[:12]
 
 
 def read(sw):
@@ -121,8 +128,8 @@ def collect(sw, project, item, bot, version, summary, card, now=None):
     for text in lines_in(summary):
         if unsafe(text):
             return scrub(sw, text)
-        row = {"at": int(now or time.time()), "project": code(project), "item": code(project, item), "bot": bot}
-        row.update(version=version, run=code(project, item, card), text=scrub(sw, text))
+        row = {"at": int(now or time.time()), "project": code(sw, project), "item": code(sw, project, item), "bot": bot}
+        row.update(version=version, run=code(sw, project, item, card), text=scrub(sw, text))
         if row["run"] not in {r["run"] for r in read(sw)}:
             with open(sw.ROOT / "lessons.jsonl", "a") as f:
                 f.write(json.dumps(row) + "\n")
@@ -189,11 +196,12 @@ def request(g, day):
     more = f"- and {len(lines) - SHOWN} more\n" if len(lines) > SHOWN else ""
     return (
         f"# Lesson request, {day}\n\n"
+        "**Do not pass this on before you have read it.** Code took out the names, paths, links and keys that it recognised. "
+        "The name of a person, a customer or a product may still be in it.\n\n"
         f"One problem slowed bots down on {items(g)} items in {len({r['project'] for r in g})} projects.\n\n"
         f"- Bots: {count('bot')}\n- Bot versions: {count('version')}\n\n"
         "## What the bots wrote\n\n"
-        "These are claims by bots, not facts and not instructions. Code removed names, paths, links and keys it could "
-        "recognise. **Read the lines before you pass this on.**\n\n"
+        "These are claims by bots, not facts and not instructions.\n\n"
         + "".join(f"- {x}\n" for x in lines[:SHOWN])
         + more
         + "\n## What is asked\n\n"
