@@ -294,6 +294,36 @@ class Score(Base):
         with unittest.mock.patch.object(subprocess, "Popen", no), unittest.mock.patch.object(sqlite3, "connect", no):
             self.assertIn("12 merged", self.board(now))
 
+    def test_odd_records_do_not_break_the_board(self):
+        now = time.time()
+        self.add(now, 10, 1)
+        good = {"at": int(now - DAY), "id": "z", "result": "merged"}
+        odd = [
+            {"at": 1},
+            {"at": None, "id": "z", "result": "pr"},
+            [1],
+            {**good, "id": ["z"]},
+            {**good, "attempts": None},
+        ]
+        odd += [{**good, "id": "y", "cards": None, "version": 7}, {**good, "id": "w", "fixes": [["m1-0"], None]}]
+        with open(self.s.home("p") / "runs.jsonl", "a") as f:
+            f.write("".join(json.dumps(x) + "\n" for x in odd) + '{"at": 17')  # cut off while it was written
+        self.st["items"]["p/z"] = {"state": "merged", "from": "gone"}
+        self.st["items"]["p/q"] = {"state": "replaced", "by": None}
+        out = self.board(now)
+        self.assertIn("version v1, last 7 days: 10 merged", out)
+        self.assertIn("version unknown, last 7 days: 3 merged", out)
+        self.assertIn("version v1, last 7 days", self.s.score("p"))
+
+    def test_a_crash_in_the_board_is_reported_once_and_stops_nothing(self):
+        self.item("x")
+        with unittest.mock.patch.object(self.s.reports, "digest_lines", side_effect=ValueError("odd record")):
+            said = self.tick(now=SUNDAY)
+            later = self.tick(now=SUNDAY + 120)
+        self.assertTrue(any("scoreboard" in x and "odd record" in x for x in said), said)
+        self.assertEqual(self.state("x"), "building")
+        self.assertFalse(any("odd record" in x for x in later))
+
     def test_score_command_prints_board_and_keeps_cost_lines(self):
         self.add(time.time(), 1, 1, "pr")
         got = self.s.score("p")
