@@ -1,5 +1,7 @@
 """The self-improvement loop, with fake bots and fake exam results. Temp folders only. Run: python3 -B tests/test_improve.py"""
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -667,6 +669,28 @@ class Exams(Loop):
         self.assertIn("Version o and n: 14 runs to do, 0 allowed", (self.s.ROOT / "jobs/improve-p.log").read_text())
         self.assertEqual(list((self.d / "profiles").glob("*-trial")), [])
         self.assertFalse((self.s.ROOT / "jobs/rules-p").exists())
+
+    def test_the_exam_counts_as_running_until_everything_is_put_away(self):
+        """Else the scheduler could start the next one, and this one would delete its copies or pass on a limit too late."""
+        self.tasks(practice=1, held_out=1)
+        c = self.t.guard(self.s, "p", {"file": "rules.md", "old": "", "new": RULE}, ["F0"], {"builder"})
+        self.s.save(self.s.ROOT / "jobs/improve-p.json", {"change": c, "old": "o", "new": "n", "runs": 1})
+        mark, seen, drop = self.s.ROOT / "jobs/exam.pid", [], self.t.drop_trials
+
+        def look(sw):
+            seen.append((mark.read_text(), self.t.limit_file(sw, "p").exists()))
+            drop(sw)
+
+        mark.write_text(str(os.getpid()))
+        limit = unittest.mock.patch.object(self.x, "sit", side_effect=self.x.Limit("usage limit"))
+        with limit, unittest.mock.patch.object(self.t, "drop_trials", look), unittest.mock.patch("builtins.print"):
+            self.t.sit(self.s, "p")
+        self.assertEqual(seen, [(str(os.getpid()), False), (str(os.getpid()), True)])
+        self.assertEqual(mark.read_text(), "")
+        mark.write_text(str(os.getppid()))  # an exam that the owner started
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.t.sit(self.s, "p")
+        self.assertEqual(mark.read_text(), str(os.getppid()))
 
     def test_someone_elses_profile_with_that_name_is_never_touched(self):
         mine = self.d / "profiles/builder-trial"
