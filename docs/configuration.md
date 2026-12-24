@@ -81,4 +81,4 @@ Replace `repo` with `repos`. Each has its own settings, and items can depend on 
 
 ## Updating
 
-`swarm upgrade` fetches the clone you installed from, runs the new version's tests, shows what changed and asks first. `swarm upgrade --back` undoes it. Your projects and results are never touched.
+`swarm upgrade` fetches the clone you installed from, runs the new version's tests, shows what changed and asks first. `swarm upgrade --back` undoes it. Your projects and results are never touched. If the new version seals more of its own files, the swarm stops at the next tick and says that the harness changed. Run `swarm resume` once to go on.

@@ -43,7 +43,7 @@ An audit of self-improving agents found them tampering with their own harness co
 ## How a change is tested
 
 - The real bots and files stay as they are. The new version runs as a copy of the bot, such as `builder-trial`, which is deleted afterwards. A new `rules.md` is given to the exam as a separate file.
-- Exams and real work never run at the same time. A round waits for a moment when no bot is working, runs up to six exam runs, and lets real work go on before the next six. **During those six runs no new work starts.** On a busy swarm a round can take days. After two weeks it is given up.
+- Exams and real work never run at the same time. A round waits for a moment when no bot is working, does up to six exam runs one after another, and lets real work go on before the next six. **During those six runs no new work starts.** On a busy swarm a round can take days. After two weeks, or three starts without progress, it is given up. The copies are deleted then too.
 - The limit of 60 exam runs a week holds. With many tasks, each is run fewer times so that both versions fit in one week.
 - A usage limit during an exam pauses everything, as it does for real work.
 - If a bot, a skill or the rules change during a round, the round is dropped.
@@ -53,7 +53,7 @@ With few tasks, a small gap is often luck. The message says how likely that is.
 ## How much freedom it gets
 
 - You accept the first five changes to a project's `rules.md`. After that, ones that pass take effect by themselves.
-- A change to a skill, instructions or a model always waits for you. It applies to every project, but only the project it came from tested it and watches it. The next `swarm upgrade` replaces changed skills and instructions, so propose the ones worth keeping to this repo.
+- A change to a skill, instructions or a model always waits for you. It applies to every project, but only the project it came from tested it and watches it. The strong builder, `senior`, gets the builder's new instructions too, unless you edited its own. The exams do not test `senior`, so for that bot the change is untested. The next `swarm upgrade` replaces changed skills and instructions, so propose the ones worth keeping to this repo.
 - A file you edited yourself is never overwritten. You are told instead.
 - A lesson from one project never changes another project's rules.
 - Switching it off stops new steps. A change that is already in use is still watched to the end.
