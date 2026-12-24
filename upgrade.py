@@ -48,10 +48,32 @@ def install(sw, src, st):
     st["seal"] = sw.seal()
 
 
+def live_steps(sw, st):
+    """Slow steps that run at this moment, as (project, item, kind). One that has finished or crashed is left for the next tick
+    to collect, which may be a long time from now if its project is off."""
+    out = []
+    for key, e in st["items"].items():
+        if e["state"] in sw.STEPS:
+            (pr, i), kind = key.split("/", 1), sw.STEPS[e["state"]]
+            job = sw.load(sw.ROOT / "jobs" / f"{pr}-{i}-{kind}.json", {"running": True})
+            if job.get("running") and e.get("pid") and sw.alive(e["pid"]):
+                out.append((pr, i, kind))
+    return out
+
+
 def upgrade(sw, st, back=False):
     keep = sw.ROOT / "previous"
-    if any(e["state"] in ("preparing", "verifying", "publishing", "merging") for e in st["items"].values()):
-        sys.exit("A change is being tested or merged right now. Run this again in a few minutes.")
+    live = live_steps(sw, st)
+    if live:
+        off = sorted({pr for pr, _, _ in live} - set(sw.projects()))
+        sys.exit(
+            "A change is being tested or merged right now: "
+            + ", ".join(f"{pr}/{i} ({kind})" for pr, i, kind in live)
+            + ". "
+            + "".join(f"{pr} is off, but a step that has started runs to its end. " for pr in off)
+            + ("" if st["enabled"] else "The swarm is paused, but a step that has started runs to its end. ")
+            + "Run this again in a few minutes."
+        )
     if back:
         if not keep.exists():
             sys.exit("there is no earlier version to go back to")
