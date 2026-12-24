@@ -655,6 +655,12 @@ class Exams(Loop):
         self.tasks()
         for f in SRC.parent.glob("*.py"):
             shutil.copy2(f, self.s.ROOT / f.name)
+        go = self.d / "go"  # the exam waits for this file, so a slow machine changes nothing
+        with open(self.s.ROOT / "trial.py", "a") as f:
+            f.write(
+                f"\nimport os, time\nend = time.time() + 60\nwhile not os.path.exists({str(go)!r}) and time.time() < end:\n"
+            )
+            f.write("    time.sleep(0.01)\n")
         f = self.home / "eval/results/runs.jsonl"
         f.parent.mkdir(parents=True, exist_ok=True)  # the week is used up, so no bot is needed
         r = {"version": "z", "set": "practice", "task": "practice0", "run": 1, "ok": True, "at": int(time.time())}
@@ -663,9 +669,11 @@ class Exams(Loop):
         self.s.ENV = {**os.environ, "HOME": str(self.d)}
         LAUNCH(self.s, "p", {"change": c, "old": "o", "new": "n", "runs": 1})
         self.assertTrue(self.x.running(self.s))  # at once, so the scheduler starts nothing beside it
+        go.touch()
         end = time.time() + 20
         while self.x.running(self.s) and time.time() < end:
             time.sleep(0.05)
+        self.assertFalse(self.x.running(self.s))
         self.assertIn("Version o and n: 14 runs to do, 0 allowed", (self.s.ROOT / "jobs/improve-p.log").read_text())
         self.assertEqual(list((self.d / "profiles").glob("*-trial")), [])
         self.assertFalse((self.s.ROOT / "jobs/rules-p").exists())
