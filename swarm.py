@@ -6,6 +6,7 @@
   swarm.py approve <project> [id..]  owner only: allow planned items to start
   swarm.py retry <project> <id>      owner only: give a parked item two fresh attempts
   swarm.py resume | pause            owner only: turn the scheduler on or off (it starts off)
+  swarm.py parallel <n>              owner only: how many items may run at once, 1 to 12
   swarm.py security [project]        scan the code on main and the bot settings for exposed secrets
   swarm.py audit <project>           owner only: start a full security audit now instead of waiting for the weekly one
   swarm.py checks <project>          new security checks the officer suggests
@@ -67,6 +68,11 @@ MAX_FIXES = 3  # rounds of fixes on an open pull request before it is left to a 
 PROOF_TIMEOUT = 20 * 60
 PUBLISH_TIMEOUT = 45 * 60
 QUOTA = re.compile(r"rate.?limit|quota|usage limit|\b429\b", re.I)
+# Only a hint. It counts when Docker also does not answer, so a change that prints this cannot dodge its failure.
+DOCKER = re.compile(
+    r"docker (daemon|desktop|provider)|command not found: docker|docker\b[^\n]{0,40}\b(not (running|found)|isn.t running|is off)",
+    re.I,
+)
 LOGIN = re.compile(r"no usable login|LoggedOut|\b401\b|auth login", re.I)
 ENV = {**os.environ, "PATH": f"/opt/homebrew/bin:/usr/local/bin:{Path.home()}/.local/bin:" + os.environ.get("PATH", "")}
 
@@ -141,6 +147,15 @@ def sh_alone(cmd, cwd, timeout):
         return subprocess.CompletedProcess(cmd, 124 if late else r.returncode, text[0], text[1] + late)
 
 
+def docker_off(text):
+    """True when this failure is about Docker and Docker really is not running."""
+    return bool(DOCKER.search(text)) and not docker_up()
+
+
+def docker_up():
+    return sh(["docker", "version", "--format", "{{.Server.Version}}"], timeout=20).returncode == 0
+
+
 def home(project):
     """Everything about a project lives in its own folder: harness.json, rules.md, items, eval, runs."""
     return ROOT / "projects" / project
@@ -179,10 +194,14 @@ def new_state():
     return {
         "enabled": False,
         "ceiling": 2,
+        "most": 4,
         "streak": 0,
         "pressure": 0,
         "quota_until": 0,
         "quota_hits": 0,
+        "login_fails": 0,
+        "pause": "",
+        "turns": {},
         "no_pause": False,
         "held": {},
         "items": {},
@@ -560,7 +579,6 @@ def tick(st, now=None, dry=False):
             record(pr, i, e, "left for you")
             return said.append(f"🙋 {i} still needs you, I could not fix it: {why[:200]} {e['url']}")
         e.update(state="parked", why=why[:600])
-        st["streak"] = 0
         record(pr, i, e, "parked")
         if not projs[pr].get("auto"):
             return said.append(f"⏸ {i} is parked: {why[:200]}")
@@ -677,19 +695,38 @@ def tick(st, now=None, dry=False):
     def quota(why, login):
         if st["quota_until"] > now:
             return
-        st["quota_hits"] += 1
-        wait = 3600 if login else min(4 * 3600, 1800 * 2 ** (st["quota_hits"] - 1))
-        st.update(quota_until=int(now + wait), ceiling=max(1, st["ceiling"] // 2), streak=0)
+        if (
+            login
+        ):  # one failed login is often a glitch, so the first pause is short and quiet. A failed login uses no quota
+            st["login_fails"] += 1
+            wait = 180 if st["login_fails"] == 1 else 900
+        else:
+            st["quota_hits"] += 1
+            wait = min(4 * 3600, 1800 * 2 ** (st["quota_hits"] - 1))
+            fewer = max(2 if st["quota_hits"] == 1 else 1, st["ceiling"] // 2)
+            st.update(ceiling=min(st["ceiling"], fewer), streak=0)
+        st.update(quota_until=int(now + wait), pause="login" if login else "limit")
         for p in [*projs.values(), {"board": "swarm-security"}]:
             r = board_switch(p, "pause", "swarm: " + ("login needed" if login else "usage limit"))
             st["no_pause"] = bool(r and r.returncode and "invalid choice" in r.stderr)
             if st["no_pause"]:
                 hold_cards(st, p["board"])
-        said.append(
-            "🔑 The model login has expired. Sign in again (for Claude: `claude auth login`). Everything is paused."
-            if login
-            else f"⏳ Usage limit reached. Everything is paused for {wait // 60} minutes."
-        )
+        if not login:
+            said.append(f"⏳ Usage limit reached. Everything is paused for {wait // 60} minutes.")
+        elif st["login_fails"] == 2:
+            said.append(
+                "🔑 The model login has expired. Sign in again (for Claude: `claude auth login`). Everything is paused. "
+                "I try again every 15 minutes, or run `swarm resume` to go on right away."
+            )
+
+    def wait_for_docker(pr, i, e):
+        """The work is fine, but this machine cannot run its tests. It keeps its place and nobody is blamed."""
+        e.update(waits="docker", why="waiting for Docker to start")
+        if not st["seen"].get("docker"):
+            st["seen"]["docker"] = True
+            said.append(
+                f"🐳 Docker is not running, and {pr} needs it for its tests. Start Docker. I go on by myself after that."
+            )
 
     if dry:
         said.append("dry run: nothing will be changed")
@@ -702,6 +739,13 @@ def tick(st, now=None, dry=False):
             hold_cards(st, b)
     if not dry and st["quota_until"] <= now and st["held"]:
         release_cards(st)
+
+    waiting = [e for k, e in st["items"].items() if e.get("waits") and k.split("/")[0] in projs]
+    docker_back = bool(waiting) and not dry and docker_up()
+    if st["seen"].get("docker") and (docker_back or not waiting) and not dry:
+        st["seen"]["docker"] = False
+        if docker_back:
+            said.append("🐳 Docker is running again. Going on.")
 
     # 1. move running items forward
     for key, e in list(st["items"].items()):
@@ -746,6 +790,17 @@ def tick(st, now=None, dry=False):
             continue
         p = at(p, it)
         try:
+            if e.get("waits"):
+                if docker_back:
+                    e.pop("waits")
+                    e["why"] = ""
+                    if e["state"] == "verifying":
+                        e["pid"] = spawn("verify", pr, i)
+                    elif e["state"] == "publishing":  # through the queue, so still one at a time in each repo
+                        e.update(state="queued", queued=e.get("queued") or int(now))
+                    else:
+                        sh(["hermes", "kanban", "--board", p["board"], "unblock", e["card"]])
+                continue
             if e["state"] in ("building", "checking"):
                 c = board_card(p["board"], e["card"])
                 if e["card"] in st["held"]:
@@ -775,6 +830,7 @@ def tick(st, now=None, dry=False):
                     text = last["summary"]
                     sh(["hermes", "kanban", "--board", p["board"], "complete", e["card"], "--summary", text[:500]])
                 if c["status"] in ("done", "review") or handed_over:
+                    st["login_fails"] = 0
                     learned = memory.notes_in(text)
                     if learned:
                         memory.add(
@@ -804,6 +860,8 @@ def tick(st, now=None, dry=False):
                         again(pr, i, e, it, "the checker found: " + text[:5000])
                     else:
                         park(pr, i, e, "the checker gave no verdict", infra=True)
+                elif c["status"] == "blocked" and docker_off(f"{last['summary']} {fault}"):
+                    wait_for_docker(pr, i, e)
                 elif c["status"] in ("blocked", "triage", "scheduled"):
                     park(pr, i, e, (last["summary"] or c["error"] or "the bot stopped and asked for help"))
                 elif (
@@ -832,7 +890,9 @@ def tick(st, now=None, dry=False):
                     if not alive(e["pid"]):
                         park(pr, i, e, f"the {kind} step crashed; see jobs/{pr}-{i}-{kind}.log", infra=True)
                     continue
-                if kind == "prepare":
+                if not r["ok"] and r.get("waits"):
+                    wait_for_docker(pr, i, e)
+                elif kind == "prepare":
                     if r["ok"]:
                         start(pr, i, e, it, e.pop("feedback", ""))
                     else:
@@ -892,9 +952,9 @@ def tick(st, now=None, dry=False):
                     e.update(state="pr", url=r["url"], opened=int(now), head=r.get("sha"))
                     record(pr, i, e, "pr updated" if again_for_you else "pr")
                     st["quota_hits"] = 0
-                    st["streak"] = st["streak"] + 1 if e["attempt"] == 1 else 0
-                    if st["streak"] >= 5:
-                        st.update(ceiling=min(st["ceiling"] + 1, 12), streak=0)
+                    st["streak"] += 1
+                    if st["streak"] >= 3:
+                        st.update(ceiling=max(st["ceiling"], min(st["ceiling"] + 1, st["most"])), streak=0)
                     if p.get("auto") and (p.get("local") or not p.get("review")):
                         e.update(state="merging", pid=spawn("merge", pr, i))
                     else:
@@ -913,6 +973,10 @@ def tick(st, now=None, dry=False):
                         f"✅ {pr}: {it['goal'][:110]} {r['url']}"
                         + (" (install with: swarm upgrade)" if pr == "harness" else "")
                     )
+                    if r.get("untested"):
+                        said.append(
+                            f"⚠️ {pr}: {i} landed next to another change, and Docker was off, so I could not test the two together."
+                        )
                     if r.get("broken"):
                         intake.ask(
                             sys.modules[__name__],
@@ -965,16 +1029,15 @@ def tick(st, now=None, dry=False):
         if not dry and a["state"] == "running":
             c = board_card("swarm-security", a["card"])
             last = c["runs"][-1] if c and c["runs"] else None
-            if (
-                last
-                and (last["ended"] or 0) > a.get("quota_seen", 0)
-                and (
-                    last["outcome"] == "rate_limited"
-                    or (last["outcome"] != "completed" and LOGIN.search(last["error"]))
-                )
+            if last and (
+                last["outcome"] == "rate_limited"
+                or (last["outcome"] not in (None, "completed") and LOGIN.search(last["error"]))
             ):
-                a["quota_seen"] = last["ended"]
-                quota(last["error"], bool(LOGIN.search(last["error"])))
+                if (last["ended"] or 0) > a.get("quota_seen", 0):
+                    a["quota_seen"] = last["ended"]
+                    quota(last["error"], bool(LOGIN.search(last["error"])))
+                elif c["status"] in ("blocked", "triage") and st["quota_until"] <= now:
+                    sh(["hermes", "kanban", "--board", "swarm-security", "unblock", a["card"]])
 
     if not dry:  # one item at a time goes through the final gate, so what is tested is exactly what lands on main
         for pr, p in projs.items():
@@ -1025,15 +1088,18 @@ def tick(st, now=None, dry=False):
     if m["disk_free_gb"] < 10 and not st["seen"].get("disk"):
         said.append(f"💾 Only {m['disk_free_gb']} GB of disk is free. No new work will start until there is 10 GB.")
     st["seen"]["disk"] = m["disk_free_gb"] < 10
-    busy = {k: e for k, e in st["items"].items() if e["state"] in ACTIVE}
+    busy = {
+        k: e for k, e in st["items"].items() if e["state"] in ACTIVE and not e.get("waits") and k.split("/")[0] in projs
+    }
     if not dry:
         said += officer.step(sys.modules[__name__], st, now, len(busy) < slots(m, st, 4))
         said += intake.step(sys.modules[__name__], st, now, slots(m, st, 4) > 0)
     busy.update(
         {f"audit/{n}": a for n, a in st.get("security", {}).get("audits", {}).items() if a["state"] == "running"}
     )
+    lines = {}
     for pr, p in projs.items():
-        if st["hold"].get(pr, 0) > now:
+        if st["hold"].get(pr, 0) > now or any(e.get("waits") for k, e in st["items"].items() if k.startswith(pr + "/")):
             continue
         found = items(pr)
         bad = validate(found, p)
@@ -1052,33 +1118,41 @@ def tick(st, now=None, dry=False):
             if state(i) == "approved" and i not in bad and all(settled(st, pr, b) for b in found[i]["blocked_by"])
         ]
         ready.sort(key=lambda i: (found[i].get("priority", 9), i))
-        for i in ready:
-            if len(busy) >= slots(m, st, p.get("max_builders", 4)):
-                break
-            # an open pull request still holds its area, so later work cannot collide with it
-            held = [
-                found.get(k.split("/", 1)[1], {})
-                for k, e in st["items"].items()
-                if e["state"] in HOLDING and k.startswith(pr + "/")
-            ]
-            if any(
-                h.get("repo") == found[i].get("repo") and overlaps(found[i]["area"], h.get("area", [])) for h in held
-            ):
-                continue
-            e = st["items"][f"{pr}/{i}"]
-            if fingerprint(found[i]) != e.get("hash"):
-                if not dry:
-                    park(pr, i, e, "its plan changed after you approved it")
-                continue
-            if dry:
-                said.append(f"would start {pr}/{i}")
-                busy[f"{pr}/{i}"] = e
-                continue
-            try:
-                start(pr, i, e, found[i])
-                busy[f"{pr}/{i}"] = e
-            except Exception as x:
-                park(pr, i, e, f"could not start: {x}", infra=True)
+        lines[pr] = (found, ready)
+    turns = dict(st["turns"])
+    running = lambda pr: sum(k.startswith(pr + "/") for k in busy)  # noqa: E731
+    while lines and len(busy) < slots(m, st, 12):
+        # the project with the least running goes first, then the one that has waited longest
+        pr = min(lines, key=lambda x: (running(x), turns.get(x, 0), x))
+        found, ready = lines[pr]
+        if not ready or running(pr) >= projs[pr].get("max_builders", 4):
+            del lines[pr]
+            continue
+        i = ready.pop(0)
+        # an open pull request still holds its area, so later work cannot collide with it
+        held = [
+            found.get(k.split("/", 1)[1], {})
+            for k, e in st["items"].items()
+            if e["state"] in HOLDING and k.startswith(pr + "/")
+        ]
+        if any(h.get("repo") == found[i].get("repo") and overlaps(found[i]["area"], h.get("area", [])) for h in held):
+            continue
+        e = st["items"][f"{pr}/{i}"]
+        if fingerprint(found[i]) != e.get("hash"):
+            if not dry:
+                park(pr, i, e, "its plan changed after you approved it")
+            continue
+        turns[pr] = now
+        if dry:
+            said.append(f"would start {pr}/{i}")
+            busy[f"{pr}/{i}"] = e
+            continue
+        st["turns"][pr] = now
+        try:
+            start(pr, i, e, found[i])
+            busy[f"{pr}/{i}"] = e
+        except Exception as x:
+            park(pr, i, e, f"could not start: {x}", infra=True)
     return said
 
 
@@ -1287,6 +1361,7 @@ def main(a):
         "on",
         "off",
         "upgrade",
+        "parallel",
     ):
         sys.exit(f"unknown command: {cmd}")
     owner_only()
@@ -1297,6 +1372,8 @@ def main(a):
         st["enabled"] = cmd == "resume"
         if cmd == "resume":
             st["seal"], st["hold"], st["bad"] = seal(), {}, {}
+            if st["pause"] == "login":  # you may just have signed in. A usage limit still runs its course
+                st["quota_until"] = min(st["quota_until"], 1)
             for name, p in projects().items():
                 if not (HERMES / "kanban/boards" / p["board"]).exists():
                     r = sh(
@@ -1315,6 +1392,11 @@ def main(a):
                     if r.returncode and "exist" not in (r.stdout + r.stderr).lower():
                         sys.exit(f"could not create the board for {name}: " + (r.stderr or r.stdout).strip()[-200:])
         print("Scheduler is " + ("on" if st["enabled"] else "off. Running bots will finish their current item."))
+    elif cmd == "parallel":
+        if len(a) < 2 or not re.fullmatch(r"[1-9]|1[0-2]", a[1]):
+            sys.exit("say how many items may run at once, from 1 to 12: swarm parallel 3")
+        st["most"] = st["ceiling"] = int(a[1])
+        print(f"Up to {a[1]} at once, less when this machine is busy or a usage limit is reached")
     elif cmd == "upgrade":
         upgrade.upgrade(sys.modules[__name__], st, "--back" in a)
     elif cmd == "audit":
