@@ -66,6 +66,8 @@ import upgrade  # noqa: E402
 HERMES = Path(os.environ.get("SWARM_HERMES", str(Path.home() / ".hermes")))
 ROOT = Path(os.environ.get("SWARM_HOME", str(HERMES / "swarm")))
 FIELDS = ("goal", "proof", "area", "blocked_by", "size")
+# slow steps, which run on their own, and the name of the command and job file of each
+STEPS = {"preparing": "prepare", "verifying": "verify", "publishing": "publish", "merging": "merge"}
 ACTIVE = ("preparing", "building", "verifying", "checking", "publishing", "merging")
 HOLDING = ACTIVE + ("queued", "pr")  # these keep their paths locked
 MAX_ATTEMPTS = 2
@@ -947,10 +949,8 @@ def tick(st, now=None, dry=False):
                         ]
                     )
                     park(pr, i, e, "the bot ended twice without a result: " + fault[:200], infra=True)
-            elif e["state"] in ("preparing", "verifying", "publishing", "merging"):
-                kind = {"preparing": "prepare", "verifying": "verify", "publishing": "publish", "merging": "merge"}[
-                    e["state"]
-                ]
+            elif e["state"] in STEPS:
+                kind = STEPS[e["state"]]
                 r = load(ROOT / "jobs" / f"{pr}-{i}-{kind}.json", {"running": True})
                 if r.get("running"):
                     if not alive(e["pid"]):

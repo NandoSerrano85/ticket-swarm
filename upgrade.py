@@ -1,5 +1,7 @@
 """Install a newer version of this system over the running one, and go back if needed. Projects and results are never touched."""
 
+import os
+import re
 import shutil
 import sys
 import tempfile
@@ -48,10 +50,34 @@ def install(sw, src, st):
     st["seal"] = sw.seal()
 
 
+def live_steps(sw):
+    """Slow steps that run at this moment, as (project, item, kind).
+
+    The list of programs is asked, not the state. A finished or crashed step may stay in the state for a long time if its
+    project is off, a parked item's step may still run, and the number of a dead step may belong to another program."""
+    running = sw.cleanup.processes(sw)
+    if os.getpid() not in running:  # then the list is not to be trusted
+        sys.exit(
+            "`ps` does not show which programs run, so I cannot tell if a change is being tested. Nothing was changed."
+        )
+    step = re.compile(rf"{re.escape(str(sw.ROOT / 'swarm.py'))} _({'|'.join(sw.STEPS.values())}) (\S+) (\S+)$")
+    found = (step.search(args.strip()) for *_, args in running.values())
+    return sorted({(m[2], m[3], m[1]) for m in found if m})
+
+
 def upgrade(sw, st, back=False):
     keep = sw.ROOT / "previous"
-    if any(e["state"] in ("preparing", "verifying", "publishing", "merging") for e in st["items"].values()):
-        sys.exit("A change is being tested or merged right now. Run this again in a few minutes.")
+    live = live_steps(sw)
+    if live:
+        off = sorted({pr for pr, _, _ in live} - set(sw.projects()))
+        sys.exit(
+            "A change is being tested or merged right now: "
+            + ", ".join(f"{pr}/{i} ({kind})" for pr, i, kind in live)
+            + ". "
+            + "".join(f"{pr} is off, but a step that has started runs to its end. " for pr in off)
+            + ("" if st["enabled"] else "The swarm is paused, but a step that has started runs to its end. ")
+            + "Run this again in a few minutes."
+        )
     if back:
         if not keep.exists():
             sys.exit("there is no earlier version to go back to")

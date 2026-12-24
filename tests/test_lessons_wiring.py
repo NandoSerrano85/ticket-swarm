@@ -119,6 +119,7 @@ class Collect(Wiring):
         self.assertTrue(self.st["enabled"])
 
     def test_a_dropped_line_is_in_the_daily_summary_and_nowhere_else(self):
+        self.st["seen"]["digest"] = time.strftime("%Y-%m-%d")  # after 18:00 the summary would go out and empty the list
         self.built("x", f"IMPROVE: {BAD}, {KEY}")
         (said,) = self.st["digest"]
         self.assertIn(BAD, said)
