@@ -76,13 +76,132 @@ def costs(rows):
     ]
 
 
-def score(sw, project):
+DAY = 86400
+TOO_FEW = 10
+WINDOWS = (7, 28)
+SUMS = ("merged", "first", "replanned", "set aside", "faults", "lost", "runs", "interrupted")
+
+
+def rate(n, of):
+    return f"{100 * n // of}% ({n} of {of})" if of else f"0% ({n} of {of})"
+
+
+def read_rows(sw, project):
+    f = sw.home(project) / "runs.jsonl"
+    out = []
+    for x in f.read_text().splitlines() if f.exists() else []:
+        try:
+            r = json.loads(x)
+        except ValueError:
+            continue
+        if isinstance(r, dict) and r.get("result") and isinstance(r.get("at"), (int, float)):
+            out.append(r)
+    return out
+
+
+def tally(sw, project, st, now):
+    """Counts per (version, days), from the run records and the state alone. A row without a version is `unknown`."""
+    rows = read_rows(sw, project)
+    ver = lambda r: r.get("version") or "unknown"  # noqa: E731
+    items = st.get("items", {})
+    merged = {}
+    for r in rows:
+        if r["result"] == "merged":
+            merged[r["id"]] = r
+    faults = [(ver(r), r["at"], r["id"]) for r in rows if r["result"] == "main broke"]
+    for i, r in merged.items():  # a merged item that says it fixes an item merged up to 14 days before
+        try:
+            fixes = json.loads((sw.home(project) / "items" / f"{i}.json").read_text()).get("fixes") or []
+        except (OSError, ValueError, AttributeError):
+            continue
+        for x in fixes if isinstance(fixes, list) else []:
+            if x != i and x in merged and 0 <= r["at"] - merged[x]["at"] <= 14 * DAY:
+                faults.append((ver(merged[x]), r["at"], x))
+    out = {}
+    for days in WINDOWS:
+        lo = now - days * DAY
+        for v in sorted({ver(r) for r in rows}):
+            mine = [r for r in rows if ver(r) == v and lo <= r["at"] <= now]
+            m = [r for r in merged.values() if ver(r) == v and lo <= r["at"] <= now]
+            hours = []
+            for r in m:
+                src = items.get(f"{project}/{r['id']}", {}).get("from")
+                trg = st.get("triggers", {}).get(f"{project}/{src}", {}) if src else {}
+                t = trg.get("first") or trg.get("seen")  # `seen` moves on every refresh
+                if t:
+                    hours.append((r["at"] - t) / 3600)
+            ids = {r["id"] for r in mine}
+            state = lambda i: items.get(f"{project}/{i}", {})  # noqa: E731
+            out[v, days] = {
+                "merged": len(m),
+                "first": sum(r.get("attempts") == 1 for r in m),
+                "replanned": sum(state(i).get("state") == "replaced" or state(i).get("round", 1) > 1 for i in ids),
+                "set aside": sum(state(i).get("state") == "set aside" for i in ids),
+                "faults": len({i for fv, at, i in faults if fv == v and lo <= at <= now}),
+                "hours": statistics.median(hours) if hours else None,
+                "lost": sum(r["result"] in ("limit", "login") for r in mine),
+                "runs": len(mine),
+                "interrupted": sum(r["result"] in ("left for you", "parked", "login") for r in mine),
+                "hour_list": hours,
+            }
+    return out
+
+
+def scoreboard(sw, project, st, now):
+    """Live scoreboard lines for one project: per bot version, for the last 7 and 28 days."""
+    t = tally(sw, project, st, now)
+    if not t:
+        return [f"{project}: no runs recorded yet"]
+    lines = [
+        f"{project}: scoreboard. Targets: under 4 h to merge, under 5% lost to limits, "
+        "at least 70% first time, no fault reaching main in 28 days"
+    ]
+    for v in sorted({v for v, _ in t}):
+        for days in WINDOWS:
+            c = t[v, days]
+            lines.append(f"  version {v}, last {days} days: {c['merged']} merged")
+            if c["merged"] < TOO_FEW:
+                lines.append(f"    too few to tell (under {TOO_FEW} merged)")
+            else:
+                h = "no ticket times" if c["hours"] is None else f"{c['hours']:.1f}"
+                lines += [
+                    f"    passed first time: {rate(c['first'], c['merged'])} (target at least 70%)",
+                    f"    median hours ticket to merge: {h} (target under 4)",
+                    f"    lost to limits: {rate(c['lost'], c['runs'])} (target under 5%)",
+                ]
+            lines.append(
+                f"    faults reaching main: {c['faults']} (target none); replanned {c['replanned']}, "
+                f"set aside {c['set aside']}, owner interruptions {c['interrupted']}"
+            )
+    return lines
+
+
+def digest_lines(sw, project, st, now):
+    """Exactly five lines for the Sunday summary: the 28 days, all versions together."""
+    t = tally(sw, project, st, now)
+    c = {k: sum(x[k] for (v, d), x in t.items() if d == 28) for k in SUMS}
+    hours = [h for (v, d), x in t.items() if d == 28 for h in x["hour_list"]]
+    few = f"too few to tell ({c['merged']} merged)"
+    ok = c["merged"] >= TOO_FEW
+    return [
+        f"  {project} merged: {c['merged']}, first time "
+        + (rate(c["first"], c["merged"]) + " (target at least 70%)" if ok else few),
+        f"  {project} median hours ticket to merge: "
+        + (few if not ok else f"{statistics.median(hours):.1f} (target under 4)" if hours else "no ticket times"),
+        f"  {project} lost to limits: " + (rate(c["lost"], c["runs"]) + " (target under 5%)" if ok else few),
+        f"  {project} faults reaching main: {c['faults']} (target none in 28 days)",
+        f"  {project} owner interruptions: {c['interrupted']}",
+    ]
+
+
+def score(sw, project, st=None, now=None):
     f = sw.home(project) / "runs.jsonl"
     rows = [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
     prs = [r for r in rows if r["result"] == "pr"]
     parked = sum(r["result"] == "parked" for r in rows)
+    board = scoreboard(sw, project, st if st is not None else sw.load(sw.ROOT / "state.json", {}), now or time.time())
     if not prs and not parked:
-        return f"{project}: no finished items yet"
+        return "\n".join([f"{project}: no finished items yet", *(board if rows else [])])
     lines = [f"{project}:", f"  Pull requests opened: {len(prs)}", f"  Times parked: {parked}"]
     last = {r["id"]: r for r in rows if r.get("senior")}
     if last:
@@ -93,7 +212,7 @@ def score(sw, project):
             f"  Passed first time: {sum(r['attempts'] == 1 for r in prs)} of {len(prs)}",
             f"  Median hours from start to pull request: {statistics.median((r['at'] - r['started']) / 3600 for r in prs):.1f}",
         ]
-    return "\n".join(lines + costs(rows))
+    return "\n".join(lines + board[1:] + costs(rows))
 
 
 def security_report(sw, project):
