@@ -29,6 +29,7 @@ The first five fields are required. In a project with several repos, `"repo"` is
 - **size:** `S` is under half a day of human work. `M` is up to a day and always gets the checker. Split anything larger.
 
 - **refactor** (optional): `true` when behaviour must stay the same, so the proof passes before and after. Never use it to get round a weak proof.
+- **fixes** (optional): ids of merged items whose fault this one repairs, always as a list: `"fixes": ["APP-101"]`. The scoreboard counts them, so list only real faults.
 - **notes** (optional): decisions, and where to start: files, functions and a test to copy.
 - **pages** (optional, only for screens): what the browser check should open besides the project's usual pages. Give a path, or a path with steps that reach a state: `["/orders", {"path": "/orders", "name": "delete dialog", "steps": [{"click": "text=Delete"}]}]`. Steps are `click`, `fill` (`["#email", "a@example.com"]`), `press` and `wait`. The page must open without a real account or real data. A screen that no page names is not checked, so list every one the item adds or changes, and each state worth seeing.
 

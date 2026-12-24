@@ -19,6 +19,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -B tests/test_swarm.py
+      - run: python -B tests/test_score.py
       - run: python -B tests/test_install.py
       - run: python -B tests/test_terminal_lines.py
       - run: pip install ruff==0.17.8 && ruff check . && ruff format --check .

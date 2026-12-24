@@ -76,13 +76,156 @@ def costs(rows):
     ]
 
 
-def score(sw, project):
+DAY = 86400
+TOO_FEW = 10
+WINDOWS = (7, 28)
+SUMS = ("merged", "first", "replanned", "set aside", "faults", "lost", "runs", "interrupted")
+
+
+def rate(n, of):
+    return f"{100 * n / of:.0f}% ({n} of {of})"
+
+
+def read_rows(sw, project):
+    """The run records that can be read. One odd or half-written line must not hide the others."""
     f = sw.home(project) / "runs.jsonl"
-    rows = [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+    out = []
+    for x in f.read_text().splitlines() if f.exists() else []:
+        try:
+            r = json.loads(x)
+        except ValueError:
+            continue
+        if (
+            isinstance(r, dict)
+            and r.get("result")
+            and isinstance(r.get("id"), str)
+            and isinstance(r.get("at"), (int, float))
+        ):
+            r["version"] = r["version"] if isinstance(r.get("version"), str) and r["version"] else "unknown"
+            r["fixes"] = [x for x in r["fixes"] if isinstance(x, str)] if isinstance(r.get("fixes"), list) else []
+            for k in ("attempts", "cards"):
+                r[k] = r[k] if isinstance(r.get(k), int) else 0
+            out.append(r)
+    return out
+
+
+def asked_at(st, project, i, replaced):
+    """When the ticket behind an item was first seen, through every item it replaced. None when any part is not known."""
+    todo, seen, firsts = [i], set(), []
+    while todo:
+        x = todo.pop()
+        if x in seen:
+            continue
+        seen.add(x)
+        src = st.get("items", {}).get(f"{project}/{x}", {}).get("from")
+        firsts.append(st.get("triggers", {}).get(f"{project}/{src}", {}).get("first"))
+        todo += replaced.get(x, [])
+    return None if None in firsts else min(firsts)
+
+
+def tally(sw, project, st, now):
+    """Counts per (version, days), from the run records and the state alone. A row without a version is `unknown`."""
+    rows = read_rows(sw, project)
+    ver = lambda r: r["version"]  # noqa: E731
+    state, replaced = {}, {}
+    for k, e in st.get("items", {}).items():
+        if k.startswith(project + "/"):
+            state[k.split("/", 1)[1]] = e.get("state")
+            for x in e.get("by") or []:
+                replaced.setdefault(x, []).append(k.split("/", 1)[1])
+    merged, parked, cards, sent_back = {}, {}, {}, set()
+    for r in rows:
+        i, n = r["id"], r["cards"]
+        # each card is one run, and a run lost to a limit is one more, because its card is started again
+        r["runs"] = max(0, n - cards.get(i, 0)) + (r["result"] in ("limit", "login"))
+        cards[i] = max(n, cards.get(i, 0))
+        if r["attempts"] > 1 or (r["result"] == "pr updated" and r["attempts"]):
+            sent_back.add(i)
+        if r["result"] in ("merged", "parked"):
+            (merged if r["result"] == "merged" else parked)[i] = r
+    faults = [(ver(r), r["at"], r["id"]) for r in rows if r["result"] == "main broke"]
+    for i, r in merged.items():  # it repairs an item merged up to 14 days before
+        for x in r["fixes"]:
+            if x != i and x in merged and 0 <= r["at"] - merged[x]["at"] <= 14 * DAY:
+                faults.append((ver(merged[x]), r["at"], x))
+    out = {}
+    for days in WINDOWS:
+        for v in sorted({ver(r) for r in rows}):
+            here = lambda r: ver(r) == v and now - days * DAY <= r["at"] <= now  # noqa: B023, E731
+            mine, m = [r for r in rows if here(r)], [r for r in merged.values() if here(r)]
+            stopped = [state.get(i) for i, r in parked.items() if here(r)]
+            asked = [(r["at"], asked_at(st, project, r["id"], replaced)) for r in m]
+            hours = [(at - t) / 3600 for at, t in asked if t is not None and t <= at]
+            out[v, days] = {
+                "merged": len(m),
+                "first": sum(r["id"] not in sent_back for r in m),
+                "replanned": sum(s in ("replaced", "replanning") for s in stopped),
+                "set aside": stopped.count("set aside"),
+                "faults": len({i for fv, at, i in faults if fv == v and now - days * DAY <= at <= now}),
+                "lost": sum(r["result"] in ("limit", "login") for r in mine),
+                "runs": sum(r["runs"] for r in mine),
+                "interrupted": sum(bool(r.get("told")) for r in mine),
+                "hour_list": hours,
+            }
+    return out
+
+
+def rates(c):
+    """First time, hours and losses in words, for one set of counts."""
+    if c["merged"] < TOO_FEW:
+        return [f"too few to tell ({c['merged']} merged)"] * 3
+    hours = f"{statistics.median(c['hour_list']):.1f}" if c["hour_list"] else "no ticket times"
+    return [
+        f"{rate(c['first'], c['merged'])} (target at least 70%)",
+        f"{hours} ({len(c['hour_list'])} of {c['merged']} timed, target under 4)",
+        # rows from before the scoreboard do not say how many runs there were, so 0% would be a guess
+        f"{rate(c['lost'], c['runs'])} (target under 5%)" if c["runs"] else "not recorded (target under 5%)",
+    ]
+
+
+def scoreboard(sw, project, st, now):
+    """Live scoreboard lines for one project: per bot version, for the last 7 and 28 days."""
+    t = tally(sw, project, st, now)
+    lines = []
+    for v in sorted({v for v, _ in t}):
+        for days in WINDOWS:
+            c = t[v, days]
+            first, hours, lost = rates(c)
+            few = [f"    {first}"] if c["merged"] < TOO_FEW else []
+            lines += [
+                f"  version {v}, last {days} days: {c['merged']} merged",
+                *(few or [f"    passed first time: {first}", f"    median hours ticket to merge: {hours}"]),
+                *([] if few else [f"    lost to limits: {lost}"]),
+                f"    faults reaching main: {c['faults']} (target none in 28 days); replanned {c['replanned']}, "
+                f"set aside {c['set aside']}, owner interrupted {c['interrupted']}",
+            ]
+    return lines
+
+
+def digest_lines(sw, project, st, now):
+    """Five lines for the Sunday summary: the 28 days, all versions together. Nothing for a project with no work in them."""
+    month = [x for (_, d), x in tally(sw, project, st, now).items() if d == 28]
+    c = {k: sum(x[k] for x in month) for k in SUMS}
+    c["hour_list"] = [h for x in month for h in x["hour_list"]]
+    if not any(c.values()):
+        return []
+    first, hours, lost = rates(c)
+    return [
+        f"  {project} merged: {c['merged']}, first time {first}",
+        f"  {project} median hours ticket to merge: {hours}",
+        f"  {project} lost to limits: {lost}",
+        f"  {project} faults reaching main: {c['faults']} (target none in 28 days)",
+        f"  {project} replanned {c['replanned']}, set aside {c['set aside']}, owner interrupted {c['interrupted']}",
+    ]
+
+
+def score(sw, project, st=None, now=None):
+    rows = read_rows(sw, project)
     prs = [r for r in rows if r["result"] == "pr"]
     parked = sum(r["result"] == "parked" for r in rows)
+    board = scoreboard(sw, project, st if st is not None else sw.load(sw.ROOT / "state.json", {}), now or time.time())
     if not prs and not parked:
-        return f"{project}: no finished items yet"
+        return "\n".join([f"{project}: no finished items yet", *board])
     lines = [f"{project}:", f"  Pull requests opened: {len(prs)}", f"  Times parked: {parked}"]
     last = {r["id"]: r for r in rows if r.get("senior")}
     if last:
@@ -93,7 +236,7 @@ def score(sw, project):
             f"  Passed first time: {sum(r['attempts'] == 1 for r in prs)} of {len(prs)}",
             f"  Median hours from start to pull request: {statistics.median((r['at'] - r['started']) / 3600 for r in prs):.1f}",
         ]
-    return "\n".join(lines + costs(rows))
+    return "\n".join(lines + board + costs(rows))
 
 
 def security_report(sw, project):
