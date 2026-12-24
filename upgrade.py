@@ -95,7 +95,8 @@ def upgrade(sw, st, back=False):
         rules = [
             f
             for f in changed
-            if f.name in ("security.py", "exam.py", "improve.py", "trial.py", "sources.json", "checklist.md")
+            if f.name
+            in ("security.py", "exam.py", "improve.py", "trial.py", "lessons.py", "sources.json", "checklist.md")
             or f.parts[0] == "evals"
         ]
         if rules:

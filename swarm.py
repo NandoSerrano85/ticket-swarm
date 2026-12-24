@@ -54,6 +54,7 @@ import exam  # noqa: E402
 import frontend  # noqa: E402
 import improve  # noqa: E402
 import intake  # noqa: E402
+import lessons  # noqa: E402
 import memory  # noqa: E402
 import officer  # noqa: E402
 import reports  # noqa: E402
@@ -245,6 +246,7 @@ def seal():
         ROOT / "exam.py",
         ROOT / "improve.py",
         ROOT / "trial.py",
+        ROOT / "lessons.py",
         ROOT / "cleanup.py",
         ROOT / "frontend.py",
         ROOT / "ui-check.mjs",
@@ -538,7 +540,7 @@ def build_body(p, pr, i, it, wt, feedback):
     if it.get("notes"):
         text += f"\nDecisions already made:\n{it['notes']}\n"
     text += frontend.for_builder(sys.modules[__name__], p, pr, i, it, wt)
-    text += memory.for_card(sys.modules[__name__], pr, it["area"])
+    text += memory.for_card(sys.modules[__name__], pr, it["area"]) + lessons.INVITE
     if feedback:
         text += f"\nThe previous attempt was rejected. Fix this first:\n{feedback}\n"
     return text
@@ -669,7 +671,9 @@ def tick(st, now=None, dry=False):
             f"Goal: {it['goal']}\n\nProof (already passed): {it['proof']}\n\nReview commit {e['sha']} in "
             f"{wt} against origin/{p.get('main', 'main')}.\n\nProject rules: {p['rules']}\n\n"
             "Do not change any file. Finish with kanban_complete and a summary that starts "
-            "`VERDICT: PASS` or `VERDICT: FAIL`.\n" + memory.for_card(sys.modules[__name__], pr, it["area"])
+            "`VERDICT: PASS` or `VERDICT: FAIL`.\n"
+            + memory.for_card(sys.modules[__name__], pr, it["area"])
+            + lessons.INVITE
         )
         if p.get("auto"):
             src = home(pr) / "intake" / f"{e.get('from', '')}.md"
@@ -855,6 +859,8 @@ def tick(st, now=None, dry=False):
                             it["area"],
                         )
                         st["seal"] = seal()
+                    said += lessons.finished(sys.modules[__name__], st, pr, i, e, text, now)
+                    text = lessons.without(text)  # what is left may go on the pull request
                     if e["state"] == "building":
                         e.update(state="verifying", pid=spawn("verify", pr, i))
                     elif re.search(r"VERDICT:\s*PASS", text) and e.get("security") and "SECURITY:" not in text:
@@ -1099,6 +1105,8 @@ def tick(st, now=None, dry=False):
                 + (f"\n…and {len(st['digest']) - 30} more: swarm status" if len(st["digest"]) > 30 else "")
             )
             st["digest"] = []
+
+        said += lessons.tick(sys.modules[__name__], st, now)
 
     # 2. start new items if there is room
     if st["quota_until"] > now:
@@ -1348,7 +1356,8 @@ def main(a):
     if cmd == "_publish":
         return do_publish(a[1], a[2])
     if cmd == "score":
-        return print("\n".join(score(x) for x in a[1:] or projects()))
+        print("\n".join(score(x) for x in a[1:] or projects()))
+        return print("\n".join(lessons.top(sys.modules[__name__], load(ROOT / "state.json", {}), time.time())), end="")
     if cmd == "security":
         names = a[1:] or [f.parent.name for f in sorted((ROOT / "projects").glob("*/harness.json"))]
         return print("\n".join([*(security_report(x) for x in names), reports.settings_report(sys.modules[__name__])]))

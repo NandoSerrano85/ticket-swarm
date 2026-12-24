@@ -15,6 +15,7 @@ What exists, what comes next, and how we will know each piece is done.
 - Fixes for failed CI, conflicts and `/swarm` comments on an open pull request
 - A live scoreboard per project and bot version
 - A [self-improvement loop](self-improvement.md), off by default. No real project has used it yet
+- Problems that bots report, grouped into one request a week for the owner
 - Cost by item and bot, and a strong builder for second attempts
 - Worktrees, branches, cards and leftover processes cleaned up when work ends
 - Works with Hermes 0.19.0, which cannot read a card from a file or pause a board
@@ -80,7 +81,7 @@ Built, and off by default. How it works is in [self-improvement.md](self-improve
 - [x] A good change is kept, and a later drop rolls it back
 
 ### 8. Problems that bots report
-Three different items with the same problem become one written request for the owner. How it works is in [self-improvement.md](self-improvement.md#problems-that-bots-report).
+Built. Three different items with the same problem become one written request for the owner. No real bot has reported one yet. How it works is in [self-improvement.md](self-improvement.md#problems-that-bots-report).
 
 - [x] Three similar lines from three items make one request. Two do not, and three from one item do not
 - [x] A line that asks to weaken a check is dropped
@@ -88,8 +89,8 @@ Three different items with the same problem become one written request for the o
 - [x] No second request within a week
 - [x] A repeated note is stored once, with its count
 - [x] No project's notes or rules change
-- [ ] `lessons.py` is in `seal()`
-- [ ] Connected: cards invite the line, dropped lines are in the daily summary, and `swarm score` shows the top five
+- [x] `lessons.py` is in `seal()`
+- [x] Connected: cards invite the line, dropped lines are in the daily summary, and `swarm score` shows the top five
 
 ## Later
 
