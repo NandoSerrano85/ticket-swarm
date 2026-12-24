@@ -109,6 +109,42 @@ def read_rows(sw, project):
     return out
 
 
+def sent_back(rows):
+    """Items that went back to a builder at least once, also from CI or a review."""
+    return {r["id"] for r in rows if r["attempts"] > 1 or (r["result"] == "pr updated" and r["attempts"])}
+
+
+def faults(rows, merged):
+    """(faulty item's row, when, item): main broke, or a merged item repairs one merged up to 14 days before."""
+    out = [(r, r["at"], r["id"]) for r in rows if r["result"] == "main broke"]
+    for i, r in merged.items():
+        for x in r["fixes"]:
+            if x != i and x in merged and 0 <= r["at"] - merged[x]["at"] <= 14 * DAY:
+                out.append((merged[x], r["at"], x))
+    return out
+
+
+def finished(sw, project, st):
+    """Items that are over, oldest first: merged, replaced or set aside, and whether each passed first time."""
+    rows, last = read_rows(sw, project), {}
+    for r in rows:
+        state = st["items"].get(f"{project}/{r['id']}", {}).get("state")
+        if r["result"] == "merged" or (r["result"] == "parked" and state in ("replaced", "set aside")):
+            last[r["id"]] = r
+    back = sent_back(rows)
+    return [
+        {"id": i, "at": r["at"], "started": r.get("started") or 0, "first": r["result"] == "merged" and i not in back}
+        for i, r in sorted(last.items(), key=lambda x: x[1]["at"])
+    ]
+
+
+def faults_since(sw, project, when):
+    """Items that were merged after `when` and turned out to be faulty."""
+    rows = read_rows(sw, project)
+    merged = {r["id"]: r for r in rows if r["result"] == "merged"}
+    return sorted({i for r, _, i in faults(rows, merged) if r["at"] >= when})
+
+
 def asked_at(st, project, i, replaced):
     """When the ticket behind an item was first seen, through every item it replaced. None when any part is not known."""
     todo, seen, firsts = [i], set(), []
@@ -133,21 +169,15 @@ def tally(sw, project, st, now):
             state[k.split("/", 1)[1]] = e.get("state")
             for x in e.get("by") or []:
                 replaced.setdefault(x, []).append(k.split("/", 1)[1])
-    merged, parked, cards, sent_back = {}, {}, {}, set()
+    merged, parked, cards, back = {}, {}, {}, sent_back(rows)
     for r in rows:
         i, n = r["id"], r["cards"]
         # each card is one run, and a run lost to a limit is one more, because its card is started again
         r["runs"] = max(0, n - cards.get(i, 0)) + (r["result"] in ("limit", "login"))
         cards[i] = max(n, cards.get(i, 0))
-        if r["attempts"] > 1 or (r["result"] == "pr updated" and r["attempts"]):
-            sent_back.add(i)
         if r["result"] in ("merged", "parked"):
             (merged if r["result"] == "merged" else parked)[i] = r
-    faults = [(ver(r), r["at"], r["id"]) for r in rows if r["result"] == "main broke"]
-    for i, r in merged.items():  # it repairs an item merged up to 14 days before
-        for x in r["fixes"]:
-            if x != i and x in merged and 0 <= r["at"] - merged[x]["at"] <= 14 * DAY:
-                faults.append((ver(merged[x]), r["at"], x))
+    bad = faults(rows, merged)
     out = {}
     for days in WINDOWS:
         for v in sorted({ver(r) for r in rows}):
@@ -158,10 +188,10 @@ def tally(sw, project, st, now):
             hours = [(at - t) / 3600 for at, t in asked if t is not None and t <= at]
             out[v, days] = {
                 "merged": len(m),
-                "first": sum(r["id"] not in sent_back for r in m),
+                "first": sum(r["id"] not in back for r in m),
                 "replanned": sum(s in ("replaced", "replanning") for s in stopped),
                 "set aside": stopped.count("set aside"),
-                "faults": len({i for fv, at, i in faults if fv == v and now - days * DAY <= at <= now}),
+                "faults": len({i for f, at, i in bad if ver(f) == v and now - days * DAY <= at <= now}),
                 "lost": sum(r["result"] in ("limit", "login") for r in mine),
                 "runs": sum(r["runs"] for r in mine),
                 "interrupted": sum(bool(r.get("told")) for r in mine),
