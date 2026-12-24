@@ -71,7 +71,7 @@ It never touches your own worktrees, a branch it did not make, a branch with new
 | `memory.py` | Notes each project keeps |
 | `exam.py` | Lays out, runs and grades exams |
 | `cleanup.py` | Puts things back when work ends |
-| `reports.py` | Status, scores and scans |
+| `reports.py` | Status, the live scoreboard, costs and scans |
 | `upgrade.py` | Installs a newer version and goes back |
 | `measure.sh` | Free processor, memory and disk |
 | `staged/profiles/` | The four bots' instructions |
