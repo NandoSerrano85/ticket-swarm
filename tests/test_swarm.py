@@ -1371,6 +1371,140 @@ class Local(Base):
             self.s.upgrade.upgrade(self.s, self.st)
         self.assertEqual((self.s.ROOT / "swarm.py").read_text(), "OLD = 1\n")
 
+    def step(self, state="verifying", kind="verify", job=None, pid=999999999):
+        """An item in the middle of a slow step, as the last tick left it."""
+        self.item("x")
+        self.st["items"]["p/x"].update(state=state, pid=pid, attempt=1)
+        self.s.save(self.s.ROOT / f"jobs/p-x-{kind}.json", job or {"running": True})
+
+    def off(self, on=False):
+        h = self.s.home("p") / "harness.json"
+        self.s.save(h, {**self.s.load(h, {}), "enabled": on})
+        self.st["seal"] = self.s.seal()
+
+    def upgrade(self, **k):
+        """What stopped it, or nothing."""
+        try:
+            with unittest.mock.patch("builtins.input", return_value="y"):
+                self.s.upgrade.upgrade(self.s, self.st, **k)
+        except SystemExit as e:
+            return str(e)
+        return ""
+
+    def live(self, *step, root=None):
+        """A program that runs now. With a step, `ps` shows it as that step of this swarm."""
+        cmd = [sys.executable, "-c", "import time; time.sleep(60)"]
+        c = subprocess.Popen([*cmd, str((root or self.s.ROOT) / "swarm.py"), *step] if step else cmd)
+        self.addCleanup(c.wait)
+        self.addCleanup(c.kill)
+        return c.pid
+
+    def test_upgrade_is_not_blocked_by_a_finished_step_nobody_collected(self):
+        self.ship()
+        for state, kind in self.s.STEPS.items():
+            for name, job in (("finished", {"ok": True, "sha": "abc"}), ("dead", None)):
+                for where in ("on", "off", "paused"):
+                    with self.subTest(f"{kind} {name}, project {where}"):
+                        self.off(on=where != "off")
+                        self.st.update(enabled=where != "paused", harness="")
+                        self.step(state, kind, job)
+                        self.assertEqual(self.upgrade(), "")
+                        self.assertEqual((self.s.ROOT / "swarm.py").read_text(), "NEW = 1\n")
+                        self.assertEqual(self.upgrade(back=True), "")
+                        self.assertEqual((self.s.ROOT / "swarm.py").read_text(), "OLD = 1\n")
+
+    def test_a_dead_step_does_not_block_when_its_number_is_in_use_again(self):
+        self.ship()
+        for pid in (1, self.live(), self.live("_verify", "p", "x", root=self.d / "another")):
+            self.st["harness"] = ""
+            self.step(pid=pid)
+            self.assertEqual(self.upgrade(), "")
+
+    def test_a_step_that_ended_but_was_not_collected_by_the_system_does_not_block(self):
+        self.ship()
+        c = subprocess.Popen([sys.executable, "-c", "", str(self.s.ROOT / "swarm.py"), "_verify", "p", "x"])
+        self.addCleanup(c.wait)
+        end = time.time() + 20  # it ends, but its number stays taken until somebody collects it
+        while "_verify" in self.s.cleanup.processes(self.s)[c.pid][3] and time.time() < end:
+            time.sleep(0.05)
+        self.step(pid=c.pid)
+        self.assertEqual(self.upgrade(), "")
+
+    def test_each_live_step_blocks_an_upgrade_and_is_named(self):
+        self.ship()
+        (self.s.ROOT / "previous").mkdir()
+        for state, kind in {
+            "preparing": "prepare",
+            "verifying": "verify",
+            "publishing": "publish",
+            "merging": "merge",
+        }.items():
+            with self.subTest(kind):
+                pid = self.live("_" + kind, "p", "x")
+                self.step(state, kind, pid=pid)
+                for back in (False, True):
+                    said = self.upgrade(back=back)
+                    self.assertIn(f"p/x ({kind})", said)
+                    self.assertNotIn(" off", said)
+                    self.assertNotIn("paused", said)
+                os.kill(pid, 9)
+                os.waitpid(pid, 0)
+        self.assertEqual((self.s.ROOT / "swarm.py").read_text(), "OLD = 1\n")
+
+    def test_a_live_step_blocks_when_the_project_is_off_or_the_swarm_is_paused(self):
+        self.ship()
+        self.step(pid=self.live("_verify", "p", "x"))
+        self.st["enabled"] = False
+        self.assertIn("The swarm is paused", self.upgrade())
+        self.st["enabled"] = True
+        self.off()
+        self.assertIn("p is off", self.upgrade())
+        self.assertEqual((self.s.ROOT / "swarm.py").read_text(), "OLD = 1\n")
+
+    def test_a_live_step_blocks_after_its_item_was_parked_or_started_again(self):
+        self.ship()
+        self.step(pid=self.live("_verify", "p", "x"))
+        f = self.s.home("p") / "items/x.json"
+        self.s.save(f, {**self.s.load(f, {}), "goal": "changed"})
+        self.st["seal"] = self.s.seal()
+        self.tick()
+        self.assertEqual(self.state("x"), "parked")
+        self.assertIn("p/x (verify)", self.upgrade())
+        self.step(job={"ok": True})  # a newer try, with a result that the first one wrote
+        self.assertIn("p/x (verify)", self.upgrade())
+        del self.st["items"]["p/x"]
+        self.assertIn("p/x (verify)", self.upgrade())
+
+    def test_no_upgrade_when_it_cannot_be_seen_what_runs(self):
+        self.ship()
+        real = self.s.sh
+        self.s.sh = lambda c, *a, **k: real(["false"] if c[0] == "ps" else c, *a, **k)
+        self.assertIn("`ps`", self.upgrade())
+        self.assertEqual((self.s.ROOT / "swarm.py").read_text(), "OLD = 1\n")
+
+    def test_long_command_lines_are_read_in_full(self):
+        asked, real = [], self.s.sh
+        self.s.sh = lambda c, *a, **k: asked.append(c) or real(c, *a, **k)
+        pid = self.live("_verify", "p", "x" * 400)
+        self.assertTrue(self.s.cleanup.processes(self.s)[pid][3].endswith("x" * 400))
+        self.assertIn("-ww", asked[0])  # without it, `ps` on macOS cuts lines to the width of the terminal
+
+    def test_after_the_upgrade_the_item_goes_on_from_its_saved_result(self):
+        self.item("x", size="M")
+        self.tick()
+        self.commit("x")
+        self.finish(0)
+        self.s.do_verify("p", "x")
+        self.st["items"]["p/x"].update(state="verifying", pid=999999999)
+        self.off()
+        self.ship()
+        self.assertEqual(self.upgrade(), "")
+        self.off(on=True)
+        n = len(self.cards)
+        self.tick()
+        self.assertEqual(self.state("x"), "checking")
+        self.assertEqual([c[2] for c in self.cards[n:]], ["checker"])  # nothing was built or tested again
+
 
 class Many(Auto):
     """One project in two repos."""
