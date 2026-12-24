@@ -6,6 +6,7 @@ Read this before changing code. [docs/architecture.md](docs/architecture.md) exp
 ```bash
 python3 -B tests/test_swarm.py
 python3 -B tests/test_score.py
+python3 -B tests/test_improve.py
 python3 -B tests/test_install.py
 python3 -B tests/test_terminal_lines.py
 pip install ruff==0.17.8 && ruff check . && ruff format --check .
@@ -35,7 +36,7 @@ No private code, names, paths, keys or exam tasks from a private repo.
 | Path | What |
 |---|---|
 | `swarm.py` | State, scheduler, commands |
-| `intake.py`, `steps.py`, `exam.py`, `officer.py`, `memory.py`, `security.py`, `frontend.py`, `cleanup.py`, `reports.py`, `upgrade.py` | One job each; see the architecture page |
+| `intake.py`, `steps.py`, `exam.py`, `improve.py`, `trial.py`, `officer.py`, `memory.py`, `security.py`, `frontend.py`, `cleanup.py`, `reports.py`, `upgrade.py` | One job each; see the architecture page |
 | `ui-check.mjs` | Browser check, the one file that needs Node. It uses the checked project's Playwright |
 | `staged/profiles/<bot>/SOUL.md` | A bot's instructions |
 | `skills/work-items/SKILL.md` | How items are written |

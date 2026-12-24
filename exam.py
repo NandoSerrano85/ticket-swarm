@@ -50,7 +50,11 @@ def tasks(sw, which, only=""):
 
 def settings(sw, t):
     p = json.loads((sw.home(t["project"]) / "harness.json").read_text())
-    return {**sw.at(p, {"repo": t.get("repo", "")}), "rules": str(sw.home(t["project"]) / "rules.md")}
+    return {**sw.at(p, {"repo": t.get("repo", "")}), "rules": t.get("rules") or str(sw.home(t["project"]) / "rules.md")}
+
+
+def digest(text):
+    return hashlib.sha256(text.encode()).hexdigest()[:10]
 
 
 def version(sw):
@@ -205,9 +209,10 @@ def wait(sw, card, minutes, poll):
         time.sleep(poll)
 
 
-def sit(sw, t, n, ver, poll=5):
-    """One bot, one task, one grade."""
+def sit(sw, t, n, ver, poll=5, bots=None):
+    """One bot, one task, one grade. `bots` names the copy to use when a change is being tried."""
     d, bot, t0 = scratch(sw, t["dir"].name), BOTS[t["kind"]], time.time()
+    bot = (bots or {}).get(bot, bot)
     work = d / "work"
     try:
         p = lay_out(sw, t, work)
@@ -345,28 +350,40 @@ def chance(sw, project, old, new):
 def running(sw):
     """True while an exam runs, so the scheduler starts no real work beside it."""
     try:
-        return sw.alive(int((sw.ROOT / "jobs/exam.pid").read_text()))
+        pid = int((sw.ROOT / "jobs/exam.pid").read_text())
+        return pid != os.getpid() and sw.alive(pid)
     except (OSError, ValueError):
         return False
 
 
-def run(sw, project, sets, limit, runs, poll=5):
-    if running(sw):
-        return print("An exam is already running.")
-    st = {**sw.new_state(), **sw.load(sw.ROOT / "state.json", {})}
-    if any(e["state"] in sw.ACTIVE for e in st["items"].values()):
-        return print("Bots are working right now. Run `swarm pause`, let them finish, then try again.")
-    ver, old = version(sw), rows(sw, project)
-    have = {(r["version"], r["task"], r["run"]) for r in old}
-    todo = [
-        (t, n)
+def todo(sw, project, sets, limit, runs, versions):
+    """What is left to run as (version, task, run), with the versions side by side."""
+    have = {(r["version"], r["task"], r["run"]) for r in rows(sw, project)}
+    return [
+        (ver, t, n)
         for n in range(1, runs + 1)
         for s in sets
         for t in list(tasks(sw, s).values())[: limit or None]
+        for ver in versions
         if t["project"] == project and (ver, t["dir"].name, n) not in have
     ]
-    left = WEEKLY - sum(r["at"] > time.time() - 7 * 86400 for r in old)
-    print(f"Version {ver}: {len(todo)} runs to do, {max(0, left)} allowed this week.")
+
+
+def allowed(sw, project):
+    """How many runs the weekly limit still leaves."""
+    return max(0, WEEKLY - sum(r["at"] > time.time() - 7 * 86400 for r in rows(sw, project)))
+
+
+def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY):
+    """`both` holds two versions to compare, from improve.py, as {version, rules, bots}. It has checked that no bot is working."""
+    if running(sw):
+        return print("An exam is already running.")
+    st = {**sw.new_state(), **sw.load(sw.ROOT / "state.json", {})}
+    if not both and any(e["state"] in sw.ACTIVE for e in st["items"].values()):
+        return print("Bots are working right now. Run `swarm pause`, let them finish, then try again.")
+    given = {x["version"]: x for x in both or [{"version": version(sw)}]}
+    left, may = todo(sw, project, sets, limit, runs, list(given)), allowed(sw, project)
+    print(f"Version {' and '.join(given)}: {len(left)} runs to do, {may} allowed this week.")
     out = sw.home(project) / "eval/results/runs.jsonl"
     out.parent.mkdir(parents=True, exist_ok=True)
     (sw.ROOT / "jobs").mkdir(exist_ok=True)
@@ -374,13 +391,15 @@ def run(sw, project, sets, limit, runs, poll=5):
     try:
         if not (sw.HERMES / "kanban/boards/swarm-exam").exists():
             sw.sh(["hermes", "kanban", "boards", "create", "swarm-exam", "--name", "Exams"])
-        for t, n in todo[: max(0, left)]:
-            r = sit(sw, t, n, ver, poll)
+        for ver, t, n in left[: min(may, most)]:
+            more = {"bots": given[ver]["bots"]} if both else {}
+            r = sit(sw, {**t, "rules": given[ver].get("rules")}, n, ver, poll, **more)
             with open(out, "a") as f:
                 f.write(json.dumps(r) + "\n")
             print(f"  {'pass' if r['ok'] else 'FAIL'}  {r['task']} run {n}, {r['minutes']} min  {r['why'][:120]}")
     except Limit as x:
         print(f"Stopped: {x}. Finished runs are saved; run the same command later to carry on.")
+        return str(x)
     finally:
         (sw.ROOT / "jobs/exam.pid").write_text("")
 

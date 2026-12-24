@@ -70,6 +70,8 @@ It never touches your own worktrees, a branch it did not make, a branch with new
 | `officer.py` | Security news, dependency checks and audits |
 | `memory.py` | Notes each project keeps |
 | `exam.py` | Lays out, runs and grades exams |
+| `improve.py` | The [self-improvement loop](self-improvement.md): when it runs, what it decides, and the watch afterwards. Off by default |
+| `trial.py` | Which change the loop may make, and trying it on a copy of the bot |
 | `cleanup.py` | Puts things back when work ends |
 | `reports.py` | Status, the live scoreboard, costs and scans |
 | `upgrade.py` | Installs a newer version and goes back |

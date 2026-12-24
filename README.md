@@ -85,7 +85,7 @@ Settings, sources of work and several repos per project are in [docs/configurati
 | [Exams](docs/exams.md) | How to test a change to the bots |
 | [Gaps](docs/gaps.md) | What was missing, what is fixed and what to do next |
 | [Evaluation design](docs/evals.md) | What makes a fair test, and an exam for each bot |
-| [Self-improvement](docs/self-improvement.md) | How the bots will be allowed to improve themselves (planned) |
+| [Self-improvement](docs/self-improvement.md) | How the swarm may test one small change to its bots a week. It starts off |
 | [Roadmap](docs/roadmap.md) | What is built, what is next, and when it counts as done |
 | [Research](docs/research.md) | Why it is built this way, with sources, and when not to use a swarm |
 

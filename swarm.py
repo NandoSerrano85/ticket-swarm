@@ -19,6 +19,7 @@
   swarm.py inbox <project> "..."     hand over product information or a request as plain text
   swarm.py upgrade                   owner only: test and install the newest version of this system; --back undoes it
   swarm.py exam check|run|results|compare   test the bots on real past work; see exam.py
+  swarm.py improve on|off <project>  owner only: let it test one small change a week; also accept|reject
   swarm.py ui <project> <id>         check one item's screens for accessibility, size, speed and focus
   swarm.py tickets <project>         which ticket files can start now, and what holds up the rest
   swarm.py score [project]           results so far, per project
@@ -51,11 +52,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cleanup  # noqa: E402
 import exam  # noqa: E402
 import frontend  # noqa: E402
+import improve  # noqa: E402
 import intake  # noqa: E402
 import memory  # noqa: E402
 import officer  # noqa: E402
 import reports  # noqa: E402
 import steps  # noqa: E402
+import trial  # noqa: E402
 import upgrade  # noqa: E402
 
 HERMES = Path(os.environ.get("SWARM_HERMES", str(Path.home() / ".hermes")))
@@ -240,6 +243,8 @@ def seal():
         ROOT / "memory.py",
         ROOT / "intake.py",
         ROOT / "exam.py",
+        ROOT / "improve.py",
+        ROOT / "trial.py",
         ROOT / "cleanup.py",
         ROOT / "frontend.py",
         ROOT / "ui-check.mjs",
@@ -1098,6 +1103,8 @@ def tick(st, now=None, dry=False):
     # 2. start new items if there is room
     if st["quota_until"] > now:
         return said
+    if not dry:
+        said += improve.step(sys.modules[__name__], st, now)
     if exam.running(sys.modules[__name__]):  # an exam and real work would spoil each other's results
         return said
     m = probe()
@@ -1336,6 +1343,8 @@ def main(a):
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(" ".join(a[2:]) + "\n")
         return print(f"Got it. It will be planned within about 10 minutes: {f}")
+    if cmd == "_improve":
+        return trial.sit(sys.modules[__name__], a[1])
     if cmd == "_publish":
         return do_publish(a[1], a[2])
     if cmd == "score":
@@ -1383,6 +1392,7 @@ def main(a):
         "off",
         "upgrade",
         "parallel",
+        "improve",
     ):
         sys.exit(f"unknown command: {cmd}")
     owner_only()
@@ -1420,6 +1430,8 @@ def main(a):
         print(f"Up to {a[1]} at once, less when this machine is busy or a usage limit is reached")
     elif cmd == "upgrade":
         upgrade.upgrade(sys.modules[__name__], st, "--back" in a)
+    elif cmd == "improve":
+        improve.command(me, st, a[1:])
     elif cmd == "audit":
         if a[1] not in audited():
             sys.exit("security_audit is not on for that project")
