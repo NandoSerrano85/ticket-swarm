@@ -139,6 +139,10 @@ def limit_file(sw, project):
     return sw.ROOT / "jobs" / f"improve-{project}.limit"
 
 
+def rules_folder(sw, project):
+    return sw.ROOT / "jobs" / f"rules-{project}"
+
+
 def launch(sw, project, job):
     sw.save(sw.ROOT / "jobs" / f"improve-{project}.json", job)
     with open(sw.ROOT / "jobs" / f"improve-{project}.log", "a") as log:
@@ -183,7 +187,7 @@ def sit(sw, project):
     job = sw.load(sw.ROOT / "jobs" / f"improve-{project}.json", {})
     change, bots, both = job["change"], {}, []
     kinds = {exam.BOTS[t["kind"]] for ts in ours(sw, project).values() for t in ts}
-    folder = sw.ROOT / "jobs" / f"rules-{project}"
+    folder = rules_folder(sw, project)
     try:
         drop_trials(sw)
         if change["file"] != "rules.md":

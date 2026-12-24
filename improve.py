@@ -10,13 +10,14 @@ Code decides everything except what the change says. The tested text is kept in 
 
 import json
 import re
+import shutil
 import sys
 
 import cleanup
 import exam
 import reports
 import security
-from trial import Refused, drop_trials, guard, label, launch, limit_file, ours, put
+from trial import Refused, drop_trials, guard, label, launch, limit_file, ours, put, rules_folder
 
 WEEK, FINISHED, EXAMPLES, ALONE_AFTER = 7 * 86400, 10, 3, 5
 OPENED = re.compile(r"\bevals\b(?!\.md)|\beval/")
@@ -173,12 +174,6 @@ def asking(sw, st, project, p, r, now):
 def testing(sw, st, project, p, r, now):
     if exam.running(sw):
         return []
-    drop_trials(sw)  # left by an exam that was killed
-    if limit_file(sw, project).exists():
-        pause(sw, st, project, limit_file(sw, project).read_text())
-        limit_file(sw, project).unlink()
-        r.pop("left", None)  # a limit is not a failed try
-        return []
     left = exam.todo(sw, project, exam.SETS[:2], 0, r["runs"], [r["old"], r["new"]])
     if label(sw, project) != r["old"]:
         end(r, "a bot, a skill or the rules changed during the round")
@@ -265,15 +260,36 @@ def watching(sw, st, project, p, r, now):
 STEPS = {"idle": idle, "asking": asking, "testing": testing, "watching": watching, "offered": lambda *a: []}
 
 
+def tidy(sw, st):
+    """After an exam, also one that was killed, given up or switched off: no copy stays, and a limit it hit pauses everything."""
+    if exam.running(sw):
+        return
+    drop_trials(sw)
+    for project, r in st.get("improve", {}).items():
+        shutil.rmtree(rules_folder(sw, project), ignore_errors=True)
+        if limit_file(sw, project).exists():
+            pause(sw, st, project, limit_file(sw, project).read_text())
+            limit_file(sw, project).unlink()
+            r.pop("left", None)  # a limit is not a failed try
+            r["limited"] = True
+
+
 def step(sw, st, now):
     said = []
+    try:
+        tidy(sw, st)
+    except OSError as x:
+        if st["seen"].get("tidy") != str(x):
+            said.append(f"⚠️ I could not clear up after an exam: {security.redact(str(x))[:200]}")
+        st["seen"]["tidy"] = str(x)
     for project, p in sw.projects().items():
         r = st.get("improve", {}).get(project, {})
         if not p.get("improve") and r.get("state") != "watching":  # a change that is in use is watched to the end
             continue
         r = st.setdefault("improve", {}).setdefault(project, r)
         try:
-            said += STEPS[r.get("state", "idle")](sw, st, project, p, r, now)
+            if not r.pop("limited", False):  # else the pause comes first
+                said += STEPS[r.get("state", "idle")](sw, st, project, p, r, now)
             r.pop("crash", None)
         except Exception as x:  # it must never stop the work
             if r.get("crash") != str(x)[:200]:

@@ -527,6 +527,44 @@ class Exams(Loop):
             self.t.sit(self.s, "p")
         self.assertEqual(self.t.limit_file(self.s, "p").read_text(), "login expired")
 
+    def leftovers(self):
+        """What a killed exam leaves behind, with a usage limit nobody has read yet."""
+        trial, rules = self.d / "profiles/builder-trial", self.s.ROOT / "jobs/rules-p/new"
+        for d in (trial, rules):
+            d.mkdir(parents=True)
+        (trial / self.t.MARK).touch()
+        self.t.limit_file(self.s, "p").write_text("usage limit")
+        return trial, rules.parent, self.t.limit_file(self.s, "p")
+
+    def test_an_abandoned_round_leaves_nothing_behind(self):
+        self.asked(), self.propose(), self.step()
+        left = self.leftovers()
+        self.step(self.now + 15 * DAY)
+        self.step(self.now + 15 * DAY + 120)
+        self.assertEqual(self.round["state"], "idle")
+        self.assertEqual([x for x in left if x.exists()], [])
+        self.assertEqual(set(self.round), {"state", "at", "tried"})
+
+    def test_a_limit_still_pauses_and_copies_still_go_after_it_is_switched_off(self):
+        for how in ("improve", "enabled"):
+            with self.subTest(how):
+                self.setUp()
+                self.asked(), self.propose(), self.step()
+                left = self.leftovers()
+                h = self.s.load(self.home / "harness.json", {})
+                self.s.save(self.home / "harness.json", {**h, how: False})
+                self.step(self.now + 60)
+                self.assertEqual(self.st["plans"]["p"]["quota"], ["usage limit", False])
+                self.assertEqual([x for x in left if x.exists()], [])
+                self.assertEqual(len(self.launched), 1)
+
+    def test_nothing_is_tidied_while_an_exam_runs(self):
+        self.asked(), self.propose(), self.step()
+        left = self.leftovers()
+        (self.s.ROOT / "jobs/exam.pid").write_text(str(os.getppid()))
+        self.step(self.now + 60)
+        self.assertEqual([x for x in left if not x.exists()], [])
+
     def test_the_weekly_limit_holds(self):
         self.asked(), self.propose()
         f = self.home / "eval/results/runs.jsonl"
