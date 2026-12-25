@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fresh  # noqa: E402
 import test_install  # noqa: E402
 import test_swarm  # noqa: E402
 from test_terminal_lines import section  # noqa: E402
@@ -18,7 +19,12 @@ PROFILES = Path(__file__).resolve().parent.parent / "staged/profiles"
 
 def without_tests(c):
     """The same set-up, without running that class's own tests a second time."""
-    return type(c.__name__, (c,), {n: None for n in dir(c) if n.startswith("test")})
+
+    def set_up(self):
+        fresh.modules()  # again here, for a copy of this repo that has a test_swarm.py of its own
+        c.setUp(self)
+
+    return type(c.__name__, (c,), {**{n: None for n in dir(c) if n.startswith("test")}, "setUp": set_up})
 
 
 class Review(without_tests(test_swarm.Auto)):
