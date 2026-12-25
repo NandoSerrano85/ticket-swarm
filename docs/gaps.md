@@ -28,6 +28,26 @@ Numbers in brackets point to [the sources](research.md#sources).
 | A plan file with the wrong type of value crashed the scheduler on every pass | Everything stopped, with no message | Reported as an invalid item |
 | The pull request showed only the goal and proof | You had to redo the checking | It lists size, risks and what the checker tried |
 
+### Second look
+
+A later review of every merged pull request against its own claims, also in December 2026. Each of these was first shown by a failing test.
+
+| Gap | What changed |
+|---|---|
+| A checker that wrote `**VERDICT:** FAIL` and then quoted a pass was read as a pass, and the work merged | Bold and small letters are read too, and a fail more widely than a pass |
+| One `SECURITY:` line answered any number of notes | One line for each note |
+| One wrongly typed `repo` stopped every project, and so did a Docker that hangs | It is reported as an invalid item, and measuring the computer no longer asks Docker |
+| A project could stand still for ever: after an item was stopped while it waited for Docker, after a usage limit that ended while the project was off, or when an unrelated program had taken over the number of a dead step or exam | All of them end by themselves |
+| An item could wait for ever for one that nobody would build | The planner gets such a plan back, and you hear what waits for an item that was given up |
+| During the exams of the improvement loop no real work could start between batches | Real work has a turn after every six runs |
+| With the swarm paused, or a project off, exams could refuse to start for ever | The board and the running programs are asked |
+| An exam counted a builder as failed when it ended the way Hermes tells it to | It is graded like finished work, as the swarm does |
+| A `/swarm` comment written while a fix was being made was lost | It is read after that fix |
+| One crash ended all rounds of fixes on an open pull request | The round starts again and does not count |
+| After a new plan, the reviewer was sent to a file with the checker's verdict | It gets what you asked for, or nothing |
+| `swarm retry` forgot the request behind an item | Kept |
+| Going back after an upgrade put old exam tasks back, and then refused to upgrade again | Your tasks are left alone, and you can upgrade again |
+
 ### Tool and prompt size
 
 Measured with `hermes prompt-size` on Hermes 0.19.0, with no web search key set. This is sent with every call, although a cache makes repeats cheaper.

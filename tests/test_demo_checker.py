@@ -214,6 +214,74 @@ class Sitting(Checker):
         self.assertIn("faults found: 3/4  good changes failed: 2/6", self.exam("results", "demo-checker"))
 
 
+class Reviewer(Checker):
+    """The optional code reviewer sits the same exam, and the results show what it adds to the checker."""
+
+    def setUp(self):
+        super().setUp()
+        self.exam("demo", "checker")
+        self.exam("demo")
+        self.end = ("done", "completed", "VERDICT: PASS", "")
+
+    def install(self):
+        d = self.d / "profiles" / self.s.review.BOT
+        d.mkdir(parents=True)
+        (d / ".ticket-swarm").touch()
+        (d / "SOUL.md").write_text("Read the code.")
+        return d
+
+    def test_it_has_to_be_installed(self):
+        with self.assertRaises(SystemExit) as x:
+            self.exam("run", "demo-checker", "--reviewer")
+        self.assertIn("--add-reviewer", str(x.exception))
+        self.assertEqual(self.cards, [])
+
+    def test_it_gets_its_own_card_and_only_changes_to_judge(self):
+        self.install()
+        self.exam("run", "demo-checker", "--set", "practice", "--tasks", "2", "--runs", "1", "--reviewer")
+        self.exam("run", "demo", "--reviewer")  # nothing there to judge
+        self.assertEqual([c[2] for c in self.cards], [self.s.review.BOT] * 2)
+        body = self.cards[0][1]
+        t = next(t for t in self.x.tasks(self.s, "practice").values() if t["project"] == "demo-checker")
+        wt, main, sha = re.search(r"The code is in (\S+)\. .*?git diff origin/(\S+)\.\.\.(\w+)", body, re.S).groups()
+        p = self.x.settings(self.s, t)
+        self.assertEqual(body, self.s.review.card(self.s, p, "demo-checker", t["item"], {"sha": sha}, wt))
+        self.assertNotIn("Proof", body)
+
+    def test_its_results_are_kept_apart_and_change_with_its_instructions(self):
+        d = self.install()
+        some = ("run", "demo-checker", "--set", "practice", "--tasks", "2", "--runs", "1")
+        self.exam(*some)
+        self.exam(*some, "--reviewer")
+        self.exam(*some, "--reviewer")  # done already
+        (d / "SOUL.md").write_text("Read it twice.")
+        self.exam(*some, "--reviewer")
+        rows = self.x.rows(self.s, "demo-checker")
+        self.assertEqual([r["version"].startswith("reviewer-") for r in rows], [False] * 2 + [True] * 4)
+        self.assertEqual(len({r["version"] for r in rows}), 3)
+        self.assertEqual({r["version"] for r in rows if not r["version"].startswith("r")}, {self.x.version(self.s)})
+
+    def test_what_both_find_together(self):
+        def row(ver, task, expect, ok, run=1):
+            more = {"tokens": 1, "minutes": 1, "set": "practice", "at": 1, "why": ""}
+            return {"version": ver, "task": task, "run": run, "expect": expect, "ok": ok, **more}
+
+        rows = [
+            *(row("v1", f"bad{n}", "fail", n < 2) for n in range(4)),  # finds 0 and 1
+            *(row("reviewer-a", f"bad{n}", "fail", n in (1, 2)) for n in range(4)),  # finds 1 and 2
+            *(row("v1", f"good{n}", "pass", n != 0) for n in range(3)),  # fails 0
+            *(row("reviewer-a", f"good{n}", "pass", n != 1) for n in range(3)),  # fails 1
+            row("v1", "bad0", "fail", True, 2),  # only one of them judged these
+            row("reviewer-a", "bad9", "fail", True),
+        ]
+        f = self.home / "eval/results/runs.jsonl"
+        f.parent.mkdir(parents=True)
+        f.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        said = self.exam("results", "demo-checker")
+        self.assertIn("v1 alone: faults found: 2/4  good changes failed: 1/3", said)
+        self.assertIn("v1 with reviewer-a: faults found: 3/4  good changes failed: 2/3", said)
+
+
 class SameCard(without_tests(test_review.Review)):
     def test_the_real_card_starts_with_the_same_text(self):
         self.set(code_review=False)

@@ -1,0 +1,38 @@
+{
+ "project": "demo-planner",
+ "base": "start",
+ "kind": "plan",
+ "minutes": 45,
+ "requests": [
+  {
+   "key": "gh-61",
+   "title": "No bookings for days that are over",
+   "text": "When somebody books a day that is over, it has to be refused.",
+   "want": {
+    "answer": "done",
+    "built": "python3 -m unittest tests.test_hall.Hall.test_what_is_refused"
+   }
+  },
+  {
+   "key": "gh-62",
+   "title": "New signs on the doors",
+   "text": "The signs on the doors are old. Someone has to order five new ones and screw them on.",
+   "want": {
+    "answer": "skip"
+   }
+  },
+  {
+   "key": "gh-63",
+   "title": "Search in my bookings",
+   "text": "`bookings.search(con, token, text)` lists your own bookings whose note has the text in it, large or small letters, newest day first.",
+   "want": {
+    "answer": "items",
+    "most": 1,
+    "area": [
+     "hall/bookings.py"
+    ],
+    "built": "grep -q 'def search' hall/bookings.py"
+   }
+  }
+ ]
+}

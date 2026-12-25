@@ -31,6 +31,7 @@ def code_files(sw, base):
             if f.is_file()
             and "__pycache__" not in f.parts
             and f.name not in ("news.json", "install.py", "test_install.py")
+            and (f.relative_to(base).parts[:2] != ("evals", "tasks") or f.name == "README.md")  # the owner's own exams
         }
     )
 
@@ -48,6 +49,20 @@ def install(sw, src, st):
             if f.parent.name == "builder" and sw.has_senior():  # the same bot on a stronger model
                 shutil.copy2(src / f, sw.HERMES / "profiles/senior/SOUL.md")
     st["seal"] = sw.seal()
+
+
+def other_tools(sw, src):
+    """Bots whose tool list differs from the installer's. The owner may have chosen that, so it is only said."""
+    f = src / "install.py"
+    block = re.search(r"^TOOLS = \{.*?^\}", f.read_text() if f.exists() else "", re.M | re.S)
+    out = []
+    for bot, tools in re.findall(r"^\s+[\"']?([\w-]+)[\"']?: \"([\w, ]+)\"", block[0] if block else "", re.M):
+        d = sw.HERMES / "profiles" / {"REVIEWER": sw.review.BOT}.get(bot, bot)
+        if (d / ".ticket-swarm").exists() and (d / "config.yaml").exists():
+            m = re.search(r"^platform_toolsets:\s*\n\s+cli: \[(.*)\]", (d / "config.yaml").read_text(), re.M)
+            if {x.strip() for x in (m[1] if m else "").split(",")} != {x.strip() for x in tools.split(",")}:
+                out.append(d.name)
+    return out
 
 
 def live_steps(sw):
@@ -78,10 +93,13 @@ def upgrade(sw, st, back=False):
             + ("" if st["enabled"] else "The swarm is paused, but a step that has started runs to its end. ")
             + "Run this again in a few minutes."
         )
+    if sw.exam.running(sw):
+        sys.exit("An exam is running, and it must end with the bots it started with. Run this again when it is over.")
     if back:
         if not keep.exists():
             sys.exit("there is no earlier version to go back to")
         install(sw, keep, st)
+        st["harness"] = st.pop("harness_before", "")  # so the newer version can be installed again
         return print("The earlier harness is back.")
     repo = (
         sw.load(sw.home("harness") / "harness.json", {}).get("repo") or (sw.ROOT / "source").read_text().strip()
@@ -142,5 +160,11 @@ def upgrade(sw, st, back=False):
             (keep / f).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(sw.ROOT / f, keep / f)
         install(sw, src, st)
-        st["harness"] = new
+        st.update(harness=new, harness_before=st.get("harness", ""))
+        other = other_tools(sw, src)
     print("Installed. Go back with: swarm upgrade --back")
+    if other:
+        print(
+            f"These bots have other tools than a new install would give them: {', '.join(other)}. An upgrade never changes that. "
+            "See `platform_toolsets` in docs/configuration.md."
+        )

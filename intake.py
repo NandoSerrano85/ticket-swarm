@@ -228,29 +228,34 @@ def refresh(sw, st, project, p, now):
             t["state"] = "closed" if t["state"] != "planned" else "planned"
 
 
-def plan_card(sw, st, project, p, keys, problem=""):
-    n = st["plans"].setdefault(project, {}).get("n", 0) + 1
-    out = sw.home(project) / "plan.json"
-    out.write_text("{}")
-    lines = []
-    for k in keys:
-        t = st["triggers"][f"{project}/{k}"]
-        old = f" Earlier items for it: {', '.join(t['before'])}." if t.get("before") else ""
-        old += f" Repo: {t['repo']}." if p.get("repos") and t.get("repo") else ""
-        lines.append(f"- `{k}`: {t['title']} (read {sw.home(project)}/intake/{k}.md){old}")
-    body = (
+def plan_text(p, project, home, asked):
+    """What the planner is told, also in an exam. `asked` holds (key, title, more) for each request."""
+    lines = [f"- `{k}`: {title} (read {home}/intake/{k}.md){more}" for k, title, more in asked]
+    return (
         f"Plan work for the project `{project}`. "
         + (
             f"Its repos, and every item must name one in `repo`: {', '.join(f'{n} at {r}' for n, r in ((n, x['repo']) for n, x in p['repos'].items()))}"
             if p.get("repos")
             else f"Repo: {p['repo']}"
         )
-        + f". Harness: {sw.home(project)}/\n\nRequests in this batch:\n"
+        + f". Harness: {home}/\n\nRequests in this batch:\n"
         + "\n".join(lines)
-        + f"\n\nWrite items in {sw.home(project)}/items/ and then the answer for every request in {out}:\n"
+        + f"\n\nWrite items in {home}/items/ and then the answer for every request in {home / 'plan.json'}:\n"
         '`{"requests": {"gh-12": {"items": ["APP-12"]}, "gh-13": {"skip": "why nothing can be built"}, "gh-14": {"done": "<commit on main that already does all of it>"}}}`\n'
         "Nobody will read or approve this plan. Valid items start building at once, so decide every open question yourself.\n"
     )
+
+
+def plan_card(sw, st, project, p, keys, problem=""):
+    n = st["plans"].setdefault(project, {}).get("n", 0) + 1
+    (sw.home(project) / "plan.json").write_text("{}")
+    asked = []
+    for k in keys:
+        t = st["triggers"][f"{project}/{k}"]
+        old = f" Earlier items for it: {', '.join(t['before'])}." if t.get("before") else ""
+        old += f" Repo: {t['repo']}." if p.get("repos") and t.get("repo") else ""
+        asked.append((k, t["title"], old))
+    body = plan_text(p, project, sw.home(project), asked)
     if problem:
         body += f"\nYour last plan was rejected by code. Fix this:\n{problem}\n"
     st["plans"][project] = {
@@ -281,10 +286,10 @@ def on_main(sw, p, commit):
     )
 
 
-def accept(sw, st, project, keys):
-    """Check the plan with code. Returns the problem, or '' after approving its items."""
+def answers(sw, p, home, keys):
+    """Check a plan with code, also in an exam. Returns (problem, answers, items)."""
     try:
-        got = json.loads((sw.home(project) / "plan.json").read_text())["requests"]
+        got = json.loads((home / "plan.json").read_text())["requests"]
         missing = [
             k
             for k in keys
@@ -292,24 +297,44 @@ def accept(sw, st, project, keys):
                 got.get(k, {}).get("items") or got.get(k, {}).get("done") or str(got.get(k, {}).get("skip", "")).strip()
             )
         ]
+        lists = [got[k].get("items") or [] for k in keys if k not in missing]
+        if not all(isinstance(x, list) and all(isinstance(i, str) for i in x) for x in lists):
+            raise TypeError
     except (OSError, ValueError, KeyError, AttributeError, TypeError) as x:
-        return f"plan.json is missing or broken ({type(x).__name__})"
+        return f"plan.json is missing or broken ({type(x).__name__})", {}, {}
     if missing:
-        return "no answer for: " + ", ".join(missing)
-    p, found = sw.projects()[project], sw.items(project)
+        return "no answer for: " + ", ".join(missing), {}, {}
+    found = sw.items(str(home))
     bad = sw.validate(found, p)
     for k in keys:
         if got[k].get("done") and not on_main(sw, p, got[k]["done"]):
-            return f"{k}: {str(got[k]['done'])[:50]} is not a commit on main"
+            return f"{k}: {str(got[k]['done'])[:50]} is not a commit on main", {}, {}
         for i in got[k].get("items") or []:
             if i not in found:
-                return f"{k} names {i}, but there is no such item file"
+                return f"{k} names {i}, but there is no such item file", {}, {}
             if i in bad:
-                return f"{i}: {bad[i]}"
+                return f"{i}: {bad[i]}", {}, {}
+    return "", got, found
+
+
+def accept(sw, st, project, keys):
+    """Returns the problem, or '' after approving the plan's items."""
+    why, got, found = answers(sw, sw.projects()[project], sw.home(project), keys)
+    if why:
+        return why
+    new = {i for k in keys if not got[k].get("done") for i in got[k].get("items") or []}
+    for k in keys:
+        for i in got[k].get("items") or []:
+            for b in found[i]["blocked_by"]:
+                gone = st["items"].get(f"{project}/{b}", {}).get("state") in (None, "set aside", "dropped")
+                if (gone and b not in new) or b == st["triggers"][f"{project}/{k}"].get("failed"):
+                    return f"{i} waits for {b}, which nobody will build. Plan it for a request, or take it out of blocked_by"
             e = st["items"].get(f"{project}/{i}")
             if e and e["state"] not in ("dropped", "merged", "approved"):
                 return f"{i} already exists and is {e['state']}. Use a new id"
     for k in keys:
+        failed = st["items"].get(f"{project}/{st['triggers'][f'{project}/{k}'].get('failed')}", {})
+        asked = failed.get("asked") or failed.get("from")
         t, ids = st["triggers"][f"{project}/{k}"], got[k].get("items") or []
         if got[k].get("done"):
             t.update(state="done", items=[], why=f"already on main at {got[k]['done']}")
@@ -325,6 +350,7 @@ def accept(sw, st, project, keys):
                     "hash": sw.fingerprint(found[i]),
                     "from": k,
                     "depth": t.get("depth", 0),
+                    **({"asked": asked} if asked else {}),
                 }
         t.update(state="planned" if ids else "skipped", items=ids, why=str(got[k].get("skip", ""))[:200])
         if t.get("failed"):
@@ -363,7 +389,11 @@ def step(sw, st, now, room):
                 elif c["status"] in ("blocked", "triage") and st["quota_until"] <= now:
                     sw.sh(["hermes", "kanban", "--board", p["board"], "unblock", plan["card"]])
                 continue
-            if c and c["status"] in ("done", "review"):
+            if plan["card"] in st["held"]:  # taken off the board during a usage limit
+                continue
+            # Hermes tells every worker to end by blocking for review
+            over = c and c["status"] == "blocked" and re.match(r"\W*review.required", last.get("summary") or "", re.I)
+            if c and c["status"] in ("done", "review") or over:
                 why = accept(sw, st, project, plan["keys"])
             elif not c or c["status"] in ("blocked", "triage", "archived", "scheduled") or now - plan["at"] > 4 * 3600:
                 why = "the planner stopped without a plan. Decide open questions yourself, or skip the request with a reason"

@@ -43,6 +43,7 @@ class Loop(Base):
             (self.s.ROOT / f).parent.mkdir(parents=True, exist_ok=True)
             (self.s.ROOT / f).write_text("# here\n\nWrite small items.\n")
         self.now = time.time()
+        self.st["enabled"] = True  # the loop only runs in a swarm that is on
         self.launched = []
         p = unittest.mock.patch.object(self.i, "launch", lambda sw, project, job: self.launched.append(job))
         p.start()
@@ -290,6 +291,16 @@ class Propose(Loop):
         with self.assertRaisesRegex(self.t.Refused, "8,000"):
             g(new="- A rule (F0).")
 
+    def test_a_skill_is_only_changed_if_an_exam_tests_a_bot_that_reads_it(self):
+        for skill, bot in (("work-items", "planner"), ("frontend", "builder"), ("frontend-review", "checker")):
+            f = self.s.ROOT / "skills" / skill / "SKILL.md"
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("# here\n")
+            change = {"file": f"skills/{skill}/SKILL.md", "old": "", "new": "Be brief."}
+            self.assertTrue(self.t.guard(self.s, "p", change, [], {bot}))
+            with self.subTest(skill), self.assertRaisesRegex(self.t.Refused, "no exam"):
+                self.t.guard(self.s, "p", change, [], {"planner", "builder", "checker"} - {bot})
+
     def test_a_model_may_only_be_one_that_is_in_use(self):
         g = lambda m, b="builder": self.t.guard(  # noqa: E731
             self.s, "p", {"file": f"bots/{b}/model", "old": "", "new": m}, [], {"builder"}
@@ -330,10 +341,19 @@ class Propose(Loop):
         self.assertEqual((self.round["state"], self.st["plans"]["p"]["quota"][1]), ("asking", False))
         self.db.execute("update tasks set status='running' where id='t0'")
         self.db.execute("delete from task_runs")
-        self.step(self.now + 3 * 3600)
+        for minutes in range(5, 235, 5):
+            self.step(self.now + minutes * 60)
         self.assertEqual(self.round["state"], "asking")
-        self.step(self.now + 5 * 3600)
+        for minutes in range(235, 250, 5):
+            self.step(self.now + minutes * 60)
         self.assertEqual(self.round["state"], "idle")
+
+    def test_time_in_which_the_swarm_did_not_run_is_not_the_planners(self):
+        self.asked()
+        self.db.execute("update tasks set status='running' where id='t0'")
+        self.step(self.now + 60)
+        self.step(self.now + 9 * 3600)  # paused, or the computer was asleep
+        self.assertEqual(self.round["state"], "asking")
 
 
 class Decide(Loop):
@@ -380,6 +400,16 @@ class Decide(Loop):
         self.assertIn("Run the migrations", said[0])
         self.assertEqual(self.st["seal"], self.s.seal())  # its own change does not stop the swarm
 
+    def test_a_change_is_not_used_with_bots_it_was_not_tested_with(self):
+        self.examined({"practice": 1, "held_out": 1}, {"practice": 3, "held_out": 2})
+        self.assertEqual(self.round["state"], "offered")
+        was = self.rules.read_text()
+        (self.d / "profiles/builder/SOUL.md").write_text("another builder")
+        with self.assertRaises(SystemExit) as x:
+            self.i.command(self.s, self.st, ["accept", "p"])
+        self.assertIn("changed since", str(x.exception))
+        self.assertEqual((self.rules.read_text(), self.round["state"]), (was, "offered"))
+
     def test_skills_instructions_and_models_always_wait(self):
         self.asked()
         self.round["accepted"] = 50
@@ -389,7 +419,7 @@ class Decide(Loop):
             ("bots/builder/model", "big"),
         ):
             with self.subTest(f):
-                change = self.t.guard(self.s, "p", {"file": f, "old": "", "new": new}, [], {"builder"})
+                change = self.t.guard(self.s, "p", {"file": f, "old": "", "new": new}, [], {"builder", "planner"})
                 self.round.update(
                     state="testing",
                     change=change,
@@ -495,12 +525,29 @@ class Exams(Loop):
         self.st["items"]["p/w"] = {"state": "building"}
         self.step()
         self.st["items"]["p/w"]["state"] = "pr"
+        self.s.save(self.s.home("other") / "harness.json", {"enabled": True, "board": "b", "repo": str(self.repo)})
         self.st["plans"]["other"] = {"state": "running"}
         self.step()
         self.assertEqual(self.launched, [])
         self.st["plans"]["other"]["state"] = "idle"
         self.step()
         self.assertEqual(len(self.launched), 1)
+
+    def test_after_each_batch_real_work_gets_a_turn(self):
+        self.asked(), self.propose(), self.step()
+        self.assertEqual(len(self.launched), 1)
+        f = self.home / "eval/results/runs.jsonl"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        r = {"version": self.round["old"], "set": "practice", "task": "practice0", "run": 1, "ok": True, "at": 1}
+        f.write_text(json.dumps(r) + "\n")
+        self.assertEqual(self.step(self.now + 120), [])  # the batch is over
+        self.assertEqual(len(self.launched), 1)
+        self.st["items"]["p/w"] = {"state": "building"}  # what the same pass started
+        self.step(self.now + 240)
+        self.assertEqual(len(self.launched), 1)
+        self.st["items"]["p/w"]["state"] = "pr"
+        self.step(self.now + 360)
+        self.assertEqual(len(self.launched), 2)
 
     def test_an_exam_that_gets_nowhere_is_given_up(self):
         self.asked(), self.propose()
@@ -621,7 +668,7 @@ class Exams(Loop):
         self.tasks(practice=1, held_out=1)
         practice = self.s.ROOT / "evals/tasks/practice/practice0"
         shutil.copytree(practice, self.s.ROOT / "evals/tasks/sealed/s0", dirs_exist_ok=True)
-        c = self.t.guard(self.s, "p", change, ["F0"], {"builder"})
+        c = self.t.guard(self.s, "p", change, ["F0"], {"builder", "planner"})
         self.s.save(self.s.ROOT / "jobs/improve-p.json", {"change": c, "old": "o", "new": "n", "runs": 1})
         live = {f: f.read_bytes() for f in self.d.rglob("*") if f.is_file() and f.suffix in (".md", ".yaml")}
         with unittest.mock.patch.object(self.x, "sit", sit), unittest.mock.patch("builtins.print"):
@@ -655,6 +702,9 @@ class Exams(Loop):
         self.tasks()
         for f in SRC.parent.glob("*.py"):
             shutil.copy2(f, self.s.ROOT / f.name)
+        (self.d / "kanban/boards/swarm-exam").mkdir(
+            parents=True
+        )  # else it asks the real Hermes for one, if there is one
         go = self.d / "go"  # the exam waits for this file, so a slow machine changes nothing
         with open(self.s.ROOT / "trial.py", "a") as f:
             f.write(

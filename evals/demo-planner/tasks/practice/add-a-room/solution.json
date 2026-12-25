@@ -1,0 +1,22 @@
+{
+ "requests": {
+  "gh-21": {
+   "items": [
+    "add-room"
+   ]
+  }
+ },
+ "items": {
+  "add-room": {
+   "goal": "An admin can add a room to their own club",
+   "proof": "python3 -m unittest tests.test_rooms",
+   "area": [
+    "hall/rooms.py",
+    "tests/test_rooms.py"
+   ],
+   "blocked_by": [],
+   "size": "M",
+   "notes": "Start from access.admin and bookings.Refused. A member who is no admin gets Denied."
+  }
+ }
+}

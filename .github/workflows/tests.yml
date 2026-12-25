@@ -11,6 +11,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         python: ["3.10", "3.13"]
+        include:
+          - {os: ubuntu-24.04, python: "3.9"}  # the oldest that the README promises. Newer images do not have it
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -26,9 +28,25 @@ jobs:
       - run: python -B tests/test_review.py
       - run: python -B tests/test_demo.py
       - run: python -B tests/test_demo_checker.py
+      - run: python -B tests/test_demo_planner.py
+      - run: python -B tests/test_recovery.py
       - run: python -B tests/test_install.py
       - run: python -B tests/test_terminal_lines.py
       - run: pip install ruff==0.17.8 && ruff check . && ruff format --check .
+  owners-mac:  # all tests in one process, 256 open files at most, and a real `hermes` on the path that no test may call
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - run: |
+          printf '#!/bin/bash\necho "$*" >> /tmp/hermes.calls\nsleep 30\n' | sudo tee /usr/local/bin/hermes >/dev/null
+          sudo chmod +x /usr/local/bin/hermes
+          ulimit -n 256
+          python -B -m unittest discover -s tests
+          if [ -e /tmp/hermes.calls ]; then echo "a test called the real hermes:"; cat /tmp/hermes.calls; exit 1; fi
   browser:
     runs-on: ubuntu-latest
     timeout-minutes: 15

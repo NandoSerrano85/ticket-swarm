@@ -1,0 +1,58 @@
+[
+ {
+  "why": "not skip",
+  "requests": {
+   "doc-this-week": {
+    "skip": "it is not clear what is wanted"
+   }
+  }
+ },
+ {
+  "why": "more than 3",
+  "requests": {
+   "doc-this-week": {
+    "items": [
+     "week",
+     "a",
+     "b",
+     "c"
+    ]
+   }
+  },
+  "items": {
+   "a": {
+    "goal": "More of it",
+    "proof": "python3 -m unittest tests.test_a",
+    "area": [
+     "hall/a.py",
+     "tests/test_a.py"
+    ],
+    "blocked_by": [],
+    "size": "M",
+    "notes": ""
+   },
+   "b": {
+    "goal": "More of it",
+    "proof": "python3 -m unittest tests.test_b",
+    "area": [
+     "hall/b.py",
+     "tests/test_b.py"
+    ],
+    "blocked_by": [],
+    "size": "M",
+    "notes": ""
+   },
+   "c": {
+    "goal": "More of it",
+    "proof": "python3 -m unittest tests.test_c",
+    "area": [
+     "hall/c.py",
+     "tests/test_c.py"
+    ],
+    "blocked_by": [],
+    "size": "M",
+    "notes": ""
+   }
+  }
+ }
+]

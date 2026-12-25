@@ -46,7 +46,8 @@ An audit of self-improving agents found them tampering with their own harness co
 - Exams and real work never run at the same time. A round waits for a moment when no bot is working, does up to six exam runs one after another, and lets real work go on before the next six. **During those six runs no new work starts.** On a busy swarm a round can take days. After two weeks, or three starts without progress, it is given up. The copies are deleted then too.
 - The limit of 60 exam runs a week holds. With many tasks, each is run fewer times so that both versions fit in one week.
 - A usage limit during an exam pauses everything, as it does for real work.
-- If a bot, a skill or the rules change during a round, the round is dropped.
+- If a bot, a skill or the rules change during a round, the round is dropped. If they change while a tested change waits for you, `accept` refuses it, because nobody tested it with them.
+- A bot's instructions, model or skill are only changed if an exam task tests that bot.
 
 With few tasks, a small gap is often luck. The message says how likely that is.
 

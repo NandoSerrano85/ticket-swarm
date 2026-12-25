@@ -32,7 +32,7 @@ After a fail, the next review gets the same card with the new commit. It does no
 
 The bot could still look. Commit messages are in the repo, and its instructions tell it to leave them alone. Nothing in code stops it.
 
-It can also use another model than the builder, so that the two do not have to share the same blind spots. How to switch it on is in [configuration](configuration.md#code-review-with-fresh-eyes). It has been tested with fake bots only. Nobody has measured whether it finds more faults, or how often it is wrong. No [exam](exams.md) covers it yet, and the [self-improvement loop](self-improvement.md) cannot change it.
+It can also use another model than the builder, so that the two do not have to share the same blind spots. How to switch it on is in [configuration](configuration.md#code-review-with-fresh-eyes). It has been tested with fake bots only. Nobody has measured whether it finds more faults, or how often it is wrong. [An exam](exams.md#test-the-code-reviewer) can now show both, but no run is published yet. The [self-improvement loop](self-improvement.md) cannot change it.
 
 ## officer
 Audits each repo once a week across 13 areas. Every area needs a status and evidence, and a report that leaves one out is rejected. It has no web, browser or shell tools; plain code gathers the news and dependency data for it. Hermes's task board can still attach a public link, and the officer is told never to use that. Its fixes join the same queue as other work.

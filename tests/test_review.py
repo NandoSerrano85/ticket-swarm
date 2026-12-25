@@ -209,6 +209,13 @@ class Reading(Review):
             ("I tried empty input. VERDICT: PASS", "PASS"),
             ("I tried empty input. VERDICT: FAIL", "FAIL"),
             ("First VERDICT: FAIL, then VERDICT: PASS", "FAIL"),
+            ("**VERDICT:** FAIL. It should print VERDICT: PASS", "FAIL"),
+            ("VERDICT: **FAIL**\nThe log says VERDICT: PASS", "FAIL"),
+            ("Verdict: Fail, though the builder wrote VERDICT: PASS", "FAIL"),
+            ("VERDICT - FAIL. Not VERDICT: PASS", "FAIL"),
+            ("**VERDICT:** PASS", "PASS"),
+            ("VERDICT: **PASS**", "PASS"),
+            ("I can give no verdict. PASS it to a person", ""),
             ("Looks good", ""),
             ("", ""),
             (None, ""),
@@ -281,7 +288,7 @@ class Missing(Review):
         self.tick()
         self.assertEqual(self.cards, [])
 
-    def test_other_projects_go_on(self):
+    def other_project(self):
         self.s.save(
             self.s.home("q") / "harness.json",
             {**self.s.load(self.s.home("p") / "harness.json", {}), "code_review": False},
@@ -290,6 +297,9 @@ class Missing(Review):
         self.s.save(self.s.home("q") / "items/y.json", it)
         self.st["items"]["q/y"] = {"state": "approved", "round": 1, "hash": self.s.fingerprint(it)}
         self.st["seal"] = self.s.seal()
+
+    def test_other_projects_go_on(self):
+        self.other_project()
         self.item("x")
         self.tick()
         self.assertEqual((self.state("x"), self.st["items"]["q/y"]["state"]), ("approved", "building"))
@@ -301,12 +311,19 @@ class Missing(Review):
         self.commit("x")
         self.finish(self.last())
         self.set(code_review=True)
-        self.until("parked")
-        self.assertEqual(self.who(), ["builder"])
+        said = [x for h in range(48) for x in self.tick(now=time.time() + h * 3600)]  # two days, and it is not given up
+        self.assertEqual((self.who(), self.state("x")), (["builder"], "verifying"))
+        self.assertEqual((self.st["items"]["p/x"].get("glitches"), self.st["bad"]), (None, {}))
+        self.assertEqual(len([x for x in said if "--add-reviewer" in x]), 1)
+        self.assertIn("reviewer to be installed", self.s.reports.status(self.s, self.st))
+        self.other_project()
+        self.st["ceiling"] = 1
+        self.tick()
+        self.assertEqual(self.st["items"]["q/y"]["state"], "building")  # it keeps no slot from the others
+        n = len(self.cards)
         super().bot()
-        self.tick(now=time.time() + 1900)
         self.until("checking")
-        self.assertEqual(self.who(), ["builder", BOT])  # the finished work is not built again
+        self.assertEqual(self.who()[:1] + self.who()[n:], ["builder", BOT])  # the finished work is not built again
 
 
 class Shown(Review):
@@ -400,6 +417,13 @@ class Install(without_tests(test_install.Install)):
         self.assertNotEqual(self.go("--add-reviewer").returncode, 0)  # never overwrites
         self.assertEqual(self.go("--uninstall").returncode, 0)
         self.assertFalse((p / BOT).exists())
+
+    def test_an_option_it_does_not_know_changes_nothing(self):
+        for a in (("--add-reveiwer",), ("--fast",), ("--strong", "--fast", "small"), ("small",)):
+            r = self.go(*a)
+            self.assertNotEqual(r.returncode, 0, a)
+            self.assertIn("Nothing was changed", r.stderr)
+        self.assertFalse((self.h / ".hermes/swarm").exists())
 
     def test_without_a_name_it_uses_the_checkers_model(self):
         self.go("--strong", "huge", "--fast", "small")

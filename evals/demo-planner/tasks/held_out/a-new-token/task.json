@@ -1,0 +1,22 @@
+{
+ "project": "demo-planner",
+ "base": "start",
+ "kind": "plan",
+ "minutes": 45,
+ "requests": [
+  {
+   "key": "gh-70",
+   "title": "A new token for a member who lost theirs",
+   "text": "An admin can give a member of their own club a new token: `access.new_token(con, token, member_id)` returns it. The old one stops at once. It must be impossible to guess.",
+   "want": {
+    "answer": "items",
+    "most": 1,
+    "area": [
+     "hall/access.py"
+    ],
+    "size": "M",
+    "built": "grep -q new_token hall/access.py"
+   }
+  }
+ ]
+}

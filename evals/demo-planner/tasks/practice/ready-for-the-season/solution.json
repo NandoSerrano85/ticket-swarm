@@ -1,0 +1,77 @@
+{
+ "requests": {
+  "doc-season": {
+   "items": [
+    "season-tables",
+    "weekly",
+    "waiting-list",
+    "closed-days",
+    "month-csv"
+   ]
+  }
+ },
+ "items": {
+  "season-tables": {
+   "goal": "The database has tables for the waiting list and for closed days",
+   "proof": "python3 -m unittest tests.test_season_tables",
+   "area": [
+    "hall/db.py",
+    "tests/test_season_tables.py"
+   ],
+   "blocked_by": [],
+   "size": "M",
+   "notes": ""
+  },
+  "weekly": {
+   "goal": "A member can book a room on the same weekday until a last day",
+   "proof": "python3 -m unittest tests.test_weekly",
+   "area": [
+    "hall/weekly.py",
+    "tests/test_weekly.py"
+   ],
+   "blocked_by": [],
+   "size": "M",
+   "notes": ""
+  },
+  "waiting-list": {
+   "goal": "Members can wait for a room, and the first one gets it when it comes free",
+   "proof": "python3 -m unittest tests.test_waiting",
+   "area": [
+    "hall/waiting.py",
+    "hall/bookings.py",
+    "tests/test_waiting.py"
+   ],
+   "blocked_by": [
+    "season-tables"
+   ],
+   "size": "M",
+   "notes": ""
+  },
+  "closed-days": {
+   "goal": "Admins can close a room for some days",
+   "proof": "python3 -m unittest tests.test_closed",
+   "area": [
+    "hall/closed.py",
+    "hall/bookings.py",
+    "tests/test_closed.py"
+   ],
+   "blocked_by": [
+    "season-tables",
+    "waiting-list"
+   ],
+   "size": "M",
+   "notes": ""
+  },
+  "month-csv": {
+   "goal": "Admins get the bookings of a month as CSV",
+   "proof": "python3 -m unittest tests.test_month_csv",
+   "area": [
+    "hall/month.py",
+    "tests/test_month_csv.py"
+   ],
+   "blocked_by": [],
+   "size": "M",
+   "notes": ""
+  }
+ }
+}

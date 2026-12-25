@@ -1,0 +1,22 @@
+{
+ "requests": {
+  "doc-this-week": {
+   "items": [
+    "week"
+   ]
+  }
+ },
+ "items": {
+  "week": {
+   "goal": "Members see for seven days which rooms of their club are free and who has the others",
+   "proof": "python3 -m unittest tests.test_week",
+   "area": [
+    "hall/week.py",
+    "tests/test_week.py"
+   ],
+   "blocked_by": [],
+   "size": "S",
+   "notes": "Decision: a function that returns rows, because the app has no screens."
+  }
+ }
+}

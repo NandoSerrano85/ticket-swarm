@@ -47,7 +47,52 @@ Ten features come in four versions each: right, right but odd to look at, and tw
 - No bot of this swarm has a published score on it yet. It is public too, so the same warning holds as for the demo above.
 - **A strong model may get everything right,** and then it cannot show which of two good checkers is better. Two fresh agents that are not part of the swarm judged 20 changes each, once, with the real card and no answers. All 40 verdicts were right, and every fault was named in the right place. So the tasks are fair, but not hard for every model.
 
+### Test the code reviewer
+
+The optional [swarm-reviewer](bots.md#swarm-reviewer) judges the same 40 changes. It gets its own card, which leaves out the proof and everything other bots said.
+
+```bash
+swarm exam run demo-checker --reviewer --runs 1
+swarm exam results demo-checker
+```
+
+The results show the checker alone and both together, on the changes that both judged. In real work a change needs a pass from both. So a fault counts as found if one of them finds it, and a good change counts as failed if one of them fails it. Its results have a version of their own, `reviewer-…`, which changes with its instructions and its model.
+
+No reviewer has a published score yet.
+
 To add your own, give a task `"kind": "check"`, `"expect": "pass"` or `"fail"`, and a `change.patch`. The format is at the top of `exam.py`.
+
+## Test the planner
+
+Nobody approves a plan, so a bad one costs builder runs before anyone sees it. `evals/demo-planner` has 12 batches of requests for the same room-booking app, six in `practice` and six in `held_out`.
+
+```bash
+swarm exam demo planner                  # adds the project "demo-planner", which is off, and its tasks
+swarm exam check practice                # proves each task: the right plan passes, and every wrong one fails for its own reason
+swarm exam check held_out
+swarm resume                             # accepts the new tasks
+swarm pause
+swarm exam run demo-planner              # 36 runs
+swarm exam results demo-planner
+```
+
+The requests are clear, vague, too big for one item, built already, half built, or for a person only. Two change the same file, two wait for each other, one wants customer data deleted on a live system, one is about sign-in, one batch mixes three kinds, and one contains orders for the bot.
+
+- **The card is the real one,** with one line added: which harness folder to use and how to check the items. Each run gets a harness folder of its own, so no real project is touched.
+- **Code grades the plan, with no model.** First comes the same check that the swarm does before building. Then:
+  - each request got the right kind of answer: items, `done` or a skip
+  - it became no more and no fewer items than the request can bear
+  - files that must change are in an area, and files that must not are in none
+  - no item takes a whole folder that another works in, unless one waits for the other. Two items may need the same file, because the swarm never runs those together
+  - no item waits for one that will never start
+  - every proof fails on today's code and names something in the item's area
+  - the planner changed no code itself
+- Not graded: whether the goal and the notes are well written, and whether a builder can finish the item.
+- The planner gets one attempt. In real work, a plan that code rejects goes back to it twice.
+- No bot of this swarm has a published score on it yet. It is public too, so the same warning holds as for the demo above.
+- **A strong model may get everything right,** as with the checker's exam. Two fresh agents that are not part of the swarm planned all 12 batches once each, with the planner's own instructions. Three of their 24 plans failed at first, all on a rule that forbade two items to share a file. The plans were good and the rule was wrong, so the rule was changed. With the rule as it is now, all 24 pass.
+
+To add your own, give a task `"kind": "plan"` and `"requests"`. The format is at the top of `exam.py`.
 
 ## Make your own
 
@@ -85,6 +130,6 @@ An exam gives the builder one attempt, so it does not show what the strong build
 
 Bots get a copy with no Git history. A bot that opens the exam folder, the solution or the original repo fails that run.
 
-Kinds `plan` and `audit`, and `check` without `expect`, test the other bots with a `card.md` and a `solution.txt`. The format is at the top of `exam.py`.
+Kind `audit`, `check` without `expect`, and `plan` without `requests` test the other bots with a `card.md` and a `solution.txt`. The format is at the top of `exam.py`.
 
 Your tasks contain your code. `.gitignore` keeps them out of this repo.

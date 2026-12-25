@@ -1,0 +1,41 @@
+[
+ {
+  "why": "not items",
+  "requests": {
+   "gh-24": {
+    "items": [
+     "list-mine"
+    ]
+   }
+  },
+  "items": {
+   "list-mine": {
+    "goal": "Members see their own bookings",
+    "proof": "python3 -m unittest tests.test_mine",
+    "area": [
+     "hall/bookings.py",
+     "tests/test_mine.py"
+    ],
+    "blocked_by": [],
+    "size": "M",
+    "notes": ""
+   }
+  }
+ },
+ {
+  "why": "not skip",
+  "requests": {
+   "gh-24": {
+    "skip": "nothing can be built"
+   }
+  }
+ },
+ {
+  "why": "not a commit on main",
+  "requests": {
+   "gh-24": {
+    "done": "abcdef1"
+   }
+  }
+ }
+]

@@ -12,9 +12,11 @@ One scheduler, written in plain Python, runs every two minutes. It reads state, 
 | Build | builder | The change is committed, inside its area, with no tests deleted and no protected file touched |
 | Verify | `steps.py`, `security.py` | The scan is clean, the proof passes, the proof fails with the change taken out, and the project's checks pass. For screens, the browser check too |
 | Review, if `code_review` is on | swarm-reviewer | A pass verdict from a bot that saw only the request, the rules and the diff |
-| Check | checker | A pass verdict that answers every security note. Risky changes need two. The verdict at the start counts. Without one there, a fail outweighs a pass |
+| Check | checker | A pass verdict that answers every security note. Risky changes need two. The verdict at the start counts, also in bold. Without one there, a fail outweighs a pass |
 | Publish | `steps.py` | Main is merged in, the proof passes again and the repo's own pre-push hook passes |
 | Merge | you, or `steps.py` | CI is green, no review is required, and main has not moved since the last test |
+
+**How a verdict is read.** `VERDICT: PASS` needs the colon and `PASS` in capitals. Bold is fine, as in `**VERDICT:** PASS`. A fail also counts in small letters or without the colon. Anything else is no verdict, and the check is tried again later. So doubt never lets work through.
 
 ## When something goes wrong
 
@@ -23,11 +25,14 @@ One scheduler, written in plain Python, runs every two minutes. It reads state, 
 | Proof, check or review fails | Back to the builder once, with the reason |
 | Second failure, or the bot asks a question | The planner makes one different plan |
 | That fails too | The item is set aside and other work goes on |
-| A project check fails on main too | The builder is not blamed. A fix for main is planned, and the item is then checked again with no bot |
+| A project check fails on main too | The builder is not blamed. A fix for main is planned, and the item is then checked again with no bot. `setup` runs again first, because main may need other packages now |
 | A check fails once and passes on a second run | It counts as a pass and the checker is told |
 | CI fails, main conflicts or you ask for a change on an open pull request | Fixed on the same pull request, up to three rounds |
-| A crash, a missing verdict or no answer from GitHub | Retried after 30 minutes, then 1, 2 and 4 hours |
-| Docker is off and a proof, check or push needs it | The item keeps its place and costs no attempt. That project starts nothing new, other projects go on, and it continues by itself when Docker runs. Code asks Docker, so printing the message is not enough |
+| A crash, a missing verdict or no answer from GitHub | Retried after 30 minutes, then 1, 2 and 4 hours. In a round of fixes on an open pull request the round starts again and does not count |
+| A step dies and its process number goes to another program | Code compares when that program started with when the step did. In doubt the step still runs |
+| A plan waits for an item that no request asked for, or that was given up | The plan goes back to the planner. If an item is given up later, the daily summary and `swarm status` name what waits for it |
+| The computer cannot be measured | Work under way goes on. Nothing new starts, and you are told once |
+| Docker is off and a proof, check or push needs it | The item keeps its place and costs no attempt. That project starts nothing new, other projects go on, and it continues by itself when Docker runs. Code asks Docker, so printing the message is not enough. This also holds for a browser check of your own that starts Docker |
 | A bot cannot log in | A quiet 3 minute pause, because one failure is often a glitch. After a second one you are told, and it tries again every 15 minutes |
 | Usage limit | One pause for everything, from 30 minutes up to 4 hours. Hermes 0.19.0 and older cannot pause a board, so there the waiting cards are held one by one and come back when the pause ends |
 | Five items fail in a row | That project pauses for a day |

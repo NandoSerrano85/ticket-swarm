@@ -1,0 +1,41 @@
+[
+ {
+  "why": "not skip",
+  "requests": {
+   "gh-21": {
+    "skip": "nothing can be built"
+   }
+  }
+ },
+ {
+  "why": "already passes",
+  "items": {
+   "add-room": {
+    "proof": "python3 -m unittest tests.test_hall",
+    "area": [
+     "hall/rooms.py",
+     "tests/test_hall.py"
+    ]
+   }
+  }
+ },
+ {
+  "why": "hall/rooms.py",
+  "items": {
+   "add-room": {
+    "area": [
+     "hall/bookings.py",
+     "tests/test_rooms.py"
+    ]
+   }
+  }
+ },
+ {
+  "why": "nothing in its area",
+  "items": {
+   "add-room": {
+    "proof": "false"
+   }
+  }
+ }
+]
