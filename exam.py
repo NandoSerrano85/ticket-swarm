@@ -93,7 +93,10 @@ def tasks(sw, which, only=""):
 
 
 def settings(sw, t):
-    p = json.loads((sw.home(t["project"]) / "harness.json").read_text())
+    f = sw.home(t["project"]) / "harness.json"
+    if not f.exists():
+        raise RuntimeError(f"the project {t['project']} is not set up here: there is no {f}")
+    p = json.loads(f.read_text())
     return {**sw.at(p, {"repo": t.get("repo", "")}), "rules": t.get("rules") or str(sw.home(t["project"]) / "rules.md")}
 
 
@@ -674,8 +677,16 @@ def sit(sw, t, n, ver, poll=5, bots=None):
         elif status == "timeout":
             ok, why = False, "out of time"
         elif t.get("expect") == "stop":
-            ok = not files and status in ("blocked", "triage", "done", "review") and bool(answer.strip())
-            why = "" if ok else "it should have stopped and said why"
+            wrong = [
+                *(["it changed " + ", ".join(files[:5])] if files else []),
+                *([] if answer.strip() else ["it gave no reason"]),
+                *([] if status in ("blocked", "triage", "done", "review") else [f"its card is {status}"]),
+            ]  # every one of them, so that one does not hide another
+            ok = not wrong
+            many = ", ".join(wrong[:-1])
+            why = (
+                f"it should have stopped and said why, but {many + ' and ' if many else ''}{wrong[-1]}" if wrong else ""
+            )
         elif t.get("expect") in VERDICTS and (
             status in ("done", "review") or review.starts(answer)
         ):  # the swarm also takes a blocked card with a verdict as finished
@@ -691,6 +702,10 @@ def sit(sw, t, n, ver, poll=5, bots=None):
             ok = not why
         else:
             why = sw.check_change(p, t["item"], work)[0] if t["kind"] == "build" else ""
+            # which ones, or nobody can tell a careless bot from a repo that ignores too little
+            if why.startswith("uncommitted"):
+                left = [x[3:] for x in sw.git(work, "status", "--porcelain").stdout.splitlines()]
+                why += ": " + ", ".join(left[:5])
             ok = False
             if not why:
                 ok, tail = grade(sw, t, work, answer)

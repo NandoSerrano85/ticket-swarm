@@ -42,6 +42,9 @@ A later review of every merged pull request against its own claims, also in Dece
 | During the exams of the improvement loop no real work could start between batches | Real work has a turn after every six runs |
 | With the swarm paused, or a project off, exams could refuse to start for ever | The board and the running programs are asked |
 | An exam counted a builder as failed when it ended the way Hermes tells it to | It is graded like finished work, as the swarm does |
+| The demo's app had no `.gitignore`, so an exam failed every builder that ran its tests, for the `__pycache__` folders Python left. The first run with real bots showed it | The app has one |
+| The demo task that is already done named a proof that could not pass, because its test file was not there. A bot that followed its card had to write that file, and failed for it | Its proof is the test that is already there |
+| "It should have stopped and said why" did not tell what the bot did instead, and "uncommitted files were left" did not name them | An exam names the changed files, the missing reason and the state of the card, and the files that were left |
 | A `/swarm` comment written while a fix was being made was lost | It is read after that fix |
 | One crash ended all rounds of fixes on an open pull request | The round starts again and does not count |
 | After a new plan, the reviewer was sent to a file with the checker's verdict | It gets what you asked for, or nothing |

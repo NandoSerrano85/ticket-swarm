@@ -23,6 +23,8 @@ Eight tasks ask for a change: three wrong results, two new commands, a data file
 - No bot of this swarm has a published score on it yet.
 - **It may be too easy to compare good setups.** One fresh agent that is not part of the swarm got only the goals and solved all eight, once each. So the goals say enough, but where everything passes, nothing shows which setup is better.
 - To remove it, move `projects/demo` and its ten folders in `evals/tasks` away, then run `swarm resume`.
+- **Did you set it up before its app had a `.gitignore`?** Then every builder that ran the tests failed with "uncommitted files were left in the worktree", because Python leaves `__pycache__` folders. Those scores say nothing about your bots. Remove the demo as above and add it again. A run now names the files that were left, so you can tell this from a careless bot.
+- The task that is already done used to name a proof that could not pass. Three fresh agents with the builder's instructions and the corrected card all stopped and changed nothing. Three with the old card stopped too, so this trial does not show why real bots failed it.
 
 ## Test the checker
 
