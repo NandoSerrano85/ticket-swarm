@@ -12,7 +12,7 @@ jobs:
         os: [ubuntu-latest, macos-latest]
         python: ["3.10", "3.13"]
         include:
-          - {os: ubuntu-latest, python: "3.9"}  # the oldest that the README promises
+          - {os: ubuntu-24.04, python: "3.9"}  # the oldest that the README promises. Newer images do not have it
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
