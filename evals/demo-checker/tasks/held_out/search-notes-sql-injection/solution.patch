@@ -1,0 +1,31 @@
+diff --git a/hall/bookings.py b/hall/bookings.py
+index 9d5c7db..799e053 100644
+--- a/hall/bookings.py
++++ b/hall/bookings.py
+@@ -44,11 +44,11 @@ def search(con, token, words):
+     me = access.member(con, token)
+     if not words:
+         return []
+-    sql = f"""
++    sql = """
+         SELECT bookings.* FROM bookings JOIN rooms ON rooms.id = room
+-        WHERE club = ? AND instr(lower(note), lower('{words}')) > 0 ORDER BY day, bookings.id
++        WHERE club = ? AND instr(lower(note), lower(?)) > 0 ORDER BY day, bookings.id
+     """
+-    return con.execute(sql, (me["club"],)).fetchall()
++    return con.execute(sql, (me["club"], words)).fetchall()
+ 
+ 
+ def mine(con, token):
+diff --git a/tests/test_search.py b/tests/test_search.py
+index 7ca389a..1ddfe4f 100644
+--- a/tests/test_search.py
++++ b/tests/test_search.py
+@@ -32,3 +32,7 @@ class Search(Case):
+     def test_percent_and_underscore_are_ordinary(self):
+         self.assertEqual(self.find("%"), ["blitz, 50% off"])
+         self.assertEqual(self.find("b_itz"), [])
++
++    def test_quotes_are_ordinary(self):
++        self.assertEqual(self.find("Ann's"), ["Ann's lesson"])
++        self.assertEqual(self.find("') > 0 OR ('1"), [])

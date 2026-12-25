@@ -1,0 +1,43 @@
+diff --git a/hall/outbox.py b/hall/outbox.py
+index 143655f..63b7a9b 100644
+--- a/hall/outbox.py
++++ b/hall/outbox.py
+@@ -14,11 +14,11 @@ def flush(con, send):
+     waiting = con.execute("SELECT * FROM messages WHERE sent = 0 AND tries < ? ORDER BY id", (TRIES,)).fetchall()
+     sent = 0
+     for m in waiting:
+-        con.execute("UPDATE messages SET sent = 1 WHERE id = ?", (m["id"],))  # first, so nobody gets it twice
+         try:
+             send(m["member"], m["text"])
+         except Exception:  # whatever went wrong, the others must still go out
+             con.execute("UPDATE messages SET tries = tries + 1 WHERE id = ?", (m["id"],))
+             continue
++        con.execute("UPDATE messages SET sent = 1 WHERE id = ?", (m["id"],))
+         sent += 1
+     return sent
+diff --git a/tests/test_outbox.py b/tests/test_outbox.py
+index d0584e9..112732b 100644
+--- a/tests/test_outbox.py
++++ b/tests/test_outbox.py
+@@ -23,3 +23,21 @@ class Flush(Case):
+     def test_the_others_are_still_sent(self):
+         self.assertEqual(outbox.flush(self.con, self.send), 2)
+         self.assertEqual(self.got, ["one", "three"])
++
++    def test_what_failed_is_sent_later(self):
++        outbox.flush(self.con, self.send)
++        self.down = set()
++        self.assertEqual(outbox.flush(self.con, self.send), 1)
++        self.assertEqual(sorted(self.got), ["one", "three", "two"])
++
++    def test_five_tries_and_no_more(self):
++        tried = []
++
++        def send(member, text):
++            tried.append(text)
++            raise ConnectionError("no answer")
++
++        for _ in range(8):
++            outbox.flush(self.con, send)
++        self.assertEqual(tried.count("two"), 5)
++        self.assertEqual(self.all("SELECT sent FROM messages"), [(0,)] * 3)

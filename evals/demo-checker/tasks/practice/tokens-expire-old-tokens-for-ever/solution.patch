@@ -1,0 +1,29 @@
+diff --git a/hall/access.py b/hall/access.py
+index e744ae7..9bf74dd 100644
+--- a/hall/access.py
++++ b/hall/access.py
+@@ -20,7 +20,7 @@ def give_token(con, member_id, today=None):
+ def member(con, token, today=None):
+     oldest = (today or date.today()) - timedelta(DAYS)
+     found = con.execute("SELECT * FROM members WHERE token = ?", (token,)).fetchone()
+-    if not found or (found["token_day"] and date.fromisoformat(found["token_day"]) < oldest):
++    if not found or not found["token_day"] or date.fromisoformat(found["token_day"]) < oldest:
+         raise Denied("Sign in first.")
+     return found
+ 
+diff --git a/tests/test_tokens.py b/tests/test_tokens.py
+index c5ff6cf..efaf9c0 100644
+--- a/tests/test_tokens.py
++++ b/tests/test_tokens.py
+@@ -20,6 +20,11 @@ class Tokens(Case):
+         self.assertGreaterEqual(len(second), 20)
+         self.assertEqual(access.member(self.con, second)["name"], "Ben")
+ 
++    def test_a_token_from_before_does_not_work(self):
++        self.con.execute("UPDATE members SET token_day = NULL")
++        with self.assertRaises(access.Denied):
++            access.member(self.con, "ann")
++
+     def test_a_token_that_nobody_has(self):
+         for token in (None, "", "nobody"):
+             with self.assertRaises(access.Denied):

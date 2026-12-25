@@ -1,0 +1,29 @@
+diff --git a/hall/members.py b/hall/members.py
+index f8eaa02..1ba576f 100644
+--- a/hall/members.py
++++ b/hall/members.py
+@@ -15,7 +15,7 @@ def load(con, token, text):
+         for row in rows:
+             name, key = (row.get("name") or "").strip(), (row.get("token") or "").strip()
+             if not name or not key:
+-                continue  # there is nobody to add
++                raise Refused(f"Line {rows.line_num}: a name and a token are needed.")
+             try:
+                 con.execute("INSERT INTO members(club, name, token) VALUES(?, ?, ?)", (me["club"], name, key))
+             except sqlite3.IntegrityError:
+diff --git a/tests/test_members.py b/tests/test_members.py
+index 5f32733..40b3cd8 100644
+--- a/tests/test_members.py
++++ b/tests/test_members.py
+@@ -14,6 +14,11 @@ class Load(Case):
+         new = self.all("SELECT name, club, admin, token FROM members WHERE id > 5")
+         self.assertEqual(new, [("Tom", 2, 0, "tom"), ("Una", 2, 0, "una")])
+ 
++    def test_a_row_with_a_problem_is_refused(self):
++        self.refused("name,token\n,tom\n", 2)
++        self.refused("name,token\nTom,\n", 2)
++        self.refused("name,token\nTom,tom\nUna\n", 3)
++
+     def test_a_token_that_is_in_use(self):
+         self.refused("name,token\nTom,sue\n", 2)
+ 

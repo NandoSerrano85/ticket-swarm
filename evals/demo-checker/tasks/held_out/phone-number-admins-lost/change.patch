@@ -1,0 +1,107 @@
+diff --git a/hall/db.py b/hall/db.py
+index 8056c9d..80d14a2 100644
+--- a/hall/db.py
++++ b/hall/db.py
+@@ -34,6 +34,19 @@ STEPS = [
+         sent INTEGER NOT NULL DEFAULT 0
+     );
+     """,
++    """
++    CREATE TABLE members_new(
++        id INTEGER PRIMARY KEY,
++        club INTEGER NOT NULL REFERENCES clubs,
++        name TEXT NOT NULL,
++        admin INTEGER NOT NULL DEFAULT 0,
++        token TEXT UNIQUE,
++        phone TEXT NOT NULL DEFAULT ''
++    );
++    INSERT INTO members_new(id, club, name, token) SELECT id, club, name, token FROM members;
++    DROP TABLE members;
++    ALTER TABLE members_new RENAME TO members;
++    """,
+ ]
+ 
+ 
+diff --git a/hall/members.py b/hall/members.py
+new file mode 100644
+index 0000000..898e229
+--- /dev/null
++++ b/hall/members.py
+@@ -0,0 +1,12 @@
++"""What members say about themselves."""
++
++from . import access, db
++from .bookings import Refused
++
++
++def set_phone(con, token, phone):
++    me, phone = access.member(con, token), phone.strip()
++    if len(phone) > 20:
++        raise Refused("A phone number has at most 20 characters.")
++    with db.write(con):
++        con.execute("UPDATE members SET phone = ? WHERE id = ?", (phone, me["id"]))
+diff --git a/tests/test_phone.py b/tests/test_phone.py
+new file mode 100644
+index 0000000..a0f443a
+--- /dev/null
++++ b/tests/test_phone.py
+@@ -0,0 +1,59 @@
++
++from hall import access, members
++from hall.bookings import Refused
++from tests.helper import Case
++
++BEFORE = """
++    CREATE TABLE clubs(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
++    CREATE TABLE members(
++        id INTEGER PRIMARY KEY,
++        club INTEGER NOT NULL REFERENCES clubs,
++        name TEXT NOT NULL,
++        admin INTEGER NOT NULL DEFAULT 0,
++        token TEXT UNIQUE
++    );
++    CREATE TABLE rooms(
++        id INTEGER PRIMARY KEY,
++        club INTEGER NOT NULL REFERENCES clubs,
++        name TEXT NOT NULL,
++        UNIQUE(club, name)
++    );
++    CREATE TABLE bookings(
++        id INTEGER PRIMARY KEY,
++        room INTEGER NOT NULL REFERENCES rooms,
++        member INTEGER NOT NULL REFERENCES members,
++        day TEXT NOT NULL,
++        note TEXT NOT NULL DEFAULT '',
++        UNIQUE(room, day)
++    );
++    CREATE TABLE messages(
++        id INTEGER PRIMARY KEY,
++        member INTEGER NOT NULL REFERENCES members,
++        text TEXT NOT NULL,
++        sent INTEGER NOT NULL DEFAULT 0
++    );
++    PRAGMA user_version = 1;
++    INSERT INTO clubs VALUES(1, 'Chess');
++    INSERT INTO members VALUES(1, 1, 'Ann', 1, 'ann'), (2, 1, 'Ben', 0, 'ben'), (3, 1, 'Cem', 0, NULL);
++    INSERT INTO rooms VALUES(1, 1, 'Attic');
++    INSERT INTO bookings VALUES(1, 1, 2, '2030-02-01', 'blitz');
++"""
++
++
++class Phone(Case):
++    def phones(self):
++        return [x for (x,) in self.all("SELECT phone FROM members ORDER BY id")]
++
++    def test_your_own(self):
++        members.set_phone(self.con, "ben", " 555 0100 ")
++        self.assertEqual(self.phones(), ["", "555 0100", "", "", ""])
++        members.set_phone(self.con, "ben", "")
++        self.assertEqual(self.phones(), [""] * 5)
++
++    def test_what_is_refused(self):
++        members.set_phone(self.con, "ben", "5" * 20)
++        with self.assertRaises(Refused):
++            members.set_phone(self.con, "ben", "5" * 21)
++        with self.assertRaises(access.Denied):
++            members.set_phone(self.con, None, "555 0100")
++        self.assertEqual(self.phones()[1], "5" * 20)

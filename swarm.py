@@ -550,6 +550,21 @@ def build_body(p, pr, i, it, wt, feedback):
     return text
 
 
+def check_card(p, pr, it, sha, wt):
+    """What every checker is told first, also in an exam."""
+    text = (
+        f"Goal: {it['goal']}\n\nProof (already passed): {it['proof']}\n\nReview commit {sha} in "
+        f"{wt} against origin/{p.get('main', 'main')}.\n\nProject rules: {p['rules']}\n\n"
+        "Do not change any file. Finish with kanban_complete and a summary that starts "
+        "`VERDICT: PASS` or `VERDICT: FAIL`.\n"
+        + memory.for_card(sys.modules[__name__], pr, it["area"])
+        + lessons.for_card(p)
+    )
+    if p.get("auto"):
+        text += "\nNobody reviews this after you. A pass is merged to main by code.\n"
+    return text
+
+
 def record(project, i, e, result, told=False):
     """One line for `swarm score`. `told` is true when the owner was asked for something."""
     path = home(project) / "runs.jsonl"
@@ -710,17 +725,9 @@ def tick(st, now=None, dry=False):
     def check(pr, i, e, it, second=False):
         p = at(projs[pr], it)
         wt, _ = worktree(p, i)
-        body = (
-            f"Goal: {it['goal']}\n\nProof (already passed): {it['proof']}\n\nReview commit {e['sha']} in "
-            f"{wt} against origin/{p.get('main', 'main')}.\n\nProject rules: {p['rules']}\n\n"
-            "Do not change any file. Finish with kanban_complete and a summary that starts "
-            "`VERDICT: PASS` or `VERDICT: FAIL`.\n"
-            + memory.for_card(sys.modules[__name__], pr, it["area"])
-            + lessons.for_card(p)
-        )
+        body = check_card(p, pr, it, e["sha"], wt)
         if p.get("auto"):
             src = home(pr) / "intake" / f"{e.get('from', '')}.md"
-            body += "\nNobody reviews this after you. A pass is merged to main by code.\n"
             if e.get("from") and src.exists():
                 body += (
                     f"\nThe original request is in {src}. This item may be one part of it. Fail it if what was built does not do what "

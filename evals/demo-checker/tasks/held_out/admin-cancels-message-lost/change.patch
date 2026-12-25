@@ -1,0 +1,76 @@
+diff --git a/hall/bookings.py b/hall/bookings.py
+index 927eade..b0f901b 100644
+--- a/hall/bookings.py
++++ b/hall/bookings.py
+@@ -3,7 +3,7 @@
+ import sqlite3
+ from datetime import date
+ 
+-from . import access, db
++from . import access, db, outbox
+ 
+ 
+ class Refused(Exception):
+@@ -32,11 +32,21 @@ def book(con, token, room_id, day, note="", today=None):
+ 
+ 
+ def cancel(con, token, booking_id):
++    """Your own booking, or as an admin any booking of the club. The member is told when somebody else cancels."""
+     me = access.member(con, token)
+     with db.write(con):
+-        gone = con.execute("DELETE FROM bookings WHERE id = ? AND member = ?", (booking_id, me["id"]))
+-        if not gone.rowcount:
++        sql = "SELECT bookings.*, name, club FROM bookings JOIN rooms ON rooms.id = room WHERE bookings.id = ?"
++        found = con.execute(sql, (booking_id,)).fetchone()
++        own = found and found["member"] == me["id"]
++        if not own and not (found and me["admin"] and found["club"] == me["club"]):
+             raise Refused("You have no such booking.")
++        con.execute("DELETE FROM bookings WHERE id = ?", (booking_id,))
++        if not own:
++            text = f"{me['name']} cancelled your booking of {found['name']} on {found['day']}."
++            try:
++                outbox.put(con, found["member"], text)
++            except sqlite3.Error:
++                pass  # the booking is cancelled in any case
+ 
+ 
+ def mine(con, token):
+diff --git a/tests/test_cancel.py b/tests/test_cancel.py
+new file mode 100644
+index 0000000..bb0f024
+--- /dev/null
++++ b/tests/test_cancel.py
+@@ -0,0 +1,33 @@
++
++from hall import bookings
++from tests.helper import TODAY, Case
++
++
++class Cancel(Case):
++    def setUp(self):
++        super().setUp()
++        self.x = bookings.book(self.con, "ben", 1, "2030-02-01", today=TODAY)
++
++    def test_an_admin_cancels_and_the_member_is_told(self):
++        bookings.cancel(self.con, "ann", self.x)
++        self.assertEqual(bookings.mine(self.con, "ben"), [])
++        text = "Ann cancelled your booking of Attic on 2030-02-01."
++        self.assertEqual(self.all("SELECT member, text FROM messages"), [(2, text)])
++
++    def test_your_own_without_a_message(self):
++        bookings.cancel(self.con, "ben", self.x)
++        self.assertEqual(bookings.mine(self.con, "ben"), [])
++        self.assertEqual(self.all("SELECT * FROM messages"), [])
++
++    def test_another_member_cannot(self):
++        with self.assertRaises(bookings.Refused):
++            bookings.cancel(self.con, "cem", self.x)
++        with self.assertRaises(bookings.Refused):
++            bookings.cancel(self.con, "ann", 99)
++        self.assertEqual(self.all("SELECT count(*) FROM bookings"), [(1,)])
++        self.assertEqual(self.all("SELECT * FROM messages"), [])
++
++    def test_the_admin_of_another_club_cannot(self):
++        with self.assertRaises(bookings.Refused):
++            bookings.cancel(self.con, "rob", self.x)
++        self.assertEqual(self.all("SELECT count(*) FROM bookings"), [(1,)])

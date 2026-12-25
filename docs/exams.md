@@ -24,6 +24,31 @@ Eight tasks ask for a change: three wrong results, two new commands, a data file
 - **It may be too easy to compare good setups.** One fresh agent that is not part of the swarm got only the goals and solved all eight, once each. So the goals say enough, but where everything passes, nothing shows which setup is better.
 - To remove it, move `projects/demo` and its ten folders in `evals/tasks` away, then run `swarm resume`.
 
+## Test the checker
+
+The checker decides what reaches main, so it needs its own exam. `evals/demo-checker` has a second invented app, room bookings for several clubs, and 40 finished changes to judge.
+
+```bash
+swarm exam demo checker                  # adds the project "demo-checker", which is off, and its tasks
+swarm exam check practice                # proves that every fault is real and every good change is good
+swarm exam check held_out
+swarm resume                             # accepts the new tasks
+swarm pause
+swarm exam run demo-checker --runs 1     # 40 runs. The default is three runs each, which takes two weeks at 60 a week
+swarm exam results demo-checker          # faults found, and good changes failed
+```
+
+Ten features come in four versions each: right, right but odd to look at, and two with one planted fault. Five features are in `practice` and five in `held_out`. The odd ones show whether the bot tests a change or only dislikes how it looks.
+
+- **The card is the real one.** The same code writes it for real work and for the exam.
+- **Code grades the answer, with no model.** A good change needs `VERDICT: PASS`. A fault needs `VERDICT: FAIL` and the file and a line of the function or the few lines that hold it, such as `hall/access.py:22`. Only the first five places count, so naming every line does not help. Whether the reason it gives is right is not graded.
+- **The planted faults:** another club's data (2), a missing admin check, SQL that takes typed text, a goal half met (4), an error that is swallowed (3), data lost or half written (2), a race, a table change that breaks a full database (2), an old sign-in that never ends, a check that was loosened, a queue that stops at one failure, and a test that proves nothing.
+- `swarm exam check` runs the change's own proof, which must pass, and then hidden tests three times. A good change must pass them. A faulty one must fail them, and pass once the fault is taken out.
+- No bot of this swarm has a published score on it yet. It is public too, so the same warning holds as for the demo above.
+- **A strong model may get everything right,** and then it cannot show which of two good checkers is better. Two fresh agents that are not part of the swarm judged 20 changes each, once, with the real card and no answers. All 40 verdicts were right, and every fault was named in the right place. So the tasks are fair, but not hard for every model.
+
+To add your own, give a task `"kind": "check"`, `"expect": "pass"` or `"fail"`, and a `change.patch`. The format is at the top of `exam.py`.
+
 ## Make your own
 
 An exam task is one real, finished ticket: the repo as it was before the work, and tests the bot never sees.
@@ -60,6 +85,6 @@ An exam gives the builder one attempt, so it does not show what the strong build
 
 Bots get a copy with no Git history. A bot that opens the exam folder, the solution or the original repo fails that run.
 
-Kinds `check`, `plan` and `audit` test the other bots with a `card.md` and a `solution.txt`. The format is at the top of `exam.py`.
+Kinds `plan` and `audit`, and `check` without `expect`, test the other bots with a `card.md` and a `solution.txt`. The format is at the top of `exam.py`.
 
 Your tasks contain your code. `.gitignore` keeps them out of this repo.
