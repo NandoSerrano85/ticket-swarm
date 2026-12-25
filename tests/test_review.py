@@ -398,6 +398,419 @@ class Sealed(Review):
         self.assertFalse(wanted({"repos": {"a": {}, "b": {"code_review": False}}}))
 
 
+class PullRequest(Review):
+    """The second review, in depth, once the pull request is open. What it finds goes on the pull request as a comment."""
+
+    FOUND = "VERDICT: FAIL\napp/x/new.txt:1: an empty name is saved. Refuse it."
+
+    def setUp(self):
+        super().setUp()
+        self.set(code_review=False, pr_review=True)
+
+    def opened(self, review=True):
+        """A pull request that the swarm has just opened."""
+        self.set(review=review)
+        self.ready()
+        self.says("VERDICT: PASS\nthe checker tried empty input")
+        self.until("pr")
+        return self.st["items"]["p/x"]
+
+    def poll(self):
+        self.st["items"]["p/x"]["polled"] = 0
+        return self.tick()
+
+    def reading(self, review=True):
+        e = self.opened(review)
+        self.poll()
+        self.assertEqual((self.state("x"), self.who()[-1]), ("checking", BOT))
+        return e
+
+    def comments(self):
+        return [c[c.index("--body") + 1] for c in self.gh if c[1:3] == ["pr", "comment"]]
+
+    def merges(self):
+        return [c for c in self.gh if c[1:3] == ["pr", "merge"]]
+
+    def fixed(self):
+        """The builder answers what was found, and the checker passes it."""
+        self.until("building")
+        self.commit("x", text="fixed\n")
+        self.finish(self.last())
+        self.until("checking")
+        return self.says("VERDICT: PASS")
+
+    def test_off_unless_asked_for(self):
+        self.set(pr_review=False)
+        self.opened()
+        for _ in range(3):
+            self.poll()
+        self.assertEqual((self.state("x"), self.who(), self.comments()), ("pr", ["builder", "checker"], []))
+
+    def test_without_it_a_project_that_merges_by_code_merges_as_before(self):
+        self.set(pr_review=False)
+        self.ready()
+        self.says("VERDICT: PASS")
+        self.until("merged")
+        self.assertEqual((self.who(), self.comments()), (["builder", "checker"], []))
+
+    def test_the_reviewer_reads_the_open_pull_request(self):
+        e = self.opened()
+        self.assertEqual(self.who(), ["builder", "checker"])  # not before there is one
+        said = self.poll()
+        self.assertEqual((self.state("x"), self.who()[-1]), ("checking", BOT))
+        card = self.cards[-1][1]
+        for part in (
+            "Goal: g",
+            "Project rules:",
+            f"git diff origin/main...{e['head']}",
+            "Do not change any file",
+            "VERDICT: FAIL",
+        ):
+            self.assertIn(part, card)
+        for part in (
+            "in depth",
+            "who calls",
+            "tests that would",
+        ):  # more is asked than of the review before the checker
+            self.assertIn(part, card)
+        self.assertNotIn("tried empty input", card)  # fresh eyes: nothing the checker said
+        self.assertNotIn(e["url"], card)  # and nothing people or bots wrote on the pull request
+        self.assertEqual([x for x in said if "ready for you" in x], [])
+
+    def test_what_it_finds_is_a_comment_that_starts_with_the_swarm_line(self):
+        e = self.reading()
+        self.says(self.FOUND)
+        (body,) = self.comments()
+        self.assertTrue(body.startswith("/swarm\n"), body)
+        self.assertIn("an empty name is saved", body)
+        self.assertIn(e["url"], next(c for c in self.gh if c[1:3] == ["pr", "comment"]))
+        self.assertEqual(self.state("x"), "pr")  # the pull request stays open
+
+    def test_the_builder_fixes_it_on_the_same_pull_request(self):
+        e = self.reading()
+        self.says(self.FOUND)
+        self.until("building")
+        self.assertEqual(self.who()[-1], "builder")
+        self.assertIn("an empty name is saved", self.cards[-1][1])
+        self.assertEqual(e["fixes"], 1)  # one of the three rounds
+        url = e["url"]
+        self.fixed()
+        self.until("pr")
+        self.poll()
+        self.poll()
+        self.assertEqual(self.who().count(BOT), 1)  # the fixed version is checked and not read once more
+        self.assertEqual(self.state("x"), "pr")
+        self.assertFalse(any(c[1:3] == ["pr", "close"] for c in self.gh))
+        self.assertEqual(e["url"], url)
+        self.assertEqual(self.merges(), [])  # a person merges here
+        self.assertIn("opened: 1", self.s.score("p"))
+
+    def test_the_owner_hears_when_the_fixed_version_is_ready(self):
+        self.reading()
+        self.says(self.FOUND)
+        self.fixed()
+        said = [x for _ in range(4) for x in self.tick()]
+        self.assertEqual(len([x for x in said if "updated and ready for you again" in x]), 1, said)
+
+    def test_its_own_comment_does_not_start_a_second_round(self):
+        e = self.reading()
+        self.says(self.FOUND)
+        self.fixed()
+        self.until("pr")
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 60))
+        self.view = {"comments": [{"author": {"login": "me"}, "body": self.comments()[0], "createdAt": at}]}
+        cards = len(self.cards)
+        for _ in range(3):
+            self.poll()
+        self.assertEqual((self.state("x"), len(self.cards), e["fixes"]), ("pr", cards, 1))
+
+    def test_what_the_owner_asked_meanwhile_goes_into_the_same_round(self):
+        self.reading()
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 60))
+        self.view = {
+            "comments": [{"author": {"login": "me"}, "body": "/swarm use the other date format", "createdAt": at}]
+        }
+        self.says(self.FOUND)
+        self.until("building")
+        for part in ("use the other date format", "an empty name is saved"):
+            self.assertIn(part, self.cards[-1][1])
+        self.fixed()
+        self.until("pr")
+        cards = len(self.cards)
+        self.poll()
+        self.assertEqual((self.state("x"), len(self.cards)), ("pr", cards))  # and neither is asked for twice
+
+    def test_a_pass_is_a_comment_that_starts_no_work(self):
+        self.reading()
+        said = self.says("VERDICT: PASS\nread the change and its two callers")
+        (body,) = self.comments()
+        self.assertFalse(re.match(r"\s*/swarm", body), body)
+        self.assertIn("nothing", body)
+        self.assertEqual(len([x for x in said if "ready for you to review" in x]), 1, said)
+        cards = len(self.cards)
+        for _ in range(3):
+            self.poll()
+        self.assertEqual((self.state("x"), len(self.cards), self.merges()), ("pr", cards, []))
+
+    def test_a_bots_text_cannot_mention_close_or_leak(self):
+        self.reading()
+        key = "ghp_" + "a1B2" * 9
+        self.says(f"VERDICT: FAIL\n@someone closes #1 ```x``` the token {key} is in app/x/new.txt")
+        (body,) = self.comments()
+        self.assertNotIn(key, body)
+        self.assertEqual(body.count("```"), 2)  # one block, and its own fences are defused
+        self.assertLess(body.index("```"), body.index("@someone"))
+
+    def test_where_code_merges_nothing_merges_before_it_was_read(self):
+        self.opened(review=False)
+        for _ in range(3):
+            self.tick()
+        self.assertEqual((self.state("x"), self.merges()), ("pr", []))
+        self.poll()
+        self.assertEqual((self.state("x"), self.who()[-1]), ("checking", BOT))
+        for _ in range(3):
+            self.tick()
+        self.assertEqual(self.merges(), [])
+
+    def test_where_code_merges_a_pass_merges_it(self):
+        self.reading(review=False)
+        self.says("VERDICT: PASS")
+        self.until("merged")
+        self.assertEqual(len(self.merges()), 1)
+        self.assertEqual(self.who(), ["builder", "checker", BOT])
+        self.assertIn("opened: 1", self.s.score("p"))
+
+    def test_where_code_merges_the_fixed_version_merges_once_it_is_green(self):
+        self.reading(review=False)
+        self.says(self.FOUND)
+        self.assertEqual(self.merges(), [])
+        self.until("building")
+        self.assertEqual(self.merges(), [])
+        self.fixed()
+        self.until("merged")
+        self.assertEqual((len(self.merges()), self.who().count(BOT)), (1, 1))
+
+    def test_where_code_merges_a_red_check_on_the_fixed_version_stops_it(self):
+        self.reading(review=False)
+        self.says(self.FOUND)
+        self.until("building")
+        self.view = {"statusCheckRollup": [{"name": "unit", "status": "COMPLETED", "conclusion": "FAILURE"}]}
+        self.fixed()
+        for _ in range(6):
+            self.tick()
+        self.assertEqual(self.merges(), [])
+
+    def test_where_a_person_merges_no_verdict_ever_merges_it(self):
+        for text in ("VERDICT: PASS", self.FOUND):
+            self.setUp()
+            self.reading(review=True)
+            self.says(text)
+            if text == self.FOUND:
+                self.fixed()
+            for _ in range(6):
+                self.poll()
+            self.assertEqual((self.state("x"), self.merges()), ("pr", []), text)
+
+    def test_no_verdict_is_tried_again_and_then_left_to_the_owner(self):
+        e = self.opened(review=False)
+        said = []
+        for n in range(5):
+            self.poll()
+            self.assertEqual((self.state("x"), self.who().count(BOT)), ("checking", n + 1))
+            said += self.says("I read it and it looks fine")
+            self.assertEqual(self.state("x"), "pr")  # never given up, closed or planned again
+        for _ in range(3):
+            said += self.poll()
+        self.assertEqual(self.who().count(BOT), 5)
+        self.assertEqual(len([x for x in said if "🙋" in x and e["url"] in x]), 1, said)
+        self.assertEqual((self.state("x"), self.merges(), self.comments()), ("pr", [], []))
+        self.assertFalse(any(c[1:3] == ["pr", "close"] for c in self.gh))
+        self.assertEqual(self.st["bad"], {})
+
+    def test_a_reviewer_who_asks_for_help_leaves_it_to_the_owner(self):
+        e = self.reading(review=False)
+        self.finish(self.last(), status="blocked", text="which rule applies here?")
+        said = self.tick()
+        self.assertEqual(len([x for x in said if "🙋" in x and e["url"] in x]), 1, said)
+        for _ in range(3):
+            self.poll()
+        self.assertEqual((self.state("x"), self.merges(), self.who().count(BOT)), ("pr", [], 1))
+
+    def test_a_glitch_in_the_round_of_fixes_starts_it_again_with_what_was_found(self):
+        e = self.reading()
+        self.says(self.FOUND)
+        self.until("building")
+        self.db.execute("update tasks set status='archived' where id=?", (f"t{self.last()}",))
+        self.tick()
+        self.assertEqual((self.state("x"), e["fixes"]), ("pr", 0))  # nobody's fault, so the round does not count
+        self.poll()
+        self.assertEqual((self.state("x"), self.who()[-1], e["fixes"]), ("building", "builder", 1))
+        self.assertIn("an empty name is saved", self.cards[-1][1])
+        self.assertEqual(len(self.comments()), 1)  # and it is written on the pull request once
+
+    def test_a_conflict_with_main_does_not_count_as_the_fix(self):
+        """Code merges main first. What the reviewer found still goes to a builder after that."""
+        e = self.reading()
+        self.view = {"mergeable": "CONFLICTING"}
+        self.says(self.FOUND)
+        for _ in range(4):
+            self.tick()
+        self.assertEqual(
+            (self.state("x"), self.who().count("builder"), e["fixes"]), ("pr", 1, 1)
+        )  # that round needed no bot
+        self.view = {}
+        self.poll()
+        self.assertEqual((self.state("x"), self.who()[-1]), ("building", "builder"))
+        self.assertIn("an empty name is saved", self.cards[-1][1])
+
+    def test_a_fix_that_fails_is_never_merged_by_code(self):
+        e = self.reading(review=False)
+        self.says(self.FOUND)
+        self.until("building")
+        self.finish(self.last(), status="blocked", text="I cannot do this")
+        said = self.tick()
+        self.assertEqual(len([x for x in said if "🙋" in x]), 1, said)
+        self.view = {"statusCheckRollup": [{"name": "unit", "status": "COMPLETED", "conclusion": "SUCCESS"}]}
+        for _ in range(4):
+            self.poll()
+        self.assertEqual((self.state("x"), self.merges(), e["deep"]), ("pr", [], "left"))
+
+    def test_switching_it_off_lets_a_waiting_pull_request_go(self):
+        for review, want in ((False, "merged"), (True, "pr")):
+            self.setUp()
+            self.opened(review)
+            self.set(pr_review=False)
+            self.poll()
+            self.until(want)
+            self.assertEqual(self.who(), ["builder", "checker"], review)
+            self.assertNotIn("deep", self.st["items"]["p/x"])
+
+    def test_switching_it_off_waits_for_an_answer_from_github(self):
+        """One request that fails must not leave the pull request with nobody to merge it."""
+        self.opened(review=False)
+        self.set(pr_review=False)
+        real = self.s.sh
+        self.s.sh = lambda c, cwd=None, timeout=120: (
+            self.s.subprocess.CompletedProcess(c, 1, "", "HTTP 502")
+            if c[:3] == ["gh", "pr", "view"]
+            else real(c, cwd, timeout)
+        )
+        self.poll()
+        self.assertEqual(self.state("x"), "pr")
+        self.s.sh = real
+        self.poll()
+        self.until("merged")
+
+    def test_nobody_is_told_it_is_ready_while_a_fix_is_still_due(self):
+        self.reading()
+        self.view = {"mergeable": "CONFLICTING"}
+        said = self.says(self.FOUND)
+        for _ in range(4):
+            said += self.tick()
+        self.assertEqual([x for x in said if "ready for you" in x], [], said)
+
+    def test_each_reading_has_a_card_of_its_own(self):
+        e = self.opened()
+        names = []
+        real = self.s.make_card
+        self.s.make_card = lambda p, title, body, bot, wt, key, *a, **k: (
+            names.append(key) or real(p, title, body, bot, wt, key, *a, **k)
+        )
+        for _ in range(3):
+            self.poll()
+            e["glitches"] = 0
+            self.says("no verdict here")
+        self.assertEqual(len(set(names)), 3, names)
+
+    def test_score_counts_it(self):
+        self.reading(review=False)
+        self.says(self.FOUND)
+        self.fixed()
+        self.until("merged")
+        self.assertIn("Code review: 1 item read, 1 sent back", self.s.score("p"))
+
+    def test_it_is_not_read_when_a_person_took_it_over(self):
+        self.opened(review=False)
+        self.view = {"headRefOid": "0" * 40}  # they pushed to it
+        for _ in range(3):
+            self.poll()
+        self.assertEqual((self.state("x"), self.who(), self.merges()), ("pr", ["builder", "checker"], []))
+
+    def test_it_is_not_read_when_the_owner_was_faster(self):
+        self.opened()
+        self.view = {"state": "MERGED"}
+        self.poll()
+        self.assertEqual((self.state("x"), self.who()), ("merged", ["builder", "checker"]))
+
+    def test_it_waits_during_a_usage_limit(self):
+        self.opened()
+        self.st["quota_until"] = time.time() + 3600
+        self.poll()
+        self.assertEqual((self.state("x"), self.who()), ("pr", ["builder", "checker"]))
+
+    def test_it_waits_for_a_reviewer_and_is_never_merged_without_one(self):
+        self.opened(review=False)
+        d = self.d / "profiles" / BOT
+        (d / ".ticket-swarm").unlink()
+        for _ in range(3):
+            self.poll()
+        self.assertEqual((self.state("x"), self.who(), self.merges()), ("pr", ["builder", "checker"], []))
+        self.assertIn("reviewer to be installed", self.s.reports.status(self.s, self.st))
+        (d / ".ticket-swarm").write_text("")
+        self.poll()
+        self.assertEqual((self.state("x"), self.who()[-1]), ("checking", BOT))
+
+    def test_a_comment_that_cannot_be_posted_stops_no_fix(self):
+        self.reading()
+        real = self.s.sh
+        self.s.sh = lambda c, cwd=None, timeout=120: (
+            self.s.subprocess.CompletedProcess(c, 1, "", "HTTP 502")
+            if c[:3] == ["gh", "pr", "comment"]
+            else real(c, cwd, timeout)
+        )
+        said = self.says(self.FOUND)
+        self.assertEqual(len([x for x in said if "could not write" in x]), 1, said)
+        self.until("building")
+        self.assertIn("an empty name is saved", self.cards[-1][1])
+
+    def test_it_can_follow_the_review_before_the_checker(self):
+        self.set(code_review=True, review=True)
+        self.ready()
+        self.says("VERDICT: PASS")
+        self.says("VERDICT: PASS")
+        self.until("pr")
+        self.poll()
+        self.assertEqual((self.state("x"), self.who()), ("checking", ["builder", BOT, "checker", BOT]))
+        self.assertIn("in depth", self.cards[-1][1])
+        self.assertNotIn("in depth", self.cards[1][1])
+
+    def test_one_repo_of_a_project_can_ask_for_it(self):
+        wanted = self.s.review.wanted
+        self.assertTrue(wanted({"repos": {"a": {}, "b": {"pr_review": True}}}))
+        self.assertTrue(wanted({"pr_review": True}))
+        self.assertFalse(wanted({"repos": {"a": {}, "b": {"pr_review": False}}}))
+
+    def test_its_files_go_with_the_item(self):
+        self.reading(review=False)
+        self.says(self.FOUND)
+        self.fixed()
+        self.until("merged")
+        jobs = self.s.ROOT / "jobs"
+        self.assertTrue((jobs / "p-x-pr-review.json").exists())
+        self.s.cleanup.forget(self.s, self.s.projects()["p"], "p", "x", self.st["items"]["p/x"])
+        self.assertEqual([f.name for f in jobs.glob("*review*")], [])
+
+
+class LocalPullRequest(without_tests(test_swarm.Local)):
+    def test_a_repo_without_github_has_no_pull_request_to_read(self):
+        h = self.s.load(self.s.home("p") / "harness.json", {})
+        self.s.save(self.s.home("p") / "harness.json", {**h, "pr_review": True})
+        d = self.d / "profiles" / BOT
+        d.mkdir(parents=True)
+        (d / ".ticket-swarm").write_text("")
+        test_swarm.Local.test_local_repo_merges_without_github(self)
+
+
 class Profile(unittest.TestCase):
     def test_instructions(self):
         text = (PROFILES / BOT / "SOUL.md").read_text()

@@ -23,6 +23,7 @@ Each project lives in `~/.hermes/swarm/projects/<name>/`. After changing a file 
 | `auto` | plan and start work without asking |
 | `review` | `true`: a person merges. `false`: code merges |
 | `code_review` | `true`: a separate bot [reads every change with fresh eyes](#code-review-with-fresh-eyes) before the checker. Off if not set |
+| `pr_review` | `true`: the same bot [reads each open pull request in depth](#a-review-of-the-open-pull-request), and a builder fixes what it finds there. Off if not set |
 | `merge` | `squash`, `merge` or `rebase` |
 | `ignore_unpaid_checks` | `true`: with `"review": false`, the swarm merges although GitHub [did not run a check because of billing](#checks-that-github-did-not-run). Off if not set |
 | `max_builders` | most items at once for this project (4 if not set). `swarm parallel <n>` sets the most for all projects together |
@@ -56,6 +57,22 @@ The [swarm-reviewer](bots.md#swarm-reviewer) reads every change of a project tha
 Without step 1, the project starts no new work and you are told once. Work that was under way keeps its place and waits. A change is never passed without the review you asked for.
 
 It costs one more bot run for every attempt. `swarm score` shows how many items it read, how many it sent back, and its share of the tokens. Fewer items may pass first time, because there is one more way to fail. Read what it sent back for the first few items: if it is often wrong, switch it off. With `"review": true`, its verdict is on the pull request too. [An exam](exams.md#test-the-code-reviewer) shows what it adds to the checker.
+
+### A review of the open pull request
+
+With `"pr_review": true` the reviewer reads a pull request once more, in depth, after the swarm has opened it. It needs the same bot, so do steps 1 and 2 above first. You can set it with `code_review`, or without it.
+
+- **What it reads.** The request, the project's rules and the whole change, with the code around it. It is told nothing that was written on the pull request, and nothing another bot said.
+- **What it finds is a comment on the pull request.** Code writes it, and it starts with `/swarm`. Code also gives it to a builder, so it does not matter whose GitHub account the swarm uses. The builder fixes it on the same pull request, and the checker checks the fix. This uses one of the three rounds below.
+- **A pass is a comment too.** It does not start with `/swarm`, so it starts no work.
+- **The fixed version is not read again.** The reviewer reads each pull request once.
+- **With `"review": true` you merge,** whatever it says. You are told when the pull request is ready for you.
+- **With `"review": false` code merges,** as it does without this setting, but only after the review. After a pass, or once the fix has passed the checker, the pull request goes through the merge queue: GitHub's checks must be green, and a review that the repo requires still stops it.
+- **Nothing is merged without the review you asked for.** If the reviewer gives no verdict, it is asked again later, up to four times. After that, or if it asks for help, or if the fix fails, the pull request is left to you and you are told. If the bot is not installed, the pull request waits.
+- **A conflict, a red check or your own `/swarm` comment is not lost.** Before the pull request is read, those are dealt with first. After it, a red check or your comment goes to the builder together with what the reviewer found, in one round. A conflict with main is always merged first. If you push to the branch yourself, it is yours and is not read.
+- Switch the setting off, and a pull request that still waited for its review goes on as it did before.
+
+It costs one more bot run for each pull request, and a round of fixes when it finds something. `swarm score` counts it with the other code reviews. It has been tested with fake bots only. Nobody has measured what it finds.
 
 ## Pull requests that wait for you
 
