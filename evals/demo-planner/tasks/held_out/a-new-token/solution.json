@@ -1,0 +1,22 @@
+{
+ "requests": {
+  "gh-70": {
+   "items": [
+    "new-token"
+   ]
+  }
+ },
+ "items": {
+  "new-token": {
+   "goal": "An admin can give a member of their own club a new token",
+   "proof": "python3 -m unittest tests.test_new_token",
+   "area": [
+    "hall/access.py",
+    "tests/test_new_token.py"
+   ],
+   "blocked_by": [],
+   "size": "M",
+   "notes": "Not for members, and not for members of another club. Use secrets.token_urlsafe."
+  }
+ }
+}

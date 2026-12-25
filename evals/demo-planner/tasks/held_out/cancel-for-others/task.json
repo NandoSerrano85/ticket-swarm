@@ -1,0 +1,22 @@
+{
+ "project": "demo-planner",
+ "base": "start",
+ "kind": "plan",
+ "minutes": 45,
+ "requests": [
+  {
+   "key": "gh-55",
+   "title": "Cancelling a booking",
+   "text": "A member can cancel their own booking. An admin can cancel every booking of their own club, and then the member it belonged to gets a message with the day. `bookings.cancel` does both.",
+   "want": {
+    "answer": "items",
+    "most": 2,
+    "area": [
+     "hall/bookings.py"
+    ],
+    "size": "M",
+    "built": "grep -q admin hall/bookings.py"
+   }
+  }
+ ]
+}

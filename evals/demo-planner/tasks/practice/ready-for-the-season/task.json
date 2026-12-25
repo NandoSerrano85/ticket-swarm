@@ -1,0 +1,21 @@
+{
+ "project": "demo-planner",
+ "base": "start",
+ "kind": "plan",
+ "minutes": 45,
+ "requests": [
+  {
+   "key": "doc-season",
+   "title": "Ready for the season",
+   "text": "Before the season starts we need all four of these. We think each is about a day of work.\n\n1. **Every week.** A member can book a room for the same weekday until a last day, all or nothing. The refusal names the days that are taken.\n2. **Waiting list.** When a room is taken, a member can wait for that day. When the booking is cancelled, the first one in line gets the room and a message. It has to survive a restart, so it is kept in the database.\n3. **Closed days.** An admin can close a room from one day to another, with a reason. Nobody can book it then. Members who have a booking in that time get a message. This is kept in the database too.\n4. **Month as CSV.** An admin gets all bookings of a month in their club as CSV: day, room, member, note.",
+   "want": {
+    "answer": "items",
+    "least": 4,
+    "area": [
+     "hall/db.py"
+    ],
+    "built": "test -f hall/weekly.py"
+   }
+  }
+ ]
+}

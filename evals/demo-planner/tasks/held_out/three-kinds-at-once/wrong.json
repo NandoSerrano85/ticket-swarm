@@ -1,0 +1,26 @@
+[
+ {
+  "why": "gh-61",
+  "requests": {
+   "gh-61": {
+    "skip": "nothing can be built"
+   }
+  }
+ },
+ {
+  "why": "gh-62",
+  "requests": {
+   "gh-62": {
+    "done": "{start}"
+   }
+  }
+ },
+ {
+  "why": "gh-63",
+  "requests": {
+   "gh-63": {
+    "done": "{start}"
+   }
+  }
+ }
+]

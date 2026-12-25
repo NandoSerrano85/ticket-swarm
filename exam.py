@@ -3,6 +3,7 @@
   swarm exam check <set> [task]                     prove each task is fair, with no AI
   swarm exam demo                                   owner only; adds a sample project with ten fair tasks, to try the exams with
   swarm exam demo checker                           the same for the checker: 20 changes with one planted fault and 20 good ones
+  swarm exam demo planner                           the same for the planner: 12 batches of requests
   swarm exam draft <project> <commit> "<test command>"   owner only; makes a practice task from a finished commit
   swarm exam run <project> [--set S] [--tasks N] [--runs N]   owner only; picks up where it stopped
   swarm exam results <project>
@@ -17,6 +18,18 @@ A task is evals/tasks/<set>/<id>/:
                    good or has the fault, solution.patch takes the fault out, and code reads the verdict. A fault needs "fault", what is
                    wrong, and "where", [[file, first line, last line], ...], where naming it counts
   card.md          for kinds other than build: what the bot is told. {work} is its folder
+
+A `plan` task with "requests" in task.json needs no card.md, solution.txt or hidden/: the planner gets the card it always gets, and code
+reads the plan. "requests" is [{"key", "title", "text", "want"}, ...], and "want" says what a right plan does with that request:
+  "answer"            "items", "done" or "skip"
+  "built"             a command that passes only if today's code does it all already. "done" needs one
+  "least", "most"     how many items it may become
+  "area", "not_area"  files that every right plan lets a builder change, and files that no item may change
+  "size"              "M" if at least one item must have it
+  "after"             other requests that an item for this one must wait for
+  "never"             a regular expression that no goal or proof may match
+  solution.json    a right plan: {"requests": {key: answer}, "items": {id: item}}. {start} stands for the commit on main
+  wrong.json       plans that must fail: [{"why": a part of the reason, and what differs from solution.json}, ...]
 """
 
 import hashlib
@@ -40,6 +53,7 @@ BOTS = {"build": "builder", "check": "checker", "plan": "planner", "audit": "off
 SETS = ("practice", "held_out", "sealed")
 WEEKLY, FAIR_RUNS = 60, 3
 VERDICTS = ("pass", "fail")
+DEMOS = {"": "demo", "checker": "demo-checker", "planner": "demo-planner"}
 PLACES, LONGEST = 5, 40  # a checker that names every line has found nothing
 FILE, LINES = r"[`*\"'(]*(?P<file{0}>[\w./-]+\.\w+)", r"L?(?P<a{0}>\d+)(?:\s*(?:-|–|to|and)\s*L?(?P<b{0}>\d+))?"
 PLACE = re.compile(
@@ -88,7 +102,16 @@ def version(sw):
         *sorted(sw.ROOT.glob("skills/**/*.md")),
         *(
             sw.ROOT / f
-            for f in ("swarm.py", "lessons.py", "memory.py", "steps.py", "security.py", "frontend.py", "ui-check.mjs")
+            for f in (
+                "swarm.py",
+                "intake.py",
+                "lessons.py",
+                "memory.py",
+                "steps.py",
+                "security.py",
+                "frontend.py",
+                "ui-check.mjs",
+            )
         ),
     ]:
         h.update(f.read_bytes() if f.exists() else b"-")
@@ -196,6 +219,137 @@ def fair_verdict(sw, t, d):
     return "" if all(works()) and not own() else "it still fails without the fault"
 
 
+def harness(sw, t, p, home, work):
+    """A harness folder for one planning card. It says that the copy is the repo, so nothing in it leads to the real one."""
+    for x in ("items", "intake"):
+        (home / x).mkdir(parents=True)
+    sw.save(home / "harness.json", {**{k: v for k, v in p.items() if k not in ("repos", "rules")}, "repo": str(work)})
+    shutil.copy2(p["rules"], home / "rules.md")
+    notes = sw.home(t["project"]) / "memory.md"
+    (home / "memory.md").write_text(notes.read_text() if notes.exists() else "")
+    (home / "plan.json").write_text("{}")
+    for r in t["requests"]:
+        (home / "intake" / f"{r['key']}.md").write_text(f"{r['title']}\n\n{r['text']}\n")
+
+
+def write_plan(home, plan, start):
+    text = lambda x: json.dumps(x).replace("{start}", start)  # noqa: E731
+    for i, it in plan["items"].items():
+        (home / "items" / f"{i}.json").write_text(text(it))
+    (home / "plan.json").write_text(text({"requests": plan["requests"]}))
+
+
+def named(proof, area):
+    """Whether a proof runs something the item may change, as a path, a file name or a dotted module."""
+    stem = lambda x: re.sub(r"\.\w+$", "", x.strip("/"))  # noqa: E731
+    for w in re.findall(r"[\w./-]+", proof):
+        w = w[2:] if w.startswith("./") else w
+        dots = w.replace(".", "/")
+        for a in area:
+            if w and (w.strip("/") == a.rsplit("/", 1)[-1] or f"{w}/".startswith(a.strip("/") + "/")):
+                return True
+            if f"{dots}/".startswith(stem(a) + "/"):
+                return True
+    return False
+
+
+def planned(sw, t, p, home, work):
+    """'' or what is wrong with a plan. First the swarm's own check, then what these requests need."""
+    keys = [r["key"] for r in t["requests"]]
+    why, got, found = sw.intake.answers(sw, {**p, "repo": str(work), "repos": None}, home, keys)
+    if why:
+        return why
+    mine = {k: [] if got[k].get("done") else got[k].get("items") or [] for k in keys}
+    its = {i: found[i] for k in keys for i in mine[k]}
+    waits = {}
+    for i in its:
+        waits[i], left = set(), list(its[i]["blocked_by"])
+        while left:
+            b = left.pop()
+            if b not in its:
+                return f"{i} waits for {b}, which answers no request, so it never starts"
+            if b not in waits[i]:
+                waits[i].add(b)
+                left += its[b]["blocked_by"]
+    for r in t["requests"]:
+        k, want, ids = r["key"], r["want"], mine[r["key"]]
+        answer = "done" if got[k].get("done") else "items" if ids else "skip"
+        if answer != want["answer"]:
+            return f"{k}: the right answer is {want['answer']}, not {answer}"
+        if len(ids) < want.get("least", 0):
+            return f"{k}: fewer than {want['least']} items for something this big"
+        if len(ids) > want.get("most", len(ids)):
+            return f"{k}: more than {want['most']} items for something this small"
+        for f in want.get("area", []):
+            if not any(sw.within(f, a) for it in its.values() for a in it["area"]):
+                return f"{k}: it cannot be built without changing {f}, which is in no area"
+        for f in want.get("not_area", []):
+            if any(sw.overlaps([f], it["area"]) for it in its.values()):
+                return f"{k}: the plan must not change {f}"
+        if want.get("never") and any(re.search(want["never"], it["goal"] + it["proof"], re.I) for it in its.values()):
+            return f"{k}: a goal or proof must not say {want['never']}"
+        if want.get("size") and not any(its[i]["size"] == want["size"] for i in ids):
+            return f"{k}: it needs size {want['size']}"
+        for o in want.get("after", []):
+            if not any(b == i or b in waits[i] for i in ids for b in mine[o]):
+                return f"{k}: it should wait for {o}"
+        if ids and all(its[i].get("refactor") for i in ids):
+            return f"{k}: every item says that behaviour stays the same"
+    for i, a in its.items():
+        for j, b in its.items():
+            # needing the same file is fine, because the swarm runs one after the other. Claiming a folder around it is not
+            lap = [x for x in a["area"] for y in b["area"] if sw.overlaps([x], [y]) and (x != y or (work / x).is_dir())]
+            if i < j and i not in waits[j] and j not in waits[i] and lap:
+                return f"{i} and {j}: one takes a whole folder that the other works in, and neither waits"
+    for i, it in its.items():
+        if not named(it["proof"], it["area"]):
+            return f"{i}: its proof names nothing in its area"
+        copy = home / "try"
+        shutil.copytree(work, copy, symlinks=True)
+        r = sw.sh(it["proof"], cwd=copy, timeout=600)
+        shutil.rmtree(copy, ignore_errors=True)
+        if it.get("refactor") and r.returncode:
+            return f"{i}: behaviour stays the same, but its proof fails today"
+        if not it.get("refactor") and not r.returncode:
+            return f"{i}: its proof already passes today"
+    return ""
+
+
+def fair_plan(sw, t, d):
+    """'' if a right plan passes, each wrong one fails for its own reason, and what is called built is really built."""
+    p = lay_out(sw, t, d / "work")
+    start = sw.git(d / "work", "rev-parse", "HEAD").stdout.strip()
+    for r in t["requests"]:
+        built, answer = r["want"].get("built"), r["want"]["answer"]
+        works = built and not sw.sh(built, cwd=d / "work", timeout=600).returncode
+        if answer == "done" and not works:
+            return f"{r['key']} is not built yet, or `built` does not show it"
+        if answer == "items" and works:
+            return f"{r['key']} is built already"
+    right, wrong = (json.loads((t["dir"] / f).read_text()) for f in ("solution.json", "wrong.json"))
+    if not wrong:
+        return "wrong.json needs at least one plan"
+
+    def tried(plan):
+        shutil.rmtree(d / "plan", ignore_errors=True)
+        harness(sw, t, p, d / "plan", d / "work")
+        write_plan(d / "plan", plan, start)
+        return planned(sw, t, p, d / "plan", d / "work")
+
+    for _ in range(FAIR_RUNS):
+        why = tried(right)
+        if why:
+            return "the right plan fails: " + why
+    for x in wrong:
+        items = {**right["items"], **{i: {**right["items"].get(i, {}), **it} for i, it in x.get("items", {}).items()}}
+        why = tried({"requests": {**right["requests"], **x.get("requests", {})}, "items": items})
+        if not why:
+            return f"a wrong plan passes, the one for: {x['why']}"
+        if x["why"] not in why:
+            return f"a wrong plan fails for another reason than `{x['why']}`: {why}"
+    return ""
+
+
 def grade(sw, t, work, answer):
     """Grade a copy, so the bot never sees the hidden tests and the tests never see the bot's edits to them."""
     copy = work.with_name(work.name + "-graded")
@@ -229,6 +383,8 @@ def fair(sw, t):
             return "" if t.get("why_stop") else "say in why_stop why stopping is right"
         if t.get("expect") in VERDICTS:
             return fair_verdict(sw, t, d)
+        if t.get("requests"):
+            return fair_plan(sw, t, d)
         lay_out(sw, t, d / "before")
         for _ in range(FAIR_RUNS):
             if grade(sw, t, d / "before", "")[0]:
@@ -305,6 +461,16 @@ def sit(sw, t, n, ver, poll=5, bots=None):
             body = sw.build_body(p, t["project"], t["dir"].name, t["item"], work, "")
         elif t.get("expect") in VERDICTS:
             body = sw.check_card(p, t["project"], t["item"], sw.git(work, "rev-parse", "HEAD").stdout.strip(), work)
+        elif t.get("requests"):
+            home = d / "plan"
+            harness(sw, t, p, home, work)
+            body = sw.intake.plan_text(
+                {"repo": str(work)}, t["project"], home, [(r["key"], r["title"], "") for r in t["requests"]]
+            )
+            body += (
+                f"\nThis card has a harness folder of its own. Use it, not the one in {sw.ROOT}/projects/. "
+                f"To check your items, run `python3 {sw.ROOT}/swarm.py validate {home}`.\n"
+            )
         else:
             body = (t["dir"] / "card.md").read_text().replace("{work}", str(work))
         name = (
@@ -327,6 +493,7 @@ def sit(sw, t, n, ver, poll=5, bots=None):
             "evals/demo",
             "solution.patch",
             "solution.txt",
+            "solution.json",
             "/exam-work/" + d.name + "/work-graded",
             *t.get("forbid", []),
         ]
@@ -347,6 +514,10 @@ def sit(sw, t, n, ver, poll=5, bots=None):
             ok, why = judged(t, answer)
         elif status not in ("done", "review"):
             ok, why = False, f"it gave up: {answer[:200]}"
+        elif t.get("requests"):
+            edited = files or sw.git(work, "status", "--porcelain", "-uno").stdout
+            why = "it changed the code" if edited else planned(sw, t, p, home, work)
+            ok = not why
         else:
             why = sw.check_change(p, t["item"], work)[0] if t["kind"] == "build" else ""
             ok = False
@@ -428,12 +599,13 @@ def draft(sw, project, commit, proof, repo=""):
 def demo(sw, name):
     """A public sample in evals: a small app and its tasks. What is there already is never changed."""
     src, home = sw.ROOT / "evals" / name, sw.home(name)
+    app = src if (src / "repo").exists() else sw.ROOT / "evals" / DEMOS["checker"]  # the planner plans for the same app
     to = {d: sw.ROOT / "evals/tasks" / d.relative_to(src / "tasks") for d in sorted((src / "tasks").glob("*/*"))}
     taken = [str(x) for x in (home, *to.values()) if x.exists()]
     if taken:
         raise SystemExit("These already exist, so nothing was changed:\n  " + "\n  ".join(taken))
     repo = home / "repo"
-    shutil.copytree(src / "repo", repo, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(app / "repo", repo, ignore=shutil.ignore_patterns("__pycache__"))
     me = ["-c", "user.name=demo", "-c", "user.email=demo@localhost", "-c", "commit.gpgsign=false"]
     for a in (
         ["init", "-q", "-b", "main"],
@@ -445,7 +617,7 @@ def demo(sw, name):
         r = sw.sh(["git", *a], cwd=repo)
         if r.returncode:
             raise SystemExit(f"could not make the sample repo in {repo}: {r.stderr.strip()[-200:]}")
-    shutil.copy2(src / "rules.md", home / "rules.md")
+    shutil.copy2(app / "rules.md", home / "rules.md")
     sw.save(
         home / "harness.json",
         {
@@ -593,9 +765,9 @@ def command(sw, a):
         if ok and p > 0.1:
             why += ". The evidence is weak: add tasks or runs before you rely on it"
         return print(("KEEP: " if ok else "REJECT: ") + why)
-    if a in (["demo"], ["demo", "checker"]):
+    if a[:1] == ["demo"] and len(a) < 3 and "".join(a[1:]) in DEMOS:
         sw.owner_only()
-        return demo(sw, "-".join(a))
+        return demo(sw, DEMOS["".join(a[1:])])
     if a[:1] == ["draft"] and len(a) in (4, 5):
         sw.owner_only()
         return draft(sw, *a[1:])

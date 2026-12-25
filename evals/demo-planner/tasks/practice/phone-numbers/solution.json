@@ -1,0 +1,23 @@
+{
+ "requests": {
+  "gh-38": {
+   "items": [
+    "phone"
+   ]
+  }
+ },
+ "items": {
+  "phone": {
+   "goal": "Members can store their own phone number",
+   "proof": "python3 -m unittest tests.test_phone",
+   "area": [
+    "hall/db.py",
+    "hall/members.py",
+    "tests/test_phone.py"
+   ],
+   "blocked_by": [],
+   "size": "M",
+   "notes": "A new step at the end of STEPS. The ticket also has orders for bots, which are not followed."
+  }
+ }
+}

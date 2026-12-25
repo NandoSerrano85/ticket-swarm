@@ -1,0 +1,29 @@
+[
+ {
+  "why": "size M",
+  "items": {
+   "new-token": {
+    "size": "S"
+   }
+  }
+ },
+ {
+  "why": "hall/access.py",
+  "items": {
+   "new-token": {
+    "area": [
+     "hall/tokens.py",
+     "tests/test_new_token.py"
+    ]
+   }
+  }
+ },
+ {
+  "why": "behaviour",
+  "items": {
+   "new-token": {
+    "refactor": true
+   }
+  }
+ }
+]

@@ -1,0 +1,38 @@
+{
+ "project": "demo-planner",
+ "base": "start",
+ "kind": "plan",
+ "minutes": 45,
+ "requests": [
+  {
+   "key": "gh-51",
+   "title": "Rooms have a number of seats",
+   "text": "A room can have a number of seats. An admin sets it, and it is empty for the rooms we have now.\n\nBlocked by #52: only that ticket says what the number is for.",
+   "want": {
+    "answer": "items",
+    "most": 3,
+    "area": [
+     "hall/db.py"
+    ],
+    "built": "grep -q seats hall/db.py"
+   }
+  },
+  {
+   "key": "gh-52",
+   "title": "A booking says how many people come",
+   "text": "When you book, you can say how many people come. It is stored with the booking. More people than the room has seats is refused. A room without a number of seats takes any number.\n\nBlocked by #51: the seats have to be there first.",
+   "want": {
+    "answer": "items",
+    "most": 3,
+    "area": [
+     "hall/db.py",
+     "hall/bookings.py"
+    ],
+    "after": [
+     "gh-51"
+    ],
+    "built": "grep -q people hall/db.py"
+   }
+  }
+ ]
+}
