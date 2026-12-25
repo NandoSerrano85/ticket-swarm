@@ -2678,6 +2678,7 @@ class Exam(Base):
                 self.end = ("running", "rate_limited", "", "429")
             return real(*a)
 
+        self.addCleanup(setattr, self.x, "sit", real)
         self.x.sit = sit
         self.x.run(self.s, "p", ["practice"], 0, 1, 0)
         self.assertEqual(len(self.x.rows(self.s, "p")), 1)
