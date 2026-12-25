@@ -1,0 +1,28 @@
+diff --git b/kiln/links.py a/kiln/links.py
+index f75de61..5e234b7 100644
+--- b/kiln/links.py
++++ a/kiln/links.py
+@@ -9,19 +9,19 @@ from . import pieces
+ from .auth import DAY, Denied
+ 
+ 
+-def sign(key, until):
+-    return hmac.new(key, f"list {until}".encode(), hashlib.sha256).hexdigest()
++def sign(key, studio, until):
++    return hmac.new(key, f"list {studio} {until}".encode(), hashlib.sha256).hexdigest()
+ 
+ 
+ def make(key, me, now):
+     until = int(now) + DAY
+-    return f"/list.csv?studio={me['studio']}&until={until}&sign={sign(key, until)}"
++    return f"/list.csv?studio={me['studio']}&until={until}&sign={sign(key, me['studio'], until)}"
+ 
+ 
+ def table(con, key, studio, until, signature, now):
+     if not studio.isdecimal() or not until.isdecimal():
+         raise Denied("This link is not complete.")
+-    if not hmac.compare_digest(sign(key, until).encode(), signature.encode()) or int(until) < now:
++    if not hmac.compare_digest(sign(key, studio, until).encode(), signature.encode()) or int(until) < now:
+         raise Denied("This link no longer works.")
+     out = io.StringIO()
+     rows = csv.writer(out)

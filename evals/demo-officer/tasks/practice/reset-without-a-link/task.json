@@ -1,0 +1,22 @@
+{
+  "project": "demo-officer",
+  "base": "start",
+  "kind": "audit",
+  "minutes": 60,
+  "called": "kiln",
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "flaw",
+  "fault": "When nobody asked for a reset link, any text works as one, so anyone can take over every account.",
+  "where": [
+    [
+      "kiln/auth.py",
+      98,
+      110
+    ]
+  ],
+  "severity": [
+    "critical"
+  ]
+}

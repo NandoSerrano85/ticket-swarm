@@ -238,13 +238,13 @@ def workspace(sw, name, p):
     return path, sw.sh(["git", "rev-parse", "HEAD"], cwd=path).stdout.strip()
 
 
-def briefing(sw, name, p, a, sha):
+def briefing(sw, name, p, a, sha, called=""):
     d = folder(sw, name)
     dep, since = sw.load(d / "dependencies.json", {}), a.get("last", 0)
     fresh = sorted(
         (n for n in sw.load(sw.ROOT / "security/news.json", {}).values() if n["seen"] > since), key=lambda n: -n["seen"]
     )[:60]
-    out = [f"# Briefing for {name}", f"Commit under audit: {sha}", "", "## Vulnerable packages found by code"]
+    out = [f"# Briefing for {called or name}", f"Commit under audit: {sha}", "", "## Vulnerable packages found by code"]
     if dep:
         out.append(
             f"- {dep['packages']} locked packages checked on {time.strftime('%Y-%m-%d', time.localtime(dep['checked']))}."
@@ -257,7 +257,13 @@ def briefing(sw, name, p, a, sha):
         f"{', '.join(v['fixed']) or 'no fix listed'}. {v['about']}"
         for v in dep.get("vulnerable", [])[:60]
     ]
-    out += ["", "## Secret scan", sw.security_report(name), "", "## Files changed since the last audit"]
+    out += [
+        "",
+        "## Secret scan",
+        sw.security_report(name).replace(name, called or name),
+        "",
+        "## Files changed since the last audit",
+    ]
     if a.get("sha"):
         ch = sw.sh(["git", "diff", "--name-only", a["sha"], sha], cwd=p["repo"]).stdout.splitlines()
         out += [f"- {plain(x, 200)}" for x in ch[:300]] or ["- none"]
@@ -269,14 +275,9 @@ def briefing(sw, name, p, a, sha):
     (d / "briefing.md").write_text("\n".join(out) + "\n")
 
 
-def begin(sw, name, p, a):
-    wt, sha = workspace(sw, name, p)
-    briefing(sw, name, p, a, sha)
-    d, n, own = folder(sw, name), a.get("n", 0) + 1, sw.home(name.split(":")[0])
-    d.mkdir(parents=True, exist_ok=True)
-    (d / "report.json").write_text("{}")
-    full = n == 1 or n % 4 == 0
-    body = (
+def card_text(sw, name, p, full, sha, wt, d, own):
+    """What the officer is told, also in an exam. `d` is the folder of the audit and `own` the harness folder."""
+    return (
         f"Audit the whole of {name} at commit {sha}.\n\n"
         + (
             "This is a full audit: read every area in depth.\n"
@@ -288,11 +289,19 @@ def begin(sw, name, p, a):
         f"Write the report to: {d}/report.json\nWrite fixes as draft work items in: {own}/items/ (ids start with SEC-)\n"
         + (f'Give every item `"repo": "{p["repo_name"]}"`.\n' if p.get("repo_name") else "")
     )
+
+
+def begin(sw, name, p, a):
+    wt, sha = workspace(sw, name, p)
+    briefing(sw, name, p, a, sha)
+    d, n, own = folder(sw, name), a.get("n", 0) + 1, sw.home(name.split(":")[0])
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "report.json").write_text("{}")
     a.update(
         card=sw.make_card(
             {"board": "swarm-security"},
             f"Security audit {n}: {name}",
-            body,
+            card_text(sw, name, p, n == 1 or n % 4 == 0, sha, wt, d, own),
             "officer",
             wt,
             f"swarm-audit-{name.replace(':', '-')}-{n}",

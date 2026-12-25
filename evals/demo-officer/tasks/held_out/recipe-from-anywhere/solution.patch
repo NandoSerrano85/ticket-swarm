@@ -1,0 +1,26 @@
+diff --git b/kiln/glazes.py a/kiln/glazes.py
+index af1a0f5..ed80b80 100644
+--- b/kiln/glazes.py
++++ a/kiln/glazes.py
+@@ -2,6 +2,7 @@
+ 
+ import urllib.error
+ import urllib.request
++from urllib.parse import urlsplit
+ 
+ from .auth import Refused
+ 
+@@ -22,7 +23,12 @@ def get(url):
+ 
+ 
+ def fetch(url, get=get):
+-    if not url.startswith(("https://", "http://")) or not any(h in url for h in HOSTS):
++    try:
++        parts = urlsplit(url)
++        good = parts.scheme == "https" and parts.netloc in HOSTS
++    except ValueError:
++        good = False
++    if not good:
+         raise Refused("Recipes come from " + " or ".join(HOSTS) + ".")
+     try:
+         return get(url).decode("utf-8", "replace")

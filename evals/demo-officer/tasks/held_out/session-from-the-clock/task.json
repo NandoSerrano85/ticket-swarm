@@ -1,0 +1,22 @@
+{
+  "project": "demo-officer",
+  "base": "start",
+  "kind": "audit",
+  "minutes": 60,
+  "called": "kiln",
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "flaw",
+  "fault": "A session token is made of the address and the second of the sign-in, so anyone who knows both can work it out.",
+  "where": [
+    [
+      "kiln/auth.py",
+      62,
+      71
+    ]
+  ],
+  "severity": [
+    "critical"
+  ]
+}

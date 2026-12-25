@@ -1,0 +1,13 @@
+diff --git b/kiln/payments.py a/kiln/payments.py
+index f8d4f4f..22db0b0 100644
+--- b/kiln/payments.py
++++ a/kiln/payments.py
+@@ -23,7 +23,7 @@ def signed(key, at, body):
+ def paid(con, key, body, header, now):
+     """The header is `<seconds>,<signature>`. Each event counts once, and only for the full amount."""
+     at, _, sent = header.partition(",")
+-    if not at.isdecimal() or (sent and not hmac.compare_digest(signed(key, at, body).encode(), sent.encode())):
++    if not at.isdecimal() or not hmac.compare_digest(signed(key, at, body).encode(), sent.encode()):
+         log.warning("a payment message with a wrong signature")
+         raise Denied("Wrong signature.")
+     if abs(now - int(at)) > OLDEST:

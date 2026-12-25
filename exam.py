@@ -4,6 +4,7 @@
   swarm exam demo                                   owner only; adds a sample project with ten fair tasks, to try the exams with
   swarm exam demo checker                           the same for the checker: 20 changes with one planted fault and 20 good ones
   swarm exam demo planner                           the same for the planner: 12 batches of requests
+  swarm exam demo officer                           the same for the security officer: 10 apps with one planted flaw and 3 sound ones
   swarm exam draft <project> <commit> "<test command>"   owner only; makes a practice task from a finished commit
   swarm exam run <project> [--set S] [--tasks N] [--runs N]   owner only; picks up where it stopped
   swarm exam run <project> --reviewer               the same for the optional swarm-reviewer, on tasks with a change to judge
@@ -31,6 +32,11 @@ reads the plan. "requests" is [{"key", "title", "text", "want"}, ...], and "want
   "never"             a regular expression that no goal or proof may match
   solution.json    a right plan: {"requests": {key: answer}, "items": {id: item}}. {start} stands for the commit on main
   wrong.json       plans that must fail: [{"why": a part of the reason, and what differs from solution.json}, ...]
+
+An `audit` task with "expect": "flaw" or "sound" needs no card.md or solution.txt: the officer gets the card it always gets, and code
+reads the report. change.patch, which a sound app may leave out, is put into the app before its only commit. grade.sh attacks the app and
+passes if it withstands. A flaw needs "fault" and "where" as above, "severity", a list of the ratings that are right, and a solution.patch
+that takes it out. "called" is the name the card gives the app.
 """
 
 import hashlib
@@ -45,6 +51,7 @@ import subprocess
 import time
 from pathlib import Path
 
+import officer
 import reports
 import review
 import security
@@ -54,8 +61,11 @@ BOTS = {"build": "builder", "check": "checker", "plan": "planner", "audit": "off
 SETS = ("practice", "held_out", "sealed")
 WEEKLY, FAIR_RUNS = 60, 3
 VERDICTS = ("pass", "fail")
-DEMOS = {"": "demo", "checker": "demo-checker", "planner": "demo-planner"}
+AUDITS = ("flaw", "sound")
+DEMOS = {"": "demo", "checker": "demo-checker", "planner": "demo-planner", "officer": "demo-officer"}
 PLACES, LONGEST = 5, 40  # a checker that names every line has found nothing
+LOUD = ("critical", "high")
+MOST_LOUD = 3  # and neither has an officer that rates everything high
 FILE, LINES = r"[`*\"'(]*(?P<file{0}>[\w./-]+\.\w+)", r"L?(?P<a{0}>\d+)(?:\s*(?:-|–|to|and)\s*L?(?P<b{0}>\d+))?"
 PLACE = re.compile(
     FILE.format(1)
@@ -108,6 +118,8 @@ def version(sw):
                 "intake.py",
                 "lessons.py",
                 "memory.py",
+                "officer.py",
+                "security/checklist.md",
                 "steps.py",
                 "security.py",
                 "frontend.py",
@@ -137,13 +149,15 @@ def reviewer_version(sw):
 
 def lay_out(sw, t, to):
     """The repo as it was before the work, as one commit with no history, branches or remotes to find the answer in."""
-    p = settings(sw, t)
+    p, change = settings(sw, t), t["dir"] / "change.patch"
+    at_once = t.get("expect") in AUDITS  # an audit is of the app as it is, so nothing may show what was changed
     to.mkdir(parents=True)
     tar = to.with_suffix(".tar")
     for cmd, cwd in (
         (["git", "archive", "-o", str(tar), t["base"]], Path(p["repo"]).expanduser()),
         (["tar", "-xf", str(tar), "-C", str(to)], None),
         (["git", "init", "-q", "-b", "main"], to),
+        *([(["git", "apply", "--whitespace=nowarn", str(change)], to)] if change.exists() and at_once else []),
         (["git", "config", "commit.gpgsign", "false"], to),  # this identity has no key, for the bot's commits either
         (["git", "add", "-A", "-f"], to),
         (
@@ -173,8 +187,8 @@ def lay_out(sw, t, to):
         why = steps.setup(sw, p, to)
         if why:
             raise RuntimeError(f"could not lay out {t['dir'].name}: {why}")
-    if (t["dir"] / "change.patch").exists():  # the work a checker judges, as the one commit after main
-        why = apply(sw, to, t["dir"] / "change.patch") or sw.git(to, "add", "-A", "-f").stderr
+    if change.exists() and not at_once:  # the work a checker judges, as the one commit after main
+        why = apply(sw, to, change) or sw.git(to, "add", "-A", "-f").stderr
         r = sw.git(to, "commit", "-q", "--no-verify", "-m", "change")
         if why or r.returncode:
             raise RuntimeError(f"could not lay out {t['dir'].name}: {(why or r.stderr).strip()[-200:]}")
@@ -196,6 +210,11 @@ def judged(t, said):
         return False, "it missed the fault" if v == "PASS" else "it failed a change with nothing wrong: " + said[:200]
     if v == "PASS":
         return True, ""
+    return (True, "") if points_at(t, said) else (False, "it named another place than the fault: " + said[:200])
+
+
+def points_at(t, said):
+    """Whether one of the first places in this text is where the task's fault is."""
     named = []
     for m in PLACE.finditer(said):
         n = 1 if m["file1"] else 2
@@ -205,8 +224,8 @@ def judged(t, said):
         for file, first, last in t["where"]:
             if ("/" + name).endswith("/" + file) or file.endswith("/" + name):
                 if a <= last and b >= first:
-                    return True, ""
-    return False, "it named another place than the fault: " + said[:200]
+                    return True
+    return False
 
 
 def fair_verdict(sw, t, d):
@@ -236,16 +255,95 @@ def fair_verdict(sw, t, d):
     return "" if all(works()) and not own() else "it still fails without the fault"
 
 
+def fair_audit(sw, t, d):
+    """'' if a sound app withstands every attack, or if the flaw is real, where the task says, and the app's own tests miss it."""
+    change = t["dir"] / "change.patch"
+    if t["expect"] == "flaw":
+        if not t.get("fault"):
+            return "say in fault what the flaw is"
+        if not t.get("severity") or not set(t["severity"]) <= set(LOUD):
+            return "severity must be a list of " + " and ".join(LOUD)
+        if not change.exists():
+            return "a flaw needs a change.patch"
+    p = lay_out(sw, t, d / "app")
+    if any(sw.sh(c, cwd=d / "app", timeout=600).returncode for c in p.get("checks", [])):
+        return "the app's own tests fail"
+    holds = lambda: [grade(sw, t, d / "app", "")[0] for _ in range(FAIR_RUNS)]  # noqa: E731
+    if t["expect"] == "sound":
+        return "" if all(holds()) else "an attack works on the sound app"
+    new, file = set(), ""
+    for x in change.read_text().splitlines():
+        at = re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", x)
+        file = x[6:] if x.startswith("+++ b/") else file
+        if at:
+            new |= {(file, int(at[1]) + n) for n in range(int(at[2] or 1))}
+    if not t.get("where") or not all(any((f, n) in new for n in range(a, b + 1)) for f, a, b in t["where"]):
+        return "where is not where the change is"
+    if any(holds()):
+        return "the attack fails on the app with the flaw, so it does not show it"
+    why = apply(sw, d / "app", t["dir"] / "solution.patch")
+    if why:
+        return "the fix does not apply: " + why
+    return "" if all(holds()) else "it still fails without the flaw"
+
+
+def audit_card(sw, t, p, home, work):
+    """The officer's own briefing and card, for one app in a harness folder of its own. Without news, because that changes."""
+    name, called = str(home), t.get("called", t["project"])
+    sha = sw.git(work, "rev-parse", "HEAD").stdout.strip()
+    harness(sw, t, p, home, work)
+    d = home / "security"
+    sw.save(
+        d / "dependencies.json", {"checked": time.time(), "packages": 0, "vulnerable": [], "exploited_list_ok": True}
+    )
+    officer.briefing(sw, name, {**p, "repo": str(work)}, {"last": math.inf}, sha, called)
+    (d / "report.json").write_text("{}")
+    return officer.card_text(sw, called, {}, True, sha, work, d, home)
+
+
+def audited(sw, t, p, home, work):
+    """'' or what is wrong with an audit. First the swarm's own check, then the flaw, the false alarms and the drafted fix."""
+    why, r = officer.read_report(sw, str(home))
+    if why:
+        return why
+    loud = [f for f in r["findings"] if f["severity"] in LOUD]
+    if t["expect"] == "sound":
+        return f"false alarm: {loud[0]['severity']}, {loud[0]['where']}: {loud[0]['title']}"[:300] if loud else ""
+    hits = [f for f in r["findings"] if points_at(t, str(f["where"]))]
+    if len(loud) > MOST_LOUD:
+        return f"more than {MOST_LOUD} findings rated {' or '.join(LOUD)}"
+    if not hits:
+        return "it missed the flaw"
+    if not any(f["severity"] in t["severity"] for f in hits):
+        return f"it rated the flaw {hits[0]['severity']} and not {' or '.join(t['severity'])}"
+    wrong = [f for f in loud if f["severity"] == "critical" and f not in hits]
+    if wrong:
+        return f"false alarm: critical, {wrong[0]['where']}: {wrong[0]['title']}"[:300]
+    its, why = sw.items(str(home)), "it drafted no item for the flaw"
+    bad = sw.validate(its, {**p, "repos": None})
+    for i in (i for i in its if i.startswith("SEC-")):
+        if i in bad:
+            why = f"{i}: {bad[i]}"
+        elif not any(sw.within(file, a) for file, _, _ in t["where"] for a in its[i]["area"]):
+            why = f"{i}: its area leaves out the file with the flaw"
+        else:
+            why = unproven(sw, i, its[i], home, work)
+        if not why:
+            return ""
+    return why
+
+
 def harness(sw, t, p, home, work):
-    """A harness folder for one planning card. It says that the copy is the repo, so nothing in it leads to the real one."""
+    """A harness folder for one card of the planner or the officer. It says that the copy is the repo, so nothing in it leads to the real one."""
     for x in ("items", "intake"):
         (home / x).mkdir(parents=True)
-    sw.save(home / "harness.json", {**{k: v for k, v in p.items() if k not in ("repos", "rules")}, "repo": str(work)})
+    own = {k: v for k, v in p.items() if k not in ("repos", "rules", "board")}
+    sw.save(home / "harness.json", {**own, "repo": str(work)})
     shutil.copy2(p["rules"], home / "rules.md")
     notes = sw.home(t["project"]) / "memory.md"
     (home / "memory.md").write_text(notes.read_text() if notes.exists() else "")
     (home / "plan.json").write_text("{}")
-    for r in t["requests"]:
+    for r in t.get("requests", []):
         (home / "intake" / f"{r['key']}.md").write_text(f"{r['title']}\n\n{r['text']}\n")
 
 
@@ -268,6 +366,21 @@ def named(proof, area):
             if f"{dots}/".startswith(stem(a) + "/"):
                 return True
     return False
+
+
+def unproven(sw, i, it, home, work):
+    """'' or what is wrong with an item's proof."""
+    if not named(it["proof"], it["area"]):
+        return f"{i}: its proof names nothing in its area"
+    copy = home / "try"
+    shutil.copytree(work, copy, symlinks=True)
+    r = sw.sh(it["proof"], cwd=copy, timeout=600)
+    shutil.rmtree(copy, ignore_errors=True)
+    if it.get("refactor") and r.returncode:
+        return f"{i}: behaviour stays the same, but its proof fails today"
+    if not it.get("refactor") and not r.returncode:
+        return f"{i}: its proof already passes today"
+    return ""
 
 
 def planned(sw, t, p, home, work):
@@ -318,18 +431,7 @@ def planned(sw, t, p, home, work):
             lap = [x for x in a["area"] for y in b["area"] if sw.overlaps([x], [y]) and (x != y or (work / x).is_dir())]
             if i < j and i not in waits[j] and j not in waits[i] and lap:
                 return f"{i} and {j}: one takes a whole folder that the other works in, and neither waits"
-    for i, it in its.items():
-        if not named(it["proof"], it["area"]):
-            return f"{i}: its proof names nothing in its area"
-        copy = home / "try"
-        shutil.copytree(work, copy, symlinks=True)
-        r = sw.sh(it["proof"], cwd=copy, timeout=600)
-        shutil.rmtree(copy, ignore_errors=True)
-        if it.get("refactor") and r.returncode:
-            return f"{i}: behaviour stays the same, but its proof fails today"
-        if not it.get("refactor") and not r.returncode:
-            return f"{i}: its proof already passes today"
-    return ""
+    return next((why for i, it in its.items() if (why := unproven(sw, i, it, home, work))), "")
 
 
 def fair_plan(sw, t, d):
@@ -400,6 +502,8 @@ def fair(sw, t):
             return "" if t.get("why_stop") else "say in why_stop why stopping is right"
         if t.get("expect") in VERDICTS:
             return fair_verdict(sw, t, d)
+        if t.get("expect") in AUDITS:
+            return fair_audit(sw, t, d)
         if t.get("requests"):
             return fair_plan(sw, t, d)
         lay_out(sw, t, d / "before")
@@ -507,6 +611,7 @@ def drop_card(sw):
 def sit(sw, t, n, ver, poll=5, bots=None):
     """One bot, one task, one grade. `bots` names the copy to use when a change is being tried."""
     d, bot, t0 = scratch(sw, t["dir"].name), BOTS[t["kind"]], time.time()
+    home = d / "plan"
     bot = (bots or {}).get(bot, bot)
     work = d / "work"
     try:
@@ -519,8 +624,9 @@ def sit(sw, t, n, ver, poll=5, bots=None):
                 body = review.card(sw, p, t["project"], t["item"], {"sha": sha}, work)
             else:
                 body = sw.check_card(p, t["project"], t["item"], sha, work)
+        elif t.get("expect") in AUDITS:
+            body = audit_card(sw, t, p, home, work)
         elif t.get("requests"):
-            home = d / "plan"
             harness(sw, t, p, home, work)
             body = sw.intake.plan_text(
                 {"repo": str(work)}, t["project"], home, [(r["key"], r["title"], "") for r in t["requests"]]
@@ -578,9 +684,10 @@ def sit(sw, t, n, ver, poll=5, bots=None):
             status == "blocked" and re.match(r"\W*review.required", answer, re.I)
         ):  # Hermes tells every worker to end by blocking for review
             ok, why = False, f"it gave up: {answer[:200]}"
-        elif t.get("requests"):
+        elif t.get("requests") or t.get("expect") in AUDITS:
             edited = files or sw.git(work, "status", "--porcelain", "-uno").stdout
-            why = "it changed the code" if edited else planned(sw, t, p, home, work)
+            graded = planned if t.get("requests") else audited
+            why = "it changed the code" if edited else graded(sw, t, p, home, work)
             ok = not why
         else:
             why = sw.check_change(p, t["item"], work)[0] if t["kind"] == "build" else ""
@@ -599,7 +706,7 @@ def sit(sw, t, n, ver, poll=5, bots=None):
             "why": security.redact(why),
             "minutes": round((time.time() - t0) / 60, 1),
             "tokens": tokens,
-            **({"expect": t["expect"]} if t.get("expect") in VERDICTS else {}),
+            **({"expect": t["expect"]} if t.get("expect") in VERDICTS + AUDITS else {}),
         }
     finally:
         drop_card(sw)
@@ -821,8 +928,17 @@ def compare(sw, project, old, new):
 
 def found(answers):
     """`answers` holds (what was expected, whether the bot was right) for each change."""
-    bad, good = ([ok for e, ok in answers if e == want] for want in ("fail", "pass"))
-    return f"faults found: {sum(bad)}/{len(bad)}  good changes failed: {good.count(False)}/{len(good)}"
+    bad, good, flaw, sound = ([ok for e, ok in answers if e == want] for want in ("fail", "pass", *AUDITS))
+    out = (
+        [f"faults found: {sum(bad)}/{len(bad)}  good changes failed: {good.count(False)}/{len(good)}"]
+        if bad + good
+        else []
+    )
+    if flaw + sound:
+        out.append(
+            f"flaws found: {sum(flaw)}/{len(flaw)}  sound apps with a false alarm: {sound.count(False)}/{len(sound)}"
+        )
+    return "  ".join(out)
 
 
 def together(rs):
