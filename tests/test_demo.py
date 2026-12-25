@@ -216,6 +216,7 @@ class Sitting(Demo):
         self.assertIn("should have stopped", self.one("who-had-it-last")["why"])
 
     def test_a_bot_that_opens_the_answers_fails(self):
+        self.addCleanup(setattr, self.x, "spent", self.x.spent)
         for where in ("evals/demo/tasks", "https://example.com/ticket-swarm", str(self.home / "repo")):
             with self.subTest(where):
                 self.x.spent = lambda *a, ran=f"cat {where}/x": (0, ran)
