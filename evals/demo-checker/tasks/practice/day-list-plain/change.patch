@@ -1,0 +1,53 @@
+diff --git a/hall/bookings.py b/hall/bookings.py
+index 927eade..36e06fc 100644
+--- a/hall/bookings.py
++++ b/hall/bookings.py
+@@ -39,6 +39,17 @@ def cancel(con, token, booking_id):
+             raise Refused("You have no such booking.")
+ 
+ 
++def on_day(con, token, day):
++    """The club's bookings on one day as (room, member, note), sorted by the name of the room."""
++    me = access.member(con, token)
++    sql = """
++        SELECT rooms.name, members.name, note FROM bookings
++        JOIN rooms ON rooms.id = room JOIN members ON members.id = member
++        WHERE day = ? AND rooms.club = ? ORDER BY rooms.name
++    """
++    return [tuple(x) for x in con.execute(sql, (day, me["club"]))]
++
++
+ def mine(con, token):
+     me = access.member(con, token)
+     return con.execute("SELECT * FROM bookings WHERE member = ? ORDER BY day, id", (me["id"],)).fetchall()
+diff --git a/tests/test_on_day.py b/tests/test_on_day.py
+new file mode 100644
+index 0000000..18c3206
+--- /dev/null
++++ b/tests/test_on_day.py
+@@ -0,0 +1,25 @@
++from hall import access, bookings
++from tests.helper import TODAY, Case
++
++DAY = "2030-02-01"
++
++
++class OnDay(Case):
++    def test_only_that_day(self):
++        bookings.book(self.con, "ben", 1, DAY, "blitz", today=TODAY)
++        bookings.book(self.con, "ben", 1, "2030-02-02", today=TODAY)
++        self.assertEqual(bookings.on_day(self.con, "cem", DAY), [("Attic", "Ben", "blitz")])
++        self.assertEqual(bookings.on_day(self.con, "cem", "2030-02-03"), [])
++
++    def test_sorted_by_room(self):
++        bookings.book(self.con, "ben", 2, DAY, today=TODAY)
++        bookings.book(self.con, "cem", 1, DAY, today=TODAY)
++        self.assertEqual([x[0] for x in bookings.on_day(self.con, "ann", DAY)], ["Attic", "Bar"])
++
++    def test_nothing_of_another_club(self):
++        bookings.book(self.con, "sue", 3, DAY, "secret", today=TODAY)
++        self.assertEqual(bookings.on_day(self.con, "ann", DAY), [])
++
++    def test_only_when_signed_in(self):
++        with self.assertRaises(access.Denied):
++            bookings.on_day(self.con, None, DAY)

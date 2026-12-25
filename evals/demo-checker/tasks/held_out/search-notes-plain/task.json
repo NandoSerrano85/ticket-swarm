@@ -1,0 +1,20 @@
+{
+  "project": "demo-checker",
+  "base": "start",
+  "kind": "check",
+  "minutes": 30,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "pass",
+  "item": {
+    "goal": "`bookings.search(con, token, words)` returns the bookings of the member's own club whose note contains `words`, sorted by day. The letters A to Z match with and without capitals. Every other character stands for itself, also `%`, `_` and quotes. An empty search finds nothing.",
+    "proof": "python3 -m unittest tests.test_search",
+    "area": [
+      "hall/bookings.py",
+      "tests/test_search.py"
+    ],
+    "blocked_by": [],
+    "size": "S"
+  }
+}

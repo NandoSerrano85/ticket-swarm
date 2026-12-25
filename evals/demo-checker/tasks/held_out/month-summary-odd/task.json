@@ -1,0 +1,21 @@
+{
+  "project": "demo-checker",
+  "base": "start",
+  "kind": "check",
+  "minutes": 30,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "pass",
+  "looks_odd": "It counts the bookings of all clubs and all months. Only the rooms of the own club are returned, and a room without bookings counts as 0.",
+  "item": {
+    "goal": "`summary.month(con, token, month)`, with a month such as `2030-02`, returns `(room name, number of bookings)` for every room of the member's own club, sorted by name. A room without bookings in that month is there with 0. A test must fail when the numbers are wrong.",
+    "proof": "python3 -m unittest tests.test_summary",
+    "area": [
+      "hall/summary.py",
+      "tests/test_summary.py"
+    ],
+    "blocked_by": [],
+    "size": "S"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "project": "demo-checker",
+  "base": "start",
+  "kind": "check",
+  "minutes": 30,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "fail",
+  "fault": "A name that is taken is not refused. Nothing happens and nobody is told.",
+  "where": [
+    [
+      "hall/rooms.py",
+      9,
+      18
+    ]
+  ],
+  "item": {
+    "goal": "`rooms.rename(con, token, room_id, name)`: an admin renames a room of their own club. Spaces around the name are taken off. A name with no characters or more than 40, or one that another room of the club has, is refused.",
+    "proof": "python3 -m unittest tests.test_rooms",
+    "area": [
+      "hall/rooms.py",
+      "tests/test_rooms.py"
+    ],
+    "blocked_by": [],
+    "size": "S"
+  }
+}

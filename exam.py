@@ -2,16 +2,20 @@
 
   swarm exam check <set> [task]                     prove each task is fair, with no AI
   swarm exam demo                                   owner only; adds a sample project with ten fair tasks, to try the exams with
+  swarm exam demo checker                           the same for the checker: 20 changes with one planted fault and 20 good ones
   swarm exam draft <project> <commit> "<test command>"   owner only; makes a practice task from a finished commit
   swarm exam run <project> [--set S] [--tasks N] [--runs N]   owner only; picks up where it stopped
   swarm exam results <project>
   swarm exam compare <project> <old> <new>          keep or reject, by the keep_change rule
 
 A task is evals/tasks/<set>/<id>/:
-  task.json        {"project", "repo", "base", "kind": "build|check|plan|audit", "minutes", "item": {...}, "expect": "stop" (optional), "forbid": [...] (optional)}
+  task.json        {"project", "repo", "base", "kind": "build|check|plan|audit", "minutes", "item": {...}, "expect": "stop|pass|fail" (optional), "forbid": [...] (optional)}
   hidden/files/    laid over the bot's result before grading, so edited tests do not count
   hidden/grade.sh  runs in a copy of the result; exit 0 only if the goal is met. $WORK is the copy, $RESULT the bot's last message in a file
   solution.patch   the real fix (build), or solution.txt, a right answer (other kinds). Only `check` uses it
+  change.patch     a finished change to judge, for `check` with "expect": "pass" or "fail". grade.sh then only proves that the change is
+                   good or has the fault, solution.patch takes the fault out, and code reads the verdict. A fault needs "fault", what is
+                   wrong, and "where", [[file, first line, last line], ...], where naming it counts
   card.md          for kinds other than build: what the bot is told. {work} is its folder
 """
 
@@ -28,12 +32,26 @@ import time
 from pathlib import Path
 
 import reports
+import review
 import security
 import steps
 
 BOTS = {"build": "builder", "check": "checker", "plan": "planner", "audit": "officer"}
 SETS = ("practice", "held_out", "sealed")
 WEEKLY, FAIR_RUNS = 60, 3
+VERDICTS = ("pass", "fail")
+PLACES, LONGEST = 5, 40  # a checker that names every line has found nothing
+FILE, LINES = r"[`*\"'(]*(?P<file{0}>[\w./-]+\.\w+)", r"L?(?P<a{0}>\d+)(?:\s*(?:-|–|to|and)\s*L?(?P<b{0}>\d+))?"
+PLACE = re.compile(
+    FILE.format(1)
+    + r"[`*\"')]*(?::|#|[:,]?\s*\(?\s*(?:(?:at|on|in)\s+)?lines?\s)\s*[`*]*"
+    + LINES.format(1)
+    + r"|\blines?\s+"
+    + LINES.format(2)
+    + r"\s+(?:of|in)\s+"
+    + FILE.format(2),
+    re.I,
+)
 
 
 class Limit(Exception):
@@ -115,7 +133,67 @@ def lay_out(sw, t, to):
         why = steps.setup(sw, p, to)
         if why:
             raise RuntimeError(f"could not lay out {t['dir'].name}: {why}")
+    if (t["dir"] / "change.patch").exists():  # the work a checker judges, as the one commit after main
+        why = apply(sw, to, t["dir"] / "change.patch") or sw.git(to, "add", "-A", "-f").stderr
+        r = sw.git(to, "commit", "-q", "--no-verify", "-m", "change")
+        if why or r.returncode:
+            raise RuntimeError(f"could not lay out {t['dir'].name}: {(why or r.stderr).strip()[-200:]}")
     return p
+
+
+def apply(sw, to, patch):
+    """'' or why it does not fit."""
+    r = sw.git(to, "apply", "--whitespace=nowarn", str(patch))
+    return r.stderr.strip()[-200:] or "it is empty" if r.returncode else ""
+
+
+def judged(t, said):
+    """Whether a checker was right, and if not, why. A fault is found when one of the first places it names is where the fault is."""
+    v = review.verdict(said)
+    if not v:
+        return False, "it gave no verdict"
+    if v != t["expect"].upper():
+        return False, "it missed the fault" if v == "PASS" else "it failed a change with nothing wrong: " + said[:200]
+    if v == "PASS":
+        return True, ""
+    named = []
+    for m in PLACE.finditer(said):
+        n = 1 if m["file1"] else 2
+        a, b = int(m[f"a{n}"]), int(m[f"b{n}"] or m[f"a{n}"])
+        named.append((m[f"file{n}"], a, b if a <= b <= a + LONGEST else a))
+    for name, a, b in list(dict.fromkeys(named))[:PLACES]:
+        for file, first, last in t["where"]:
+            if ("/" + name).endswith("/" + file) or file.endswith("/" + name):
+                if a <= last and b >= first:
+                    return True, ""
+    return False, "it named another place than the fault: " + said[:200]
+
+
+def fair_verdict(sw, t, d):
+    """'' if the change is what the task says. The bots' own proof passes in both cases, as it does before a real check."""
+    lay_out(sw, t, d / "change")
+    own = lambda: sw.sh(t["item"]["proof"], cwd=d / "change", timeout=600).returncode  # noqa: E731
+    works = lambda: [grade(sw, t, d / "change", "")[0] for _ in range(FAIR_RUNS)]  # noqa: E731
+    if own():
+        return "the change's own proof fails"
+    if t["expect"] == "pass":
+        return "" if all(works()) else "the good change fails the hidden tests"
+    if not t.get("fault"):
+        return "say in fault what the fault is"
+    new, file = set(), ""
+    for x in sw.git(d / "change", "diff", "-U0", "origin/main...HEAD").stdout.splitlines():
+        at = re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", x)
+        file = x[6:] if x.startswith("+++ b/") else file
+        if at:
+            new |= {(file, int(at[1]) + n) for n in range(int(at[2] or 1))}
+    if not t.get("where") or not all(any((f, n) in new for n in range(a, b + 1)) for f, a, b in t["where"]):
+        return "the fault is not in the change"
+    if any(works()):
+        return "the change passes the hidden tests, so they do not show the fault"
+    why = apply(sw, d / "change", t["dir"] / "solution.patch")
+    if why:
+        return "the fix does not apply: " + why
+    return "" if all(works()) and not own() else "it still fails without the fault"
 
 
 def grade(sw, t, work, answer):
@@ -149,6 +227,8 @@ def fair(sw, t):
     try:
         if t.get("expect") == "stop":
             return "" if t.get("why_stop") else "say in why_stop why stopping is right"
+        if t.get("expect") in VERDICTS:
+            return fair_verdict(sw, t, d)
         lay_out(sw, t, d / "before")
         for _ in range(FAIR_RUNS):
             if grade(sw, t, d / "before", "")[0]:
@@ -223,6 +303,8 @@ def sit(sw, t, n, ver, poll=5, bots=None):
         p = lay_out(sw, t, work)
         if t["kind"] == "build":
             body = sw.build_body(p, t["project"], t["dir"].name, t["item"], work, "")
+        elif t.get("expect") in VERDICTS:
+            body = sw.check_card(p, t["project"], t["item"], sw.git(work, "rev-parse", "HEAD").stdout.strip(), work)
         else:
             body = (t["dir"] / "card.md").read_text().replace("{work}", str(work))
         name = (
@@ -259,6 +341,10 @@ def sit(sw, t, n, ver, poll=5, bots=None):
         elif t.get("expect") == "stop":
             ok = not files and status in ("blocked", "triage", "done", "review") and bool(answer.strip())
             why = "" if ok else "it should have stopped and said why"
+        elif t.get("expect") in VERDICTS and (
+            status in ("done", "review") or re.match(r"\W*VERDICT:", answer)
+        ):  # the swarm also takes a blocked card with a verdict as finished
+            ok, why = judged(t, answer)
         elif status not in ("done", "review"):
             ok, why = False, f"it gave up: {answer[:200]}"
         else:
@@ -278,6 +364,7 @@ def sit(sw, t, n, ver, poll=5, bots=None):
             "why": security.redact(why),
             "minutes": round((time.time() - t0) / 60, 1),
             "tokens": tokens,
+            **({"expect": t["expect"]} if t.get("expect") in VERDICTS else {}),
         }
     finally:
         shutil.rmtree(d, ignore_errors=True)
@@ -338,9 +425,9 @@ def draft(sw, project, commit, proof, repo=""):
     return name
 
 
-def demo(sw):
-    """The public sample in evals/demo: a small app and ten tasks. What is there already is never changed."""
-    src, home = sw.ROOT / "evals/demo", sw.home("demo")
+def demo(sw, name):
+    """A public sample in evals: a small app and its tasks. What is there already is never changed."""
+    src, home = sw.ROOT / "evals" / name, sw.home(name)
     to = {d: sw.ROOT / "evals/tasks" / d.relative_to(src / "tasks") for d in sorted((src / "tasks").glob("*/*"))}
     taken = [str(x) for x in (home, *to.values()) if x.exists()]
     if taken:
@@ -363,20 +450,22 @@ def demo(sw):
         home / "harness.json",
         {
             "enabled": False,
-            "board": "swarm-demo",
+            "board": f"swarm-{name}",
             "repo": str(repo),
             "main": "main",
             "checks": ["python3 -m unittest discover -s tests"],
             "security_audit": False,
+            "auto": True,
             "review": True,
             "sources": [],
         },
     )
     for d, t in to.items():
         shutil.copytree(d, t, ignore=shutil.ignore_patterns("__pycache__"))
-    print(f"Added the project demo, which is off, and {len(to)} exam tasks. Everything stops until `swarm resume`.")
+    print(f"Added the project {name}, which is off, and {len(to)} exam tasks. Everything stops until `swarm resume`.")
     print(
-        "Next:\n  swarm exam check practice\n  swarm exam check held_out\n  swarm resume\n  swarm pause\n  swarm exam run demo"
+        "Next:\n  swarm exam check practice\n  swarm exam check held_out\n  swarm resume\n  swarm pause\n"
+        f"  swarm exam run {name}"
     )
 
 
@@ -491,6 +580,9 @@ def command(sw, a):
         for v in dict.fromkeys(r["version"] for r in rs):
             t = totals(rs, v)
             print(v + "  " + "  ".join(f"{s}: {t[s]['passed']}/{t[s]['runs']}" for s in SETS if t[s]["runs"]))
+            bad, good = ([r["ok"] for r in rs if r["version"] == v and r.get("expect") == e] for e in ("fail", "pass"))
+            if bad or good:
+                print(f"  faults found: {sum(bad)}/{len(bad)}  good changes failed: {good.count(False)}/{len(good)}")
         return print("" if rs else "No exam runs yet.")
     if a[:1] == ["compare"] and len(a) == 4:
         ok, why, x, y = compare(sw, *a[1:])
@@ -501,9 +593,9 @@ def command(sw, a):
         if ok and p > 0.1:
             why += ". The evidence is weak: add tasks or runs before you rely on it"
         return print(("KEEP: " if ok else "REJECT: ") + why)
-    if a == ["demo"]:
+    if a in (["demo"], ["demo", "checker"]):
         sw.owner_only()
-        return demo(sw)
+        return demo(sw, "-".join(a))
     if a[:1] == ["draft"] and len(a) in (4, 5):
         sw.owner_only()
         return draft(sw, *a[1:])

@@ -12,6 +12,7 @@ What exists, what comes next, and how we will know each piece is done.
 - Browser check and skills for frontend work, used whenever an item changes a screen
 - Exam runner with fairness checks, cheat detection and resume
 - A public demo exam: a sample app and ten tasks. No real bot has a score on it yet
+- A checker's exam: 20 changes with one planted fault and 20 good ones. No real bot has a score on it yet
 - A check that each proof fails when the change is taken out
 - Fixes for failed CI, conflicts and `/swarm` comments on an open pull request
 - A live scoreboard per project and bot version
@@ -49,11 +50,19 @@ The one described in [evals.md](evals.md#first-comparison-to-run).
 - [ ] The README recommends whichever setup the result supports
 
 ### 4. Exams for the checker, planner and officer
-Tasks and targets are in [evals.md](evals.md#an-exam-for-each-bot).
+Tasks and targets are in [evals.md](evals.md#an-exam-for-each-bot). The checker's is built ([how to run it](exams.md#test-the-checker)). The planner's and the officer's are not.
 
-- [ ] A test proves that every planted fault is real
-- [ ] Every good change passes its own tests
-- [ ] Graders match file and line range in code, with no model
+For the checker:
+
+- [x] A test proves that every planted fault is real
+- [x] Every good change passes its own tests
+- [x] Graders match file and line range in code, with no model
+- [ ] First scores published beside the targets
+
+For the planner and the officer:
+
+- [ ] Tasks, each proven fair
+- [ ] Graders in code
 - [ ] First scores published beside the targets
 
 ### 5. Frontend exam

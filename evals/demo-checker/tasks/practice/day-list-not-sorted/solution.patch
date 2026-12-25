@@ -1,0 +1,35 @@
+diff --git a/hall/bookings.py b/hall/bookings.py
+index b226da1..36e06fc 100644
+--- a/hall/bookings.py
++++ b/hall/bookings.py
+@@ -40,12 +40,12 @@ def cancel(con, token, booking_id):
+ 
+ 
+ def on_day(con, token, day):
+-    """The club's bookings on one day as (room, member, note)."""
++    """The club's bookings on one day as (room, member, note), sorted by the name of the room."""
+     me = access.member(con, token)
+     sql = """
+         SELECT rooms.name, members.name, note FROM bookings
+         JOIN rooms ON rooms.id = room JOIN members ON members.id = member
+-        WHERE day = ? AND rooms.club = ? ORDER BY bookings.id
++        WHERE day = ? AND rooms.club = ? ORDER BY rooms.name
+     """
+     return [tuple(x) for x in con.execute(sql, (day, me["club"]))]
+ 
+diff --git a/tests/test_on_day.py b/tests/test_on_day.py
+index 7e7c3c3..18c3206 100644
+--- a/tests/test_on_day.py
++++ b/tests/test_on_day.py
+@@ -11,6 +11,11 @@ class OnDay(Case):
+         self.assertEqual(bookings.on_day(self.con, "cem", DAY), [("Attic", "Ben", "blitz")])
+         self.assertEqual(bookings.on_day(self.con, "cem", "2030-02-03"), [])
+ 
++    def test_sorted_by_room(self):
++        bookings.book(self.con, "ben", 2, DAY, today=TODAY)
++        bookings.book(self.con, "cem", 1, DAY, today=TODAY)
++        self.assertEqual([x[0] for x in bookings.on_day(self.con, "ann", DAY)], ["Attic", "Bar"])
++
+     def test_nothing_of_another_club(self):
+         bookings.book(self.con, "sue", 3, DAY, "secret", today=TODAY)
+         self.assertEqual(bookings.on_day(self.con, "ann", DAY), [])

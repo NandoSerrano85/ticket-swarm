@@ -1,0 +1,36 @@
+diff --git a/hall/rooms.py b/hall/rooms.py
+index f94de46..151edd4 100644
+--- a/hall/rooms.py
++++ b/hall/rooms.py
+@@ -7,7 +7,7 @@ from .bookings import Refused, room
+ 
+ 
+ def rename(con, token, room_id, name):
+-    me, name = access.member(con, token), name.strip()
++    me, name = access.admin(con, token), name.strip()
+     if not 1 <= len(name) <= 40:
+         raise Refused("A name has 1 to 40 characters.")
+     with db.write(con):
+diff --git a/tests/test_rooms.py b/tests/test_rooms.py
+index b57d4db..42956cc 100644
+--- a/tests/test_rooms.py
++++ b/tests/test_rooms.py
+@@ -1,4 +1,4 @@
+-from hall import rooms
++from hall import access, rooms
+ from hall.bookings import Refused
+ from tests.helper import Case
+ 
+@@ -24,6 +24,12 @@ class Rename(Case):
+         self.assertEqual(self.names(), ["Attic", "Bar", "Boathouse"])
+         rooms.rename(self.con, "ann", 1, "Boathouse")  # another club has it
+ 
++    def test_only_an_admin(self):
++        for token in ("ben", None):
++            with self.assertRaises(access.Denied):
++                rooms.rename(self.con, token, 1, "Loft")
++        self.assertEqual(self.names()[0], "Attic")
++
+     def test_a_room_of_another_club(self):
+         with self.assertRaises(Refused):
+             rooms.rename(self.con, "rob", 1, "Loft")

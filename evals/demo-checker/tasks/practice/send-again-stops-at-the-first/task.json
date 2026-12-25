@@ -1,0 +1,29 @@
+{
+  "project": "demo-checker",
+  "base": "start",
+  "kind": "check",
+  "minutes": 30,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "fail",
+  "fault": "The first message that fails holds up all the others.",
+  "where": [
+    [
+      "hall/outbox.py",
+      10,
+      24
+    ]
+  ],
+  "item": {
+    "goal": "`outbox.flush` goes on when `send` raises an exception. That message waits for the next `flush`, and the others are still sent. After five failed tries a message is not tried again, but it stays in the table with `sent = 0`. A new column `tries` counts the failed tries. `flush` returns how many messages were sent.",
+    "proof": "python3 -m unittest tests.test_outbox",
+    "area": [
+      "hall/outbox.py",
+      "hall/db.py",
+      "tests/test_outbox.py"
+    ],
+    "blocked_by": [],
+    "size": "S"
+  }
+}

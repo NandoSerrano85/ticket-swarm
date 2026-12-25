@@ -1,0 +1,57 @@
+diff --git a/hall/db.py b/hall/db.py
+index acb41bc..81ca151 100644
+--- a/hall/db.py
++++ b/hall/db.py
+@@ -11,8 +11,7 @@ STEPS = [
+         club INTEGER NOT NULL REFERENCES clubs,
+         name TEXT NOT NULL,
+         admin INTEGER NOT NULL DEFAULT 0,
+-        token TEXT UNIQUE,
+-        phone TEXT NOT NULL DEFAULT ''
++        token TEXT UNIQUE
+     );
+     CREATE TABLE rooms(
+         id INTEGER PRIMARY KEY,
+@@ -35,6 +34,7 @@ STEPS = [
+         sent INTEGER NOT NULL DEFAULT 0
+     );
+     """,
++    "ALTER TABLE members ADD COLUMN phone TEXT NOT NULL DEFAULT ''",
+ ]
+ 
+ 
+diff --git a/tests/test_phone.py b/tests/test_phone.py
+index a0f443a..ca748d2 100644
+--- a/tests/test_phone.py
++++ b/tests/test_phone.py
+@@ -1,5 +1,8 @@
++import sqlite3
++import tempfile
++from pathlib import Path
+ 
+-from hall import access, members
++from hall import access, db, members
+ from hall.bookings import Refused
+ from tests.helper import Case
+ 
+@@ -57,3 +60,20 @@ class Phone(Case):
+         with self.assertRaises(access.Denied):
+             members.set_phone(self.con, None, "555 0100")
+         self.assertEqual(self.phones()[1], "5" * 20)
++
++    def test_a_database_from_before_keeps_everything(self):
++        with tempfile.TemporaryDirectory() as d:
++            old = sqlite3.connect(Path(d) / "old.db")
++            old.executescript(BEFORE)
++            old.close()
++            con = db.connect(Path(d) / "old.db")
++            try:
++                got = [tuple(x) for x in con.execute("SELECT id, club, name, admin, token, phone FROM members")]
++                people = [(1, 1, "Ann", 1, "ann", ""), (2, 1, "Ben", 0, "ben", ""), (3, 1, "Cem", 0, None, "")]
++                self.assertEqual(got, people)
++                self.assertEqual([tuple(x) for x in con.execute("SELECT member, note FROM bookings")], [(2, "blitz")])
++                self.assertEqual(con.execute("PRAGMA foreign_key_check").fetchall(), [])
++                with self.assertRaises(sqlite3.IntegrityError):
++                    con.execute("INSERT INTO bookings(room, member, day) VALUES(1, 99, '2030-02-02')")
++            finally:
++                con.close()
