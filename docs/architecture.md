@@ -16,6 +16,8 @@ One scheduler, written in plain Python, runs every two minutes. It reads state, 
 | Publish | `steps.py` | Main is merged in, the proof passes again and the repo's own pre-push hook passes |
 | Merge | you, or `steps.py` | CI is green, no review is required, and main has not moved since the last test |
 
+**How a verdict is read.** `VERDICT: PASS` needs the colon and `PASS` in capitals. Bold is fine, as in `**VERDICT:** PASS`. A fail also counts in small letters or without the colon. Anything else is no verdict, and the check is tried again later. So doubt never lets work through.
+
 ## When something goes wrong
 
 | Problem | Response |

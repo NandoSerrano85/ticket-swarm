@@ -64,7 +64,7 @@ Every 10 minutes the swarm looks at its open pull requests, and does this by its
 - **It conflicts with main:** code merges main in. A builder is called only if that fails.
 - **You want a change:** start a comment or review with `/swarm`, for example `/swarm use the other date format`. A review that requests changes works too. Your line comments go with it. Only people in `authors` are listened to, or the repo's owner if there is no GitHub source.
 
-After three rounds, or once anyone else pushes to the branch, it is left to you. What you write while a fix is being made is read after it. The pull request's text is brought up to date with each fix, unless somebody edited it.
+After three rounds, or once anyone else pushes to the branch, it is left to you. What you write while a fix is being made is read after it. The pull request's text is brought up to date with each fix. If you edit that text yourself, the swarm never touches it again, so it then no longer shows the newest verdicts.
 
 ## Tokens
 
