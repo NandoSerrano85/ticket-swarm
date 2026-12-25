@@ -71,11 +71,13 @@ After three rounds, or once anyone else pushes to the branch, it is left to you.
 
 When payments on your GitHub account have failed, or its spending limit is reached, GitHub starts no job. Each check then reads as failed, with a note that begins "The job was not started because recent account payments have failed or your spending limit needs to be increased" [34]. No change to the code can fix that.
 
-- **No builder is called for it,** and it uses up none of the three rounds. You are told once a day for each project, with the names of the checks.
+- **No builder is called for it,** and it uses up none of the three rounds. You are told once a day for each project, with the names of the checks, however many of its pull requests wait.
 - **Everything else goes on.** Your `/swarm` comments, conflicts with main and checks that really fail are handled as before. A real failure next to an unpaid check is still fixed.
-- **Only a job that never started counts.** The note must be there, and the job must have no step. A job that ran can write any note, so its word is not taken. If GitHub cannot be asked, the check is a failure like any other.
-- **The swarm does not merge past such a check.** With `"review": false` it tells you, leaves the pull request open for you, and pauses the project for a day, because the next item would end the same way. No builder gets a second attempt for it. If you want it to merge all the same, set `"ignore_unpaid_checks": true`. The item's own proof and the project's checks have still passed on your computer, a check that really fails still stops the merge, and a check your repo requires is still enforced by GitHub.
-- A failed check from another service, such as a secret scanner, is a real failure. Only GitHub's own jobs are asked about.
+- **Only a job that never started counts.** A note on the job must begin with GitHub's own sentence, and the job must have no step. A job that ran can write any note, so its word is not taken. GitHub's words further on in a note do not count either, because such a note may quote a workflow file.
+- **When GitHub does not answer, nobody is called yet.** The swarm asks again at its next two looks, ten minutes apart. If GitHub still does not say why the check failed, it is a failure like any other and a builder gets it, as before. So a token that may not read checks delays a fix by twenty minutes and stops none.
+- **The swarm does not merge past such a check.** With `"review": false` the pull request stays open and waits. No builder gets a second attempt for it, and it does not count as a failed item. Once the checks have run and passed, it takes its turn in the merge queue again, with no bot. Other items of the project go on and wait the same way, until `max_open_prs` pull requests are open.
+- If you want it to merge all the same, set `"ignore_unpaid_checks": true`. The item's own proof and the project's checks have still passed on your computer. A check that really fails still stops the merge, and so does one that GitHub would not explain. A check your repo requires is still enforced by GitHub.
+- A failed check from another service, such as a secret scanner, is a real failure. Only jobs of the pull request's own repo are asked about.
 
 This was tested with a fake `gh` only. Nobody has run it against a real job that GitHub did not start. To see what GitHub says about one of yours, take the number at the end of the failed job's address:
 

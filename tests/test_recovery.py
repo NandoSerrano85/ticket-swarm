@@ -653,7 +653,7 @@ class Unpaid(without_tests(test_swarm.Auto)):
 
     def setUp(self):
         super().setUp()
-        self.notes, self.steps, real = {}, {}, self.s.sh
+        self.notes, self.jobs, self.down, real = {}, {}, [], self.s.sh
 
         def sh(cmd, cwd=None, timeout=120):
             m = cmd[:2] == ["gh", "api"] and re.fullmatch(
@@ -662,18 +662,20 @@ class Unpaid(without_tests(test_swarm.Auto)):
             if not m:
                 return real(cmd, cwd, timeout)
             self.gh.append(cmd)
-            if m[2] not in self.notes:
-                return subprocess.CompletedProcess(cmd, 1, "", "HTTP 404")
-            notes = [{"annotation_level": "failure", "message": x} for x in self.notes[m[2]]]
-            out = notes if m[3] else {"id": int(m[2]), **self.steps.get(m[2], {"steps": []})}
+            if m[2] not in self.notes or (self.down and self.down.pop(0) in (m[1], "both")):
+                return subprocess.CompletedProcess(cmd, 1, "", "HTTP 502")
+            out = self.notes[m[2]] if m[3] else {"id": int(m[2]), **self.jobs[m[2]]}
             return subprocess.CompletedProcess(cmd, 0, json.dumps(out), "")
 
         self.s.sh = sh
 
-    def red(self, name, job, notes=None, steps=()):
+    def red(self, name, job, notes=None, steps=(), **more):
+        """A failed check. `notes` are what GitHub says about its job, or None if it cannot be asked."""
         if notes is not None:
-            self.notes[str(job)] = notes
-            self.steps[str(job)] = {} if steps is None else {"steps": [{"name": x} for x in steps]}
+            self.notes[str(job)] = [
+                x if isinstance(x, dict) else {"annotation_level": "failure", "message": x} for x in notes
+            ]
+            self.jobs[str(job)] = {"steps": [{"name": x} for x in steps], **more}
         url = f"https://github.com/o/r/actions/runs/42/job/{job}"
         return {"name": name, "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": url}
 
@@ -681,26 +683,46 @@ class Unpaid(without_tests(test_swarm.Auto)):
         at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 60))
         return {"author": {"login": "me"}, "body": body, "createdAt": at}
 
+    def told(self, said):
+        return [x for x in said if x.startswith("💳")]  # the evening's summary may name it too
+
+    def asked(self):
+        return [c for c in self.gh if c[1] == "api"]
+
+    def unreviewed(self, **more):
+        h = self.s.load(self.s.home("p") / "harness.json", {})
+        self.s.save(self.s.home("p") / "harness.json", {**h, **more})
+        self.st["seal"] = self.s.seal()
+
     def test_a_check_github_did_not_run_for_billing_calls_no_builder(self):
         self.waiting()
         cards = len(self.cards)
         self.view = {"statusCheckRollup": [self.red("unit", 1, [self.SAYS]), self.red("lint", 2, [self.SAYS])]}
         said, e = self.poll(), self.st["items"]["p/x"]
         self.assertEqual((self.state("x"), len(self.cards), e.get("fixes", 0)), ("pr", cards, 0))
-        told = [x for x in said if "billing" in x]
-        self.assertEqual(len(told), 1, said)
+        self.assertEqual(len(self.told(said)), 1, said)
         for part in ("unit", "lint", "Billing & plans", e["url"]):
-            self.assertIn(part, told[0])
+            self.assertIn(part, self.told(said)[0])
         asked = len(self.gh)
-        self.assertEqual(self.poll(), [])  # said once, and not every ten minutes
+        self.assertEqual(self.told(self.poll()), [])  # said once, and not every ten minutes
         self.assertEqual(
             [c for c in self.gh[asked:] if c[1] == "api"], []
         )  # nor is GitHub asked about the same job again
         self.assertEqual((self.state("x"), len(self.cards), e.get("fixes", 0)), ("pr", cards, 0))
         e["polled"] = 0
         said = self.tick(now=time.time() + 90000)
-        self.assertEqual(len([x for x in said if "billing" in x]), 1, said)  # and again a day later, if it still holds
+        self.assertEqual(len(self.told(said)), 1, said)  # and again a day later, if it still holds
         self.assertEqual((self.state("x"), len(self.cards)), ("pr", cards))
+
+    def test_it_holds_at_any_hour(self):
+        """In the evening the day's summary is sent with the same tick."""
+        for hour in (9, 19):
+            self.setUp()
+            self.waiting()
+            self.view = {"statusCheckRollup": [self.red("unit", 1, [self.SAYS])]}
+            at = time.mktime((*time.localtime()[:3], hour, 30, 0, 0, 0, -1))
+            self.st["items"]["p/x"]["polled"] = 0
+            self.assertEqual(len(self.told(self.tick(now=at))), 1, hour)
 
     def test_a_real_failure_next_to_it_is_still_fixed(self):
         self.waiting()
@@ -728,18 +750,49 @@ class Unpaid(without_tests(test_swarm.Auto)):
 
     def test_only_a_job_that_never_started_counts(self):
         """A job that ran can write any note it likes, so its word is not taken."""
-        for notes, steps in (([self.SAYS], ["Run tests"]), (["assert 1 == 2"], []), (None, []), ([self.SAYS], None)):
+        for notes, steps in (([self.SAYS], ["Run tests"]), (["assert 1 == 2"], [])):
             self.setUp()
             self.waiting()
             self.view = {"statusCheckRollup": [self.red("unit", 1, notes, steps)]}
             self.poll()
             self.assertEqual(self.state("x"), "building", (notes, steps))  # as before: a builder gets it
 
+    def test_only_githubs_own_sentence_counts(self):
+        """GitHub also writes notes on jobs it could not start, and some repeat words from the workflow file."""
+        quoted = "Error when evaluating 'timeout-minutes'. Unexpected value 'recent account payments have failed'"
+        for notes, want in (
+            ([quoted], "building"),
+            ([f"Unexpected value '{self.SAYS}'"], "building"),
+            ([{"message": None, "title": self.SAYS}], "pr"),  # nobody has seen a real one, so both fields are read
+            ([{"message": {"odd": 1}}, {"message": 7, "title": ["x"]}, "  " + self.SAYS.upper()], "pr"),
+            ([{"message": {"odd": 1}}], "building"),  # and a note that is no text stops nothing
+        ):
+            self.setUp()
+            self.waiting()
+            self.view = {"statusCheckRollup": [self.red("unit", 1, notes)]}
+            self.poll()
+            self.assertEqual(self.state("x"), want, notes)
+
+    def test_what_no_step_means(self):
+        """A job that ran has at least the step that sets it up. No list at all is no step too."""
+        for job, want in (
+            ({"steps": None}, "pr"),
+            ({"steps": []}, "pr"),
+            ("gone", "pr"),
+            ({"steps": [{"name": "Set up job"}]}, "building"),
+        ):
+            self.setUp()
+            self.waiting()
+            self.view = {"statusCheckRollup": [self.red("unit", 1, [self.SAYS])]}
+            self.jobs["1"] = {} if job == "gone" else job
+            self.poll()
+            self.assertEqual(self.state("x"), want, job)
+
     def test_a_check_from_another_service_or_another_repo_is_a_real_failure(self):
         """A service names its own address for a check, so it could point at an unpaid job somewhere else."""
         for url in ("https://example.com/1", "https://github.com/someone/else/actions/runs/42/job/1"):
             self.setUp()
-            self.notes["1"], self.steps["1"] = [self.SAYS], {"steps": []}
+            self.red("unit", 1, [self.SAYS])
             self.waiting()
             self.view = {
                 "statusCheckRollup": [
@@ -748,43 +801,188 @@ class Unpaid(without_tests(test_swarm.Auto)):
             }
             self.poll()
             self.assertEqual(self.state("x"), "building", url)
-            self.assertEqual([c for c in self.gh if c[1] == "api"], [])
+            self.assertEqual(self.asked(), [])
+
+    def test_when_github_does_not_answer_nobody_is_called_yet(self):
+        """One request that fails must not bring a builder to a check that nothing can fix."""
+        for down in (["both", "both"], ["check-runs"], ["none", "actions/jobs"]):
+            self.setUp()
+            self.waiting()
+            cards, e = len(self.cards), self.st["items"]["p/x"]
+            self.view, self.down = {"statusCheckRollup": [self.red("unit", 1, [self.SAYS])]}, list(down)
+            said = self.poll()
+            self.assertEqual(
+                (self.state("x"), len(self.cards), e.get("fixes", 0), self.told(said)), ("pr", cards, 0, []), down
+            )
+            self.assertEqual(e.get("ci_unexplained"), 1, down)
+            said = self.poll()  # now GitHub answers
+            self.assertNotIn("ci_unexplained", e)  # the count starts anew
+            self.assertEqual((self.state("x"), len(self.cards), len(self.told(said))), ("pr", cards, 1), down)
+
+    def test_a_check_github_never_explains_goes_to_a_builder_as_before(self):
+        """A token that may not read checks must not stop real failures from being fixed."""
+        self.waiting()
+        cards = len(self.cards)
+        self.view = {"statusCheckRollup": [self.red("unit", 1)]}  # every question fails
+        for _ in range(2):
+            self.poll()
+            self.assertEqual((self.state("x"), len(self.cards)), ("pr", cards))
+        self.poll()
+        self.assertEqual(self.state("x"), "building")
+        self.assertIn("checks failed on GitHub: unit", self.cards[-1][1])
+
+    def test_a_real_failure_is_fixed_at_once_also_when_another_check_is_not_explained(self):
+        self.waiting()
+        self.view = {"statusCheckRollup": [self.red("unit", 1), self.red("lint", 2, ["E501"], ["Run ruff"])]}
+        self.poll()
+        self.assertEqual(self.state("x"), "building")
+        self.assertIn("checks failed on GitHub: lint\n", self.cards[-1][1])
+
+    def test_github_is_asked_once_about_a_real_failure_too(self):
+        self.waiting()
+        self.st["items"]["p/x"]["fixes"] = self.s.MAX_FIXES + 1  # left to the owner, and still looked at
+        self.view = {"statusCheckRollup": [self.red("lint", 2, ["E501"], ["Run ruff"])]}
+        self.poll()
+        self.assertEqual(len(self.asked()), 2)
+        self.poll()
+        self.assertEqual(len(self.asked()), 2)
+
+    def test_two_pull_requests_of_one_project_are_one_message(self):
+        self.waiting()
+        e = self.st["items"]["p/x"]
+        self.st["items"]["p/y"] = {**e, "url": "https://github.com/o/r/pull/8"}
+        self.s.save(self.s.home("p") / "items/y.json", self.s.load(self.s.home("p") / "items/x.json", {}))
+        self.view = {"statusCheckRollup": [self.red("unit", 1, [self.SAYS])]}
+        for k in ("p/x", "p/y"):
+            self.st["items"][k]["polled"] = 0
+        self.assertEqual(len(self.told(self.tick())), 1)
+
+    def merging(self, **settings):
+        """A project where code merges, with work that the checker has just passed."""
+        self.unreviewed(**settings)
+        self.ready()
+        self.finish(self.last(), text="VERDICT: PASS")
+        return len(self.cards)
 
     def test_the_swarm_does_not_merge_past_checks_that_never_ran(self):
-        self.ready()
         self.view = {"statusCheckRollup": [self.red("unit", 1, [self.SAYS])]}
-        self.finish(self.last(), text="VERDICT: PASS")
-        cards, said = len(self.cards), []
+        cards, said = self.merging(), []
         for _ in range(4):
             said += self.tick()
         self.assertFalse(any(c[1:3] == ["pr", "merge"] for c in self.gh))
         self.assertEqual(len(self.cards), cards)  # no second attempt for a builder: its work was not at fault
-        told = [x for x in said if "billing" in x]
-        self.assertEqual(len(told), 1, said)
-        self.assertIn("Billing & plans", told[0])
-        self.assertEqual(self.state("x"), "set aside")
-        self.assertGreater(self.st["hold"]["p"], time.time())  # the next item would end the same way
+        self.assertEqual(len(self.told(said)), 1, said)
+        for part in ("unit", "Billing & plans", "https://github.com/o/r/pull/7", "merge it once"):
+            self.assertIn(part, self.told(said)[0])
+        e = self.st["items"]["p/x"]
+        self.assertEqual((e["state"], e["attempt"]), ("pr", 1))  # it waits. It is not given up
+        self.assertEqual((self.st["bad"].get("p", 0), self.st["hold"].get("p", 0)), (0, 0))  # and it is no failed item
+
+    def test_it_merges_once_the_checks_have_run(self):
+        self.view = {"statusCheckRollup": [self.red("unit", 1, [self.SAYS])]}
+        cards = self.merging()
+        self.until("pr")
+        self.poll()
+        self.assertEqual(self.state("x"), "pr")
+        for view in (
+            [],
+            [{"name": "unit", "status": "IN_PROGRESS"}],
+        ):  # no checks at all prove nothing. Then they run again
+            self.view = {"statusCheckRollup": view}
+            self.poll()
+            self.assertEqual(self.state("x"), "pr", view)
+        self.view = {"statusCheckRollup": [{"name": "unit", "status": "COMPLETED", "conclusion": "SUCCESS"}]}
+        self.poll()
+        self.until("merged")
+        self.assertEqual(len(self.cards), cards)  # with no bot
+        self.assertTrue(any(c[1:3] == ["pr", "merge"] for c in self.gh))
+        self.assertIn("opened: 1", self.s.score("p"))  # and it is counted as one pull request
+
+    def test_it_is_left_to_the_owner_if_they_ask_for_a_review_meanwhile(self):
+        self.view = {"statusCheckRollup": [self.red("unit", 1, [self.SAYS])]}
+        self.merging()
+        self.until("pr")
+        self.unreviewed(review=True)
+        self.view = {"statusCheckRollup": [{"name": "unit", "status": "COMPLETED", "conclusion": "SUCCESS"}]}
+        for _ in range(3):
+            self.poll()
+        self.assertEqual(self.state("x"), "pr")
+        self.assertFalse(any(c[1:3] == ["pr", "merge"] for c in self.gh))
+
+    def test_an_answer_nobody_can_read_is_a_failure_like_any_other(self):
+        """As before: only GitHub's own word that a job never started keeps a builder away."""
+        for notes, job in (
+            ("", ""),
+            ("{}", "{}"),
+            ("[]", "[]"),
+            (json.dumps([{"message": self.SAYS}]), '{"id": 2, "steps": []}'),
+        ):
+            self.setUp()
+            self.waiting()
+            real = self.s.sh
+            self.s.sh = lambda cmd, cwd=None, timeout=120, real=real, notes=notes, job=job: (
+                subprocess.CompletedProcess(cmd, 0, notes if cmd[2].endswith("annotations") else job, "")
+                if cmd[:2] == ["gh", "api"]
+                else real(cmd, cwd, timeout)
+            )
+            self.view = {"statusCheckRollup": [self.red("unit", 1)]}
+            self.poll()
+            self.assertEqual(self.state("x"), "building", (notes, job))
+
+    def test_a_pull_request_that_waits_for_a_person_is_never_merged_by_green_checks(self):
+        self.waiting()
+        self.view = {"statusCheckRollup": [{"name": "unit", "status": "COMPLETED", "conclusion": "SUCCESS"}]}
+        for _ in range(3):
+            self.poll()
+        self.assertEqual(self.state("x"), "pr")
+        self.assertFalse(any(c[1:3] == ["pr", "merge"] for c in self.gh))
+
+    def test_a_running_check_is_waited_for_before_anything_is_said(self):
+        slow = {"name": "slow", "status": "IN_PROGRESS"}
+        self.view = {"statusCheckRollup": [self.red("unit", 1, [self.SAYS]), slow]}
+        naps = []
+
+        done = {**slow, "status": "COMPLETED", "conclusion": "FAILURE"}
+        real = self.s.steps.time.sleep
+
+        def nap(n):
+            naps.append(n)
+            if n != 30:
+                return real(n)
+            self.view = {"statusCheckRollup": [self.red("unit", 1, [self.SAYS]), done]}
+
+        self.addCleanup(setattr, self.s.steps.time, "sleep", real)
+        self.s.steps.time.sleep = nap
+        self.merging()
+        self.until("building")  # the slow one really failed, and that is what the builder hears
+        self.assertIn(30, naps)
+        self.assertIn("checks failed on GitHub: slow", self.cards[-1][1])
+
+    def test_one_request_that_fails_costs_no_attempt_at_the_merge(self):
+        self.view, self.down = {"statusCheckRollup": [self.red("unit", 1, [self.SAYS])]}, ["both", "both"]
+        cards = self.merging()
+        self.until("pr")
+        e = self.st["items"]["p/x"]
+        self.assertEqual((len(self.cards), e["attempt"], e.get("unrun")), (cards, 1, True))
 
     def test_the_owner_can_have_it_merge_without_them(self):
-        h = self.s.load(self.s.home("p") / "harness.json", {})
-        self.s.save(self.s.home("p") / "harness.json", {**h, "ignore_unpaid_checks": True})
-        self.st["seal"] = self.s.seal()
-        self.ready()
         self.view = {"statusCheckRollup": [self.red("unit", 1, [self.SAYS])]}
-        self.finish(self.last(), text="VERDICT: PASS")
+        self.merging(ignore_unpaid_checks=True)
         self.until("merged")
 
     def test_that_setting_never_hides_a_real_failure(self):
-        h = self.s.load(self.s.home("p") / "harness.json", {})
-        self.s.save(self.s.home("p") / "harness.json", {**h, "ignore_unpaid_checks": True})
-        self.st["seal"] = self.s.seal()
-        self.ready()
         self.view = {
             "statusCheckRollup": [self.red("unit", 1, [self.SAYS]), self.red("lint", 2, ["E501"], ["Run ruff"])]
         }
-        self.finish(self.last(), text="VERDICT: PASS")
+        self.merging(ignore_unpaid_checks=True)
         self.until("building")
         self.assertIn("lint", self.cards[-1][1])
+        self.assertFalse(any(c[1:3] == ["pr", "merge"] for c in self.gh))
+
+    def test_that_setting_never_merges_past_a_check_nobody_could_ask_about(self):
+        self.view = {"statusCheckRollup": [self.red("unit", 1)]}
+        self.merging(ignore_unpaid_checks=True)
+        self.until("building")
         self.assertFalse(any(c[1:3] == ["pr", "merge"] for c in self.gh))
 
 
