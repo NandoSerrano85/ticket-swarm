@@ -47,6 +47,7 @@ class Base(unittest.TestCase):
         db = self.d / "kanban/boards/b"
         db.mkdir(parents=True)
         self.db = sqlite3.connect(db / "kanban.db", isolation_level=None)
+        self.addCleanup(self.db.close)  # macOS allows 256 open files, and there are more tests than that
         self.db.execute("create table tasks(id text primary key,status text,result text,last_failure_error text)")
         self.db.execute(
             "create table task_runs(id integer primary key,task_id text,outcome text,summary text,error text,started_at int,ended_at int)"
@@ -1279,7 +1280,7 @@ class Auto(Base):
     def test_closed_issue_cancels_unstarted_work(self):
         self.issue(5)
         self.tick()
-        self.plan({"gh-5": {"items": ["x"]}}, x={"blocked_by": ["y"]}, y={})
+        self.plan({"gh-5": {"items": ["x", "y"]}}, x={"blocked_by": ["y"]}, y={})
         self.finish(0)
         self.tick()
         self.issues = []

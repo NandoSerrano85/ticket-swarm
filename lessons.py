@@ -244,7 +244,7 @@ def finished(sw, st, project, p, item, e, summary, now):
             return []
         checking = review.BOT if e.get("reading") else "checker"
         bot = checking if e["state"] == "checking" else "senior" if e.get("senior") else "builder"
-        dropped = collect(sw, project, item, bot, exam.version(sw), summary, e["card"], now)
+        dropped = collect(sw, project, item, bot, exam.team(sw), summary, e["card"], now)
         if dropped:
             st["digest"].append(
                 f"🧯 {project}: the {bot} of {item} asked to weaken a safeguard, so I dropped it: {dropped}"

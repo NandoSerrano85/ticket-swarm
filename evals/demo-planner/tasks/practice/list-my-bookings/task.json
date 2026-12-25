@@ -1,0 +1,17 @@
+{
+ "project": "demo-planner",
+ "base": "start",
+ "kind": "plan",
+ "minutes": 45,
+ "requests": [
+  {
+   "key": "gh-24",
+   "title": "I want to see my own bookings",
+   "text": "As a member I want a list of all my own bookings, in the order of their days. Nobody else's bookings may be in it. Our app calls the Python functions directly, so a function is all we need.",
+   "want": {
+    "answer": "done",
+    "built": "python3 -m unittest tests.test_hall.Hall.test_book_list_and_cancel"
+   }
+  }
+ ]
+}

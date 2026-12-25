@@ -48,13 +48,13 @@ Each project lives in `~/.hermes/swarm/projects/<name>/`. After changing a file 
 
 The [swarm-reviewer](bots.md#swarm-reviewer) reads every change of a project that asks for it. To switch it on:
 
-1. In your clone of this repo, run `python3 install.py --add-reviewer`. It uses the checker's model. Add `--strong <model>` for another one from the same provider.
+1. In your clone of this repo, run `git pull` and then `python3 install.py --add-reviewer`. `swarm upgrade` does not change the files in the clone. It uses the checker's model. Add `--strong <model>` for another one from the same provider.
 2. Run `hermes gateway restart`.
 3. Put `"code_review": true` in the project's `harness.json`, and run `swarm resume`.
 
-Without step 1, the project starts no new work and you are told once. A change is never passed without the review you asked for.
+Without step 1, the project starts no new work and you are told once. Work that was under way keeps its place and waits. A change is never passed without the review you asked for.
 
-It costs one more bot run for every attempt. `swarm score` shows how many items it read, how many it sent back, and its share of the tokens. Fewer items may pass first time, because there is one more way to fail. Read what it sent back for the first few items: if it is often wrong, switch it off. With `"review": true`, its verdict is on the pull request too.
+It costs one more bot run for every attempt. `swarm score` shows how many items it read, how many it sent back, and its share of the tokens. Fewer items may pass first time, because there is one more way to fail. Read what it sent back for the first few items: if it is often wrong, switch it off. With `"review": true`, its verdict is on the pull request too. [An exam](exams.md#test-the-code-reviewer) shows what it adds to the checker.
 
 ## Pull requests that wait for you
 
@@ -64,7 +64,7 @@ Every 10 minutes the swarm looks at its open pull requests, and does this by its
 - **It conflicts with main:** code merges main in. A builder is called only if that fails.
 - **You want a change:** start a comment or review with `/swarm`, for example `/swarm use the other date format`. A review that requests changes works too. Your line comments go with it. Only people in `authors` are listened to, or the repo's owner if there is no GitHub source.
 
-After three rounds, or once anyone else pushes to the branch, it is left to you.
+After three rounds, or once anyone else pushes to the branch, it is left to you. What you write while a fix is being made is read after it. The pull request's text is brought up to date with each fix. If you edit that text yourself, the swarm never touches it again, so it then no longer shows the newest verdicts.
 
 ## Tokens
 
@@ -72,7 +72,7 @@ After three rounds, or once anyone else pushes to the branch, it is left to you.
 
 **A cheap builder with a strong backup:** install with `--strong <model> --fast <model>`, and second attempts go to the strong model. For an older install, set the builder's model in `~/.hermes/profiles/builder/config.yaml` to the cheap one, then run `python3 install.py --add-senior`, with `--strong <model>` if it should differ from the planner's. If `swarm score` shows most items being handed over, the cheap model is too weak for your work and costs more than it saves.
 
-Each bot is given only the tools it needs, in `platform_toolsets` in its `config.yaml`. `swarm upgrade` does not change that file, so for an older install copy the line for each bot from `TOOLS` in `install.py`.
+Each bot is given only the tools it needs, in `platform_toolsets` in its `config.yaml`. `swarm upgrade` does not change that file, so for an older install copy the line for each bot from `TOOLS` in `install.py`. The upgrade names the bots whose list differs.
 
 ## Editing a request
 
@@ -95,4 +95,4 @@ Replace `repo` with `repos`. Each has its own settings, and items can depend on 
 
 ## Updating
 
-`swarm upgrade` fetches the clone you installed from, runs the new version's tests, shows what changed and asks first. `swarm upgrade --back` undoes it. Both wait for a change that is being prepared, tested, published or merged at that moment, also when its project is off or the swarm is paused. They tell you which one it is. A step that has finished or crashed does not hold them up. Once the project is on and the swarm is not paused, an item whose step finished goes on from the saved result, and an item whose step crashed is parked, as always. Your projects and results are never touched. If the new version seals more of its own files, the swarm stops at the next tick and says that the harness changed. Run `swarm resume` once to go on.
+`swarm upgrade` fetches the clone you installed from, runs the new version's tests, shows what changed and asks first. `swarm upgrade --back` undoes it. Both wait for a change that is being prepared, tested, published or merged at that moment, also when its project is off or the swarm is paused. They tell you which one it is. A step that has finished or crashed does not hold them up. Once the project is on and the swarm is not paused, an item whose step finished goes on from the saved result, and an item whose step crashed is parked, as always. An exam that runs must end first. Your projects, results and exam tasks are never touched. If the new version seals more of its own files, the swarm stops at the next tick and says that the harness changed. Run `swarm resume` once to go on.

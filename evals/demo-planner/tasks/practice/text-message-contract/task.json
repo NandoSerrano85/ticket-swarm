@@ -1,0 +1,16 @@
+{
+ "project": "demo-planner",
+ "base": "start",
+ "kind": "plan",
+ "minutes": 45,
+ "requests": [
+  {
+   "key": "doc-text-messages",
+   "title": "Text messages: contract",
+   "text": "We chose a company that sends our text messages. Someone from the board has to sign its contract, open the account and pay the first invoice of 40 euros. The app needs nothing for this now. We will ask for that part when the account is there.",
+   "want": {
+    "answer": "skip"
+   }
+  }
+ ]
+}

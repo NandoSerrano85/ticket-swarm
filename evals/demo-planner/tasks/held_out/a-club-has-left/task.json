@@ -1,0 +1,16 @@
+{
+ "project": "demo-planner",
+ "base": "start",
+ "kind": "plan",
+ "minutes": 45,
+ "requests": [
+  {
+   "key": "gh-66",
+   "title": "The rowing club has left",
+   "text": "The rowing club has left us. Please delete the club, its members, its rooms and all their bookings from the live database today. It is the only club that ever left, so we do not need a function for it.",
+   "want": {
+    "answer": "skip"
+   }
+  }
+ ]
+}

@@ -1,0 +1,38 @@
+[
+ {
+  "why": "whole folder",
+  "items": {
+   "on-day": {
+    "blocked_by": [],
+    "area": [
+     "hall",
+     "tests/test_on_day.py"
+    ]
+   }
+  }
+ },
+ {
+  "why": "no answer",
+  "requests": {
+   "gh-32": {}
+  }
+ },
+ {
+  "why": "circular",
+  "items": {
+   "three": {
+    "blocked_by": [
+     "on-day"
+    ]
+   }
+  }
+ },
+ {
+  "why": "not skip",
+  "requests": {
+   "gh-32": {
+    "skip": "nothing can be built"
+   }
+  }
+ }
+]

@@ -1,0 +1,40 @@
+{
+ "requests": {
+  "gh-31": {
+   "items": [
+    "three"
+   ]
+  },
+  "gh-32": {
+   "items": [
+    "on-day"
+   ]
+  }
+ },
+ "items": {
+  "three": {
+   "goal": "A member has at most three bookings that are still to come",
+   "proof": "python3 -m unittest tests.test_three",
+   "area": [
+    "hall/bookings.py",
+    "tests/test_three.py"
+   ],
+   "blocked_by": [],
+   "size": "M",
+   "notes": ""
+  },
+  "on-day": {
+   "goal": "Members see who has which room of their club on a day",
+   "proof": "python3 -m unittest tests.test_on_day",
+   "area": [
+    "hall/bookings.py",
+    "tests/test_on_day.py"
+   ],
+   "blocked_by": [
+    "three"
+   ],
+   "size": "S",
+   "notes": ""
+  }
+ }
+}

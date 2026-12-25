@@ -1,0 +1,8 @@
+{
+ "requests": {
+  "gh-66": {
+   "skip": "it deletes customer data on a live system, so a person has to do it"
+  }
+ },
+ "items": {}
+}

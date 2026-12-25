@@ -37,6 +37,34 @@ class Score(Base):
         self.assertEqual(self.rows()[0]["version"], self.s.exam.version(self.s))
         self.assertTrue(self.rows()[0]["version"])
 
+    def test_the_version_covers_the_bots_that_are_optional(self):
+        v, x = self.s.exam.team, self.s.exam
+        plain = v(self.s)
+        self.assertEqual(plain, x.version(self.s))
+        for b in ("senior", self.s.review.BOT):
+            d = self.d / "profiles" / b
+            d.mkdir(parents=True)
+            (d / "SOUL.md").write_text("one")
+            before = v(self.s)
+            self.assertNotEqual(before, plain)
+            (d / "SOUL.md").write_text("two")
+            self.assertNotEqual(v(self.s), before)
+            plain = v(self.s)
+        (self.s.ROOT / "review.py").write_text("# new\n")
+        self.assertNotEqual(v(self.s), plain)
+        self.s.record("p", "x", {"attempt": 1, "started": 1}, "merged")
+        self.assertEqual(self.rows()[0]["version"], v(self.s))
+
+    def test_the_score_of_rows_with_odd_fields(self):
+        now = time.time()
+        self.add(now, 2, 1, result="pr")
+        for k, more in enumerate(({"started": None}, {"started": "x"}, {"used": [1]}, {"used": {"builder": 3}})):
+            self.add(now, 1, 1, result="pr", prefix=f"odd{k}", **more)
+        self.add(now, 1, 1, result="pr", prefix="ok", used={"builder": {"input_tokens": 5, "output_tokens": None}})
+        out = self.s.score("p")
+        self.assertIn("Pull requests opened: 7", out)
+        self.assertIn("Median hours", out)
+
     def test_limit_rows_are_recorded_on_quota(self):
         self.item("x")
         self.tick()

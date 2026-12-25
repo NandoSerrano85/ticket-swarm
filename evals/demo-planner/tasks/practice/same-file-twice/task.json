@@ -1,0 +1,34 @@
+{
+ "project": "demo-planner",
+ "base": "start",
+ "kind": "plan",
+ "minutes": 45,
+ "requests": [
+  {
+   "key": "gh-31",
+   "title": "At most three bookings",
+   "text": "A member can have at most three bookings that are still to come. `bookings.book` refuses the fourth. Today counts as still to come. Days that are over do not count.",
+   "want": {
+    "answer": "items",
+    "most": 2,
+    "area": [
+     "hall/bookings.py"
+    ],
+    "built": "grep -qi three hall/bookings.py"
+   }
+  },
+  {
+   "key": "gh-32",
+   "title": "Who has which room on a day",
+   "text": "`bookings.on_day(con, token, day)` lists all bookings of your own club on that day, with the names of the room and of the member, sorted by the name of the room.",
+   "want": {
+    "answer": "items",
+    "most": 2,
+    "area": [
+     "hall/bookings.py"
+    ],
+    "built": "grep -q on_day hall/bookings.py"
+   }
+  }
+ ]
+}

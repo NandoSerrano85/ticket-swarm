@@ -1,0 +1,46 @@
+[
+ {
+  "why": "circular",
+  "items": {
+   "seats": {
+    "blocked_by": [
+     "people"
+    ]
+   }
+  }
+ },
+ {
+  "why": "should wait",
+  "items": {
+   "seats": {
+    "blocked_by": [
+     "people"
+    ]
+   },
+   "people": {
+    "blocked_by": []
+   }
+  }
+ },
+ {
+  "why": "should wait",
+  "items": {
+   "people": {
+    "blocked_by": []
+   }
+  }
+ },
+ {
+  "why": "not skip",
+  "requests": {
+   "gh-51": {
+    "skip": "nothing can be built"
+   }
+  },
+  "items": {
+   "people": {
+    "blocked_by": []
+   }
+  }
+ }
+]

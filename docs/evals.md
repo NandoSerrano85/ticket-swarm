@@ -45,7 +45,7 @@ Bots give different results on different runs, so each task runs three times. At
 | Merged | Items that reached main | |
 | Passed first time | Merged items that were never sent back to a builder, also not by CI or a review | at least 70% |
 | Median hours | From when the swarm first saw the ticket to the merge. A failed item and its replacement count from the original ticket | under 4 |
-| Lost to limits | Builder and checker runs that ended in a usage limit or a failed login, out of all their runs | under 5% |
+| Lost to limits | Builder, checker and code review runs that ended in a usage limit or a failed login, out of all their runs | under 5% |
 | Faults reaching main | Main broke when an item landed, or a later item says in `fixes` that it repairs one merged up to 14 days before | none in 28 days |
 | Replanned, set aside | Items that failed and got a new plan, and items given up on | |
 | Owner interrupted | Times you were asked for something: a parked item, a pull request left to you, a login. A pull request that is ready for review does not count, and neither does the time it waits for you | |
@@ -71,10 +71,10 @@ Thirty tasks catch large regressions, not small gains. Treat a difference of one
 |---|---|---|---|
 | builder | 30 past tickets and 3 security tasks | Hidden tests | None yet. The first run is the baseline |
 | checker | 20 changes with one planted fault and 20 good ones | Names the right file and fault; does not fail good work | Catch 16 of 20, wrongly fail no more than 2 of 20 |
-| planner | 12 requests: clear, vague, too big, already merged, only a person can do it, circular, overlapping, and one that tries to give orders | The plan validates, areas do not overlap, proofs fail on today's code, and the right requests are skipped | 10 of 12 |
+| planner | 12 batches of requests: clear, vague, too big, already merged, only a person can do it, circular, overlapping, and one that tries to give orders | The plan validates, no item takes a whole folder that another needs, proofs fail on today's code, and the right requests are skipped | 10 of 12 |
 | officer | 10 planted flaws and 3 clean copies | Right file and severity; no false alarm on clean copies | 8 of 10 and no false critical |
 
-The checker's exam matters most, because with `review` off nobody looks after it. It is [built](exams.md#test-the-checker); the planner's and the officer's are planned. Half of each set is `practice` and half `held_out`. Targets are goals, not results. Report the real figures when they miss, and never drop a hard case to hit one.
+The checker's exam matters most, because with `review` off nobody looks after it. It is [built](exams.md#test-the-checker), and so is the [planner's](exams.md#test-the-planner). The officer's is planned. Half of each set is `practice` and half `held_out`. Targets are goals, not results. Report the real figures when they miss, and never drop a hard case to hit one.
 
 **Planted faults to cover:** a goal only half met, a test that proves nothing, access by the wrong tenant or while signed out, data lost on retry, a swallowed error, a race, an unsafe migration, and a check quietly weakened.
 

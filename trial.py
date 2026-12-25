@@ -17,6 +17,7 @@ BOTS = ("planner", "builder", "checker")  # the officer guards the others, and n
 MARK = ".ticket-swarm-trial"
 MODEL = re.compile(r"^(model:[^\n]*\n(?:[ \t]+[^\n]*\n)*?[ \t]+default:[ \t]*)(\S+)", re.M)
 PLACES = rf"rules\.md|skills/[\w./-]+\.md|bots/({'|'.join(BOTS)})/(?:SOUL\.md|model)"
+READERS = {"skills/work-items/": "planner", "skills/frontend/": "builder", "skills/frontend-review/": "checker"}
 FIXED = r"#+ (?:Security|Limits)\b"
 
 
@@ -93,8 +94,9 @@ def guard(sw, project, proposal, ids, tested):
         raise Refused(f"there is no {file[:80]}")
     if file.startswith("skills/") and (sw.ROOT / "skills").resolve() not in path.resolve().parents:
         raise Refused(f"it may not change {file[:80]}")
-    if m[1] and m[1] not in tested:
-        raise Refused(f"no exam task tests the {m[1]}, so nothing could show that it helps")
+    bot = m[1] or next((b for d, b in READERS.items() if file.startswith(d)), "")
+    if bot and bot not in tested:
+        raise Refused(f"no exam task tests the {bot}, so nothing could show that it helps")
     before = read(sw, project, file)
     if file.endswith("/model"):
         block = lambda b: re.search(

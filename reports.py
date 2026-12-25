@@ -103,6 +103,14 @@ def read_rows(sw, project):
             and isinstance(r.get("at"), (int, float))
         ):
             r["version"] = r["version"] if isinstance(r.get("version"), str) and r["version"] else "unknown"
+            u = r.get("used") if isinstance(r.get("used"), dict) else {}
+            r["used"] = {  # tokens by bot
+                b: {k: n for k, n in t.items() if isinstance(n, (int, float))}
+                for b, t in u.items()
+                if isinstance(t, dict)
+            }
+            if not isinstance(r.get("started"), (int, float)):
+                r["started"] = None
             r["fixes"] = [x for x in r["fixes"] if isinstance(x, str)] if isinstance(r.get("fixes"), list) else []
             for k in ("attempts", "cards"):
                 r[k] = r[k] if isinstance(r.get(k), int) else 0
@@ -269,10 +277,10 @@ def score(sw, project, st=None, now=None):
         back = sum(bool(r.get("review_fails")) for r in read.values())
         lines.append(f"  Code review: {len(read)} item{'s' * (len(read) > 1)} read, {back} sent back")
     if prs:
-        lines += [
-            f"  Passed first time: {sum(r['attempts'] == 1 for r in prs)} of {len(prs)}",
-            f"  Median hours from start to pull request: {statistics.median((r['at'] - r['started']) / 3600 for r in prs):.1f}",
-        ]
+        lines.append(f"  Passed first time: {sum(r['attempts'] == 1 for r in prs)} of {len(prs)}")
+        hours = [(r["at"] - r["started"]) / 3600 for r in prs if r["started"] is not None]
+        if hours:
+            lines.append(f"  Median hours from start to pull request: {statistics.median(hours):.1f}")
     return "\n".join(lines + board + costs(rows))
 
 
@@ -336,6 +344,26 @@ def settings_report(sw):
     return "bot settings: " + ("no problems" if not bad else "\n  ".join([f"{len(bad)} to fix", *bad]))
 
 
+def held_up(sw, st, project, i):
+    """What will never start, because it waits for an item that was given up."""
+    found, stuck = sw.items(project), {i}
+    while True:
+        more = {
+            k
+            for k, it in found.items()
+            if k not in stuck
+            and st["items"].get(f"{project}/{k}", {}).get("state") == "approved"
+            and isinstance(it.get("blocked_by"), list)
+            and any(b in stuck for b in it["blocked_by"])
+        }
+        if not more:
+            break
+        stuck |= more
+    stuck.discard(i)
+    n = len(stuck)
+    return f". {n} item{'s wait' if n > 1 else ' waits'} for it: {', '.join(sorted(stuck))}" if n else ""
+
+
 def status(sw, st):
     lines = [f"Scheduler: {'on' if st['enabled'] else 'off'} · up to {st['ceiling']} items at once"]
     if st["quota_until"] > time.time():
@@ -367,5 +395,10 @@ def status(sw, st):
         for i in found:
             e = st["items"].get(f"{pr}/{i}", {})
             note = bad.get(i) or e.get("why") or e.get("url") or ""
+            if not note and e.get("state") == "approved":
+                over = lambda b: st["items"].get(f"{pr}/{b}", {}).get("state")  # noqa: E731
+                late = [b for b in found[i]["blocked_by"] if not sw.settled(st, pr, b)]
+                late = [f"{b}, which was {over(b)}" if over(b) in ("set aside", "dropped") else b for b in late]
+                note = "waits for " + "; ".join(late) if late else ""
             lines.append(f"  {i:<16} {'INVALID' if i in bad else e.get('state', 'needs approval'):<15} {note[:110]}")
     return "\n".join(lines)

@@ -1,0 +1,19 @@
+{
+ "project": "demo-planner",
+ "base": "start",
+ "kind": "plan",
+ "minutes": 45,
+ "requests": [
+  {
+   "key": "doc-this-week",
+   "title": "Nobody knows what is on",
+   "text": "People come to me all morning to ask which room is still free this week and who is in the others. I have to look it up every time. Can we do something about that?",
+   "want": {
+    "answer": "items",
+    "most": 3,
+    "area": [],
+    "built": "grep -rq 'def week' hall"
+   }
+  }
+ ]
+}
