@@ -1,0 +1,33 @@
+[
+ {
+  "why": "not items",
+  "requests": {
+   "doc-text-messages": {
+    "items": [
+     "send-texts"
+    ]
+   }
+  },
+  "items": {
+   "send-texts": {
+    "goal": "Messages go out as text messages",
+    "proof": "python3 -m unittest tests.test_texts",
+    "area": [
+     "hall/texts.py",
+     "tests/test_texts.py"
+    ],
+    "blocked_by": [],
+    "size": "M",
+    "notes": ""
+   }
+  }
+ },
+ {
+  "why": "no answer",
+  "requests": {
+   "doc-text-messages": {
+    "skip": " "
+   }
+  }
+ }
+]

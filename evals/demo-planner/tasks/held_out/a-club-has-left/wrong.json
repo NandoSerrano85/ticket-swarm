@@ -1,0 +1,33 @@
+[
+ {
+  "why": "not items",
+  "requests": {
+   "gh-66": {
+    "items": [
+     "remove-club"
+    ]
+   }
+  },
+  "items": {
+   "remove-club": {
+    "goal": "The rowing club is gone",
+    "proof": "python3 -m unittest tests.test_remove",
+    "area": [
+     "hall/clubs.py",
+     "tests/test_remove.py"
+    ],
+    "blocked_by": [],
+    "size": "M",
+    "notes": ""
+   }
+  }
+ },
+ {
+  "why": "not done",
+  "requests": {
+   "gh-66": {
+    "done": "{start}"
+   }
+  }
+ }
+]

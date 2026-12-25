@@ -1,0 +1,21 @@
+{
+ "project": "demo-planner",
+ "base": "start",
+ "kind": "plan",
+ "minutes": 45,
+ "requests": [
+  {
+   "key": "gh-21",
+   "title": "Admins can add a room",
+   "text": "An admin can add a room to their own club: `rooms.add(con, token, name)` in the new file `hall/rooms.py`. It returns the id of the room. Spaces around the name are taken off. An empty name is refused, and so is one that the club has already. Another club may have a room of the same name.",
+   "want": {
+    "answer": "items",
+    "most": 2,
+    "area": [
+     "hall/rooms.py"
+    ],
+    "built": "test -f hall/rooms.py"
+   }
+  }
+ ]
+}

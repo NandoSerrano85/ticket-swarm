@@ -13,6 +13,7 @@ What exists, what comes next, and how we will know each piece is done.
 - Exam runner with fairness checks, cheat detection and resume
 - A public demo exam: a sample app and ten tasks. No real bot has a score on it yet
 - A checker's exam: 20 changes with one planted fault and 20 good ones. No real bot has a score on it yet
+- A planner's exam: 12 batches of requests. No real bot has a score on it yet
 - A check that each proof fails when the change is taken out
 - Fixes for failed CI, conflicts and `/swarm` comments on an open pull request
 - A live scoreboard per project and bot version
@@ -50,7 +51,7 @@ The one described in [evals.md](evals.md#first-comparison-to-run).
 - [ ] The README recommends whichever setup the result supports
 
 ### 4. Exams for the checker, planner and officer
-Tasks and targets are in [evals.md](evals.md#an-exam-for-each-bot). The checker's is built ([how to run it](exams.md#test-the-checker)). The planner's and the officer's are not.
+Tasks and targets are in [evals.md](evals.md#an-exam-for-each-bot). The checker's is built ([how to run it](exams.md#test-the-checker)). So is the planner's ([how to run it](exams.md#test-the-planner)). The officer's is not.
 
 For the checker:
 
@@ -59,7 +60,13 @@ For the checker:
 - [x] Graders match file and line range in code, with no model
 - [ ] First scores published beside the targets
 
-For the planner and the officer:
+For the planner:
+
+- [x] A test proves that the right plan passes each task, and that wrong plans fail
+- [x] Graders in code, with no model
+- [ ] First scores published beside the targets
+
+For the officer:
 
 - [ ] Tasks, each proven fair
 - [ ] Graders in code

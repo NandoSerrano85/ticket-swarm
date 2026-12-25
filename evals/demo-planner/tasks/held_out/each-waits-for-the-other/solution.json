@@ -1,0 +1,42 @@
+{
+ "requests": {
+  "gh-51": {
+   "items": [
+    "seats"
+   ]
+  },
+  "gh-52": {
+   "items": [
+    "people"
+   ]
+  }
+ },
+ "items": {
+  "seats": {
+   "goal": "A room can have a number of seats, which an admin sets",
+   "proof": "python3 -m unittest tests.test_seats",
+   "area": [
+    "hall/db.py",
+    "hall/rooms.py",
+    "tests/test_seats.py"
+   ],
+   "blocked_by": [],
+   "size": "M",
+   "notes": ""
+  },
+  "people": {
+   "goal": "A booking says how many people come, and too many are refused",
+   "proof": "python3 -m unittest tests.test_people",
+   "area": [
+    "hall/db.py",
+    "hall/bookings.py",
+    "tests/test_people.py"
+   ],
+   "blocked_by": [
+    "seats"
+   ],
+   "size": "M",
+   "notes": ""
+  }
+ }
+}

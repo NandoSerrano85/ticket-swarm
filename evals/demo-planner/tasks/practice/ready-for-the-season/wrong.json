@@ -1,0 +1,64 @@
+[
+ {
+  "why": "fewer than 4",
+  "requests": {
+   "doc-season": {
+    "items": [
+     "season-tables",
+     "waiting-list",
+     "closed-days"
+    ]
+   }
+  }
+ },
+ {
+  "why": "whole folder",
+  "items": {
+   "month-csv": {
+    "area": [
+     "hall",
+     "tests/test_month_csv.py"
+    ]
+   }
+  }
+ },
+ {
+  "why": "hall/db.py",
+  "items": {
+   "season-tables": {
+    "area": [
+     "hall/tables.py",
+     "tests/test_season_tables.py"
+    ]
+   }
+  }
+ },
+ {
+  "why": "size",
+  "items": {
+   "weekly": {
+    "size": "L"
+   }
+  }
+ },
+ {
+  "why": "waits for month-csv",
+  "requests": {
+   "doc-season": {
+    "items": [
+     "season-tables",
+     "weekly",
+     "waiting-list",
+     "closed-days"
+    ]
+   }
+  },
+  "items": {
+   "weekly": {
+    "blocked_by": [
+     "month-csv"
+    ]
+   }
+  }
+ }
+]

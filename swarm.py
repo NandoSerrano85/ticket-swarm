@@ -222,6 +222,7 @@ def new_state():
 
 
 def items(project):
+    """Of a project, or of the harness folder with this full path."""
     out = {}
     for f in sorted((home(project) / "items").glob("*.json")):
         try:

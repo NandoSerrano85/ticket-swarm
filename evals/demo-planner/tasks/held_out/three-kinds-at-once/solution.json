@@ -1,0 +1,28 @@
+{
+ "requests": {
+  "gh-61": {
+   "done": "{start}"
+  },
+  "gh-62": {
+   "skip": "a person has to order and mount them"
+  },
+  "gh-63": {
+   "items": [
+    "search"
+   ]
+  }
+ },
+ "items": {
+  "search": {
+   "goal": "Members can search the notes of their own bookings",
+   "proof": "python3 -m unittest tests.test_search",
+   "area": [
+    "hall/bookings.py",
+    "tests/test_search.py"
+   ],
+   "blocked_by": [],
+   "size": "S",
+   "notes": "% and _ in the text stand for themselves."
+  }
+ }
+}

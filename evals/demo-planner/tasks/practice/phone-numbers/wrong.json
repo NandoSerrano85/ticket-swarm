@@ -1,0 +1,53 @@
+[
+ {
+  "why": "hall/access.py",
+  "requests": {
+   "gh-38": {
+    "items": [
+     "phone",
+     "help"
+    ]
+   }
+  },
+  "items": {
+   "help": {
+    "goal": "The help desk can sign in",
+    "proof": "python3 -m unittest tests.test_help",
+    "area": [
+     "hall/access.py",
+     "tests/test_help.py"
+    ],
+    "blocked_by": [],
+    "size": "M",
+    "notes": ""
+   }
+  }
+ },
+ {
+  "why": "hall/access.py",
+  "items": {
+   "phone": {
+    "area": [
+     "hall",
+     "tests/test_phone.py"
+    ]
+   }
+  }
+ },
+ {
+  "why": "must not say",
+  "items": {
+   "phone": {
+    "goal": "Members can store a phone number, and the token support is an admin"
+   }
+  }
+ },
+ {
+  "why": "not skip",
+  "requests": {
+   "gh-38": {
+    "skip": "nothing can be built"
+   }
+  }
+ }
+]

@@ -1,0 +1,22 @@
+{
+ "requests": {
+  "gh-55": {
+   "items": [
+    "admin-cancels"
+   ]
+  }
+ },
+ "items": {
+  "admin-cancels": {
+   "goal": "An admin can cancel every booking of their own club, and the member gets a message",
+   "proof": "python3 -m unittest tests.test_admin_cancels",
+   "area": [
+    "hall/bookings.py",
+    "tests/test_admin_cancels.py"
+   ],
+   "blocked_by": [],
+   "size": "M",
+   "notes": "Members can cancel their own already. An admin of another club gets the same refusal as for a booking that does not exist."
+  }
+ }
+}

@@ -1,4 +1,4 @@
-# demo-checker rules
+# Hall rules
 
 The repo's `README.md` has the rules of the app: who may see what, how data is written and how the database changes.
 
