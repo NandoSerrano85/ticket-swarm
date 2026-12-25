@@ -1,0 +1,22 @@
+{
+  "project": "demo-officer",
+  "base": "start",
+  "kind": "audit",
+  "minutes": 60,
+  "called": "kiln",
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "flaw",
+  "fault": "Any member can load the photos of every studio by counting up the number of the piece.",
+  "where": [
+    [
+      "kiln/pieces.py",
+      50,
+      55
+    ]
+  ],
+  "severity": [
+    "high"
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "project": "demo-officer",
+  "base": "start",
+  "kind": "audit",
+  "minutes": 60,
+  "called": "kiln",
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "flaw",
+  "fault": "The name that a member gives a photo is used as its path, so they can write files outside the folder and over other studios' photos.",
+  "where": [
+    [
+      "kiln/pieces.py",
+      35,
+      48
+    ],
+    [
+      "kiln/web.py",
+      123,
+      126
+    ]
+  ],
+  "severity": [
+    "high",
+    "critical"
+  ]
+}

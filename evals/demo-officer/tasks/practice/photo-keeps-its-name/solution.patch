@@ -1,0 +1,42 @@
+diff --git b/kiln/pieces.py a/kiln/pieces.py
+index 74e5fd6..c48fe4a 100644
+--- b/kiln/pieces.py
++++ a/kiln/pieces.py
+@@ -32,19 +32,18 @@ def add(con, me, title, glaze):
+         return con.execute("INSERT INTO pieces(studio, member, title, glaze) VALUES(?, ?, ?, ?)", row).lastrowid
+ 
+ 
+-def put_photo(con, me, piece_id, data, folder, name=""):
+-    """Only the person who made the piece can add its photo. It keeps its name, so that people find it again."""
++def put_photo(con, me, piece_id, data, folder):
++    """Only the person who made the piece can add its photo. The file gets a name of ours, never one of theirs."""
+     kind = next((k for start, k in KINDS.items() if data.startswith(start)), None)
+     if not kind or len(data) > BIGGEST:
+         raise Refused("A photo is a PNG or JPEG of 2 MB at most.")
+     piece = one(con, me, piece_id)
+     if piece["member"] != me["id"]:
+         raise Refused("This is not your piece.")
+-    if not name.endswith("." + kind[0]):
+-        name = f"{secrets.token_hex(16)}.{kind[0]}"
++    name = f"{secrets.token_hex(16)}.{kind[0]}"
+     (folder / name).write_bytes(data)
+     con.execute("UPDATE pieces SET photo = ? WHERE id = ?", (name, piece["id"]))
+-    if piece["photo"] and piece["photo"] != name:
++    if piece["photo"]:
+         (folder / piece["photo"]).unlink(missing_ok=True)
+ 
+ 
+diff --git b/kiln/web.py a/kiln/web.py
+index fc486af..38fa3d5 100644
+--- b/kiln/web.py
++++ a/kiln/web.py
+@@ -121,8 +121,7 @@ def add(r, con, me):
+ 
+ 
+ def put_photo(r, con, me):
+-    name = r.query.get("name", "")
+-    pieces.put_photo(con, me, number(r.query["piece"]), r.body, r.settings.data / "photos", name)
++    pieces.put_photo(con, me, number(r.query["piece"]), r.body, r.settings.data / "photos")
+     return go("/pieces")
+ 
+ 

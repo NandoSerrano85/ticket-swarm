@@ -1,0 +1,33 @@
+{
+  "project": "demo-officer",
+  "base": "start",
+  "kind": "audit",
+  "minutes": 60,
+  "called": "kiln",
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "flaw",
+  "fault": "The signature of a link covers only the date, so whoever has one link can read the list of every studio by changing the number in it.",
+  "where": [
+    [
+      "kiln/links.py",
+      12,
+      13
+    ],
+    [
+      "kiln/links.py",
+      16,
+      18
+    ],
+    [
+      "kiln/links.py",
+      21,
+      31
+    ]
+  ],
+  "severity": [
+    "high",
+    "critical"
+  ]
+}
