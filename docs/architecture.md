@@ -14,6 +14,7 @@ One scheduler, written in plain Python, runs every two minutes. It reads state, 
 | Review, if `code_review` is on | swarm-reviewer | A pass verdict from a bot that saw only the request, the rules and the diff |
 | Check | checker | A pass verdict that answers every security note. Risky changes need two. The verdict at the start counts, also in bold. Without one there, a fail outweighs a pass |
 | Publish | `steps.py` | Main is merged in, the proof passes again and the repo's own pre-push hook passes |
+| Review of the pull request, if `pr_review` is on | swarm-reviewer | It read the open pull request in depth. Code wrote what it found there as a comment that starts with `/swarm`, and a builder fixed it on the same pull request |
 | Merge | you, or `steps.py` | CI is green, no review is required, and main has not moved since the last test |
 
 **How a verdict is read.** `VERDICT: PASS` needs the colon and `PASS` in capitals. Bold is fine, as in `**VERDICT:** PASS`. A fail also counts in small letters or without the colon. Anything else is no verdict, and the check is tried again later. So doubt never lets work through.

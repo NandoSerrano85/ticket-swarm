@@ -420,24 +420,26 @@ def ci_log(sw, p, url, failed):
 
 def look_at_pr(sw, p, e):
     """What an open pull request needs: merged, closed, conflict, fix (with the reason), unpaid (with the checks GitHub did
-    not run), green when every check has passed, or '' for nothing yet.
+    not run), green when every check has passed, or '' for nothing yet. It is `theirs` once a person pushed to it, and
+    `unknown` when GitHub did not answer.
     The third value is the time up to which people were heard, so what they write during a fix is read after it."""
     fields = "state,headRefOid,mergeable,statusCheckRollup,reviews,comments"
     r = sw.sh(["gh", "pr", "view", e["url"], "--json", fields], cwd=p["repo"])
     if r.returncode:
-        return "", "", ""
+        return "unknown", "", ""
     v = json.loads(r.stdout)
     if v["state"] in ("MERGED", "CLOSED"):
         return v["state"].lower(), "", ""
     if not e.get("head") or v.get("headRefOid") != e["head"]:
-        return "", "", ""  # a person pushed to it, so it is theirs now
+        return "theirs", "", ""  # a person pushed to it, so it is theirs now
     # only people who may start work can change it, and only what they wrote since the last push
     people = {a for s in p.get("sources", []) if s["type"] == "github" for a in s["authors"]}
     since = e.get("heard") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(e.get("opened", 0)))
     may = lambda x: (  # noqa: E731
         (x.get("author") or {}).get("login") in people if people else x.get("authorAssociation") == "OWNER"
     )
-    asks = lambda x: re.match(r"\s*/swarm\b", x.get("body") or "")  # noqa: E731
+    # the swarm's own review starts with the same line, and code hands that one to a builder itself
+    asks = lambda x: re.match(r"\s*/swarm\b", x.get("body") or "") and sw.review.MARK not in x["body"]  # noqa: E731
     said = [x for x in v.get("comments") or [] if may(x) and asks(x) and x.get("createdAt", "") > since]
     reviews = [
         x
