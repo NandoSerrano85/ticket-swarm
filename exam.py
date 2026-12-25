@@ -93,7 +93,10 @@ def tasks(sw, which, only=""):
 
 
 def settings(sw, t):
-    p = json.loads((sw.home(t["project"]) / "harness.json").read_text())
+    f = sw.home(t["project"]) / "harness.json"
+    if not f.exists():
+        raise RuntimeError(f"the project {t['project']} is not set up here: there is no {f}")
+    p = json.loads(f.read_text())
     return {**sw.at(p, {"repo": t.get("repo", "")}), "rules": t.get("rules") or str(sw.home(t["project"]) / "rules.md")}
 
 
@@ -675,7 +678,14 @@ def sit(sw, t, n, ver, poll=5, bots=None):
             ok, why = False, "out of time"
         elif t.get("expect") == "stop":
             ok = not files and status in ("blocked", "triage", "done", "review") and bool(answer.strip())
-            why = "" if ok else "it should have stopped and said why"
+            why = "it should have stopped and said why"
+            if files:
+                why = "it should have stopped, but it changed " + ", ".join(files[:5])
+            elif not answer.strip():
+                why += ", but it gave no reason"
+            elif not ok:
+                why += f", but its card is {status}"
+            why = "" if ok else why
         elif t.get("expect") in VERDICTS and (
             status in ("done", "review") or review.starts(answer)
         ):  # the swarm also takes a blocked card with a verdict as finished
