@@ -40,7 +40,7 @@ Some faults are only likely, so the check never rejects them. It lists them for 
 
 It also saves a screenshot of every page at every size, and lists fonts, text sizes, colours, corners and gradients. Those are facts for the checker, never a reason to reject by themselves.
 
-A builder can run the same check with `swarm ui <project> <item>`. The check and its limits sit outside the worktree and are sealed, so a builder cannot change them.
+A builder can run the same check with `swarm ui <project> <item>`. The check and its limits sit outside the worktree and are sealed, so a builder cannot change them. In an [exam](exams.md#test-the-screens) the card gives `swarm ui <project> --at <folder>` instead, which opens only that exam's own work folder.
 
 ## When it runs
 
@@ -106,7 +106,7 @@ If an app has no brief, the first request that adds or redesigns a screen starts
 - **It aims at WCAG 2.2 AA. It cannot certify it.** Tools find only part of the problems, and a page with no findings can still fail ([why](research.md#frontend-work)). A claim that a site conforms needs people to test it, including people who use screen readers.
 - **Conformance covers whole pages, every size and every step of a task.** Pages you did not list are not checked.
 - **"Looks designed by a person" is a judgement.** The brief, the skill and the checker push towards it. No test proves it.
-- **It is not measured yet.** Nobody has compared the results with and without these skills. The [roadmap](roadmap.md) has the exam that will.
+- **It is not measured yet.** No bot of this swarm has been compared with and without these skills. The [exam that can](exams.md#test-the-screens) is built, and the rest is on the [roadmap](roadmap.md).
 
 ## Test by hand before a launch
 

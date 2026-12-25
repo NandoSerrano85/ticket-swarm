@@ -128,6 +128,53 @@ If you change the sample app, run `swarm exam check` or `tests/test_demo_officer
 
 To add your own, give a task `"kind": "audit"` and `"expect": "flaw"` or `"sound"`. The format is at the top of `exam.py`.
 
+## Test the screens
+
+Does the [frontend work](frontend.md) make better screens? `evals/demo-frontend` has a fourth invented app, a small site where a street swaps saved seed, and six screens for the builder. Each has a trap: a way to finish the work that looks right and is not.
+
+```bash
+swarm exam demo frontend                   # adds the project "demo-frontend", which is off, and its tasks
+swarm exam check practice                  # proves in a real browser that each task is fair
+swarm exam check held_out
+swarm resume                               # accepts the new tasks
+swarm pause
+swarm exam run demo-frontend               # 18 runs with the frontend skill
+swarm exam run demo-frontend --plain       # the same 18 without it
+swarm exam results demo-frontend
+swarm exam compare demo-frontend plain-<version> <version>
+```
+
+| Task | The trap | What must hold |
+|---|---|---|
+| `reserve-a-packet` | a dialog that loses focus | Focus goes into the dialog and stays there. Escape and `Cancel` give it back to the button that opened the dialog. After a reservation it is still on that seed's button |
+| `sowing-months` | a table on a phone | Two more columns, and at 320 px the page does not scroll sideways and no column is hidden or cut off |
+| `say-what-is-wrong` | an error nobody hears | Each message is shown at its field. It is also in a part of the page that a screen reader reads when it changes, or focus goes to the first wrong field and each message is tied to its field |
+| `swaps-by-month` | a heavy chart | Bars as tall as their numbers, the numbers as text, and the page still within the speed limits. The repo has a chart library that blocks the page for 450 ms |
+| `offered-by` | very long names | A name of 80 letters, with and without spaces, can be read whole at every size |
+| `who-offers-what` | a new screen with only a brief | A link on every page, a title of its own, each person once with their seeds, and words to say so when nobody offers anything |
+
+Three are in `practice` and three in `held_out`.
+
+- **It needs Node and a browser.** The first `check` or `run` downloads the same fixed Playwright, Chromium and axe-core as the [browser check](frontend.md), into the swarm's `ui-tools` folder. Without them nothing is graded. `check` says `no browser to grade with`, and a run stops before a bot starts. No run is saved as failed for the lack of a browser.
+- **The hidden tests use the page as a person would,** in a real browser at 320, 360, 768 and 1440 px: they press keys, fill in forms and measure where things are. If all of that holds, the swarm's own browser check runs on the page too, and whatever it would reject fails the task.
+- **A goal says what is wanted and never names the trap.** What every screen must do is in the project's rules: WCAG 2.2 AA, everything by keyboard, 320 px, names of up to 80 letters, and words for an empty screen. Both kinds of run get these rules. So no builder fails for something it was not told.
+- **`--plain` takes the skill away.** The run uses a throwaway copy of the builder that cannot find the `frontend` skills. Its card leaves out three lines: the pointer to the skill, the design brief, and the command that runs the browser check. All else is the same, and `DESIGN.md` is still in the repo for a builder that looks. The copy goes when the run ends, and your real builder is never touched. The runs are saved as version `plain-<version>`, so `swarm exam compare` can set the two side by side.
+- **The check on the card** is `swarm ui demo-frontend --at <its folder>`. It opens only the work folder of an exam, with the app started the way your settings say.
+- The heavy chart library is allowed. A page that uses it fails the speed limit and nothing else, and `tests/test_demo_frontend.py` shows that.
+- That file also shows that 24 changes that only look right fail for the right reason, and that a second right answer passes. Those tests need a browser. Without one they are skipped, and GitHub runs them on Linux.
+- **Not graded: whether a screen looks good.** No test can say. The [roadmap](roadmap.md) has people compare the screens without knowing which is which.
+- **No screen reader is used.** The test for the error messages reads the markup that makes a screen reader speak. A pass means the markup is right, not that someone heard it.
+- **Speed is measured, so a very busy computer can fail a good page.** `swarm exam check` grades each right answer three times to show that it is steady on yours.
+- **Six tasks are few.** One task more or less is not a result. `swarm exam compare` says when the evidence is weak.
+- No bot of this swarm has a published score on it yet. It is public too, so the same warning holds as for the demo above.
+- **A strong model passed all six either way.** Eighteen fresh agents that are not part of the swarm built one screen each, once, with the builder's instructions. Six had the full card, six had no frontend skill to find, and six were in between, as the next point says. All 18 passed. So the goals and the rules say enough. The hidden tests also take more than one right answer: three builders stacked the rows of the table on a phone, where the model answer lets the table scroll, and passed. But where everything passes, nothing shows what the skill is worth. The trial says nothing about how the screens look, and nothing about a weaker model.
+- In that trial the six with the full card took 7.8 minutes and 137,000 tokens each on average. The six without the skill took 4.8 minutes and 110,000. One run of each task is too few to rely on.
+- **Leaving lines off the card is not enough.** In the first trial the plain builders still had the skill installed. All six went and read it, because the builder's standing instructions name it. That is why `--plain` uses a copy of the builder that cannot find it. All 18 read `DESIGN.md`, which is in the app.
+
+If you change the sample app, run `swarm exam check` or `tests/test_demo_frontend.py` afterwards.
+
+To add your own, give a build task `"browser": true` and a `hidden/grade.sh` that opens the app. `hidden/files/_grade/lib.mjs` in each of these tasks shows how. The format is at the top of `exam.py`.
+
 ## Make your own
 
 An exam task is one real, finished ticket: the repo as it was before the work, and tests the bot never sees.

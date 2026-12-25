@@ -158,7 +158,14 @@ def for_builder(sw, p, project, i, it, wt):
         + ".\n"
     )
     exam = "exam-work" in Path(wt).parts  # an exam card must not name its task
-    if not exam and (f.get("start") or f.get("url")):
+    opens = f.get("start") or f.get("url")
+    if exam and opens and not f.get("auto"):  # only where the owner said how the app starts, which fits any copy of it
+        text += (
+            f"Check your work with: python3 {sw.ROOT}/swarm.py ui {project} --at {wt}\n"
+            "Add the address of a page to open that one too, such as /new.html. "
+            f"Then open the screenshots in {Path(wt).parent / 'ui'} and look at all three sizes.\n"
+        )
+    elif opens and not exam:
         text += (
             f"Check your work with: python3 {sw.ROOT}/swarm.py ui {project} {i}\n"
             f"Then open the screenshots in {shots(sw, project, i)} and look at all three sizes. "

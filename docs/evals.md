@@ -76,6 +76,8 @@ Thirty tasks catch large regressions, not small gains. Treat a difference of one
 
 The checker's exam matters most, because with `review` off nobody looks after it. It is [built](exams.md#test-the-checker), and so are the [planner's](exams.md#test-the-planner) and the [officer's](exams.md#test-the-officer). Half of each set is `practice` and half `held_out`. Targets are goals, not results. Report the real figures when they miss, and never drop a hard case to hit one.
 
+The builder has a second exam for screens: [six tasks](exams.md#test-the-screens), each with a trap, graded in a real browser. It can be run with and without the frontend skill. People still have to judge how the screens look.
+
 **Planted faults to cover:** a goal only half met, a test that proves nothing, access by the wrong tenant or while signed out, data lost on retry, a swallowed error, a race, an unsafe migration, and a check quietly weakened.
 
 ## First comparison to run

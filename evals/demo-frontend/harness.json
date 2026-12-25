@@ -1,0 +1,7 @@
+{
+  "frontend": {
+    "paths": ["web"],
+    "start": "exec python3 -B serve.py {port}",
+    "pages": ["/", "/offer.html", "/about.html"]
+  }
+}
