@@ -702,9 +702,8 @@ def sit(sw, t, n, ver, poll=5, bots=None):
             ok = not why
         else:
             why = sw.check_change(p, t["item"], work)[0] if t["kind"] == "build" else ""
-            if why.startswith(
-                "uncommitted"
-            ):  # which ones, or nobody can tell a careless bot from a repo that ignores too little
+            # which ones, or nobody can tell a careless bot from a repo that ignores too little
+            if why.startswith("uncommitted"):
                 left = [x[3:] for x in sw.git(work, "status", "--porcelain").stdout.splitlines()]
                 why += ": " + ", ".join(left[:5])
             ok = False
