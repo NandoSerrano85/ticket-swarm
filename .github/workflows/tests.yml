@@ -34,6 +34,9 @@ jobs:
       - run: python -B tests/test_terminal_lines.py
       - run: pip install ruff==0.17.8 && ruff check . && ruff format --check .
   owners-mac:  # all tests in one process, 256 open files at most, and a real `hermes` on the path that no test may call
+    strategy:
+      matrix:
+        order: [forwards, backwards]  # a private copy may add tests, so no test may lean on what ran before it
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
@@ -45,7 +48,7 @@ jobs:
           printf '#!/bin/bash\necho "$*" >> /tmp/hermes.calls\nsleep 30\n' | sudo tee /usr/local/bin/hermes >/dev/null
           sudo chmod +x /usr/local/bin/hermes
           ulimit -n 256
-          python -B -m unittest discover -s tests
+          python -B tests/fresh.py ${{ matrix.order }}
           if [ -e /tmp/hermes.calls ]; then echo "a test called the real hermes:"; cat /tmp/hermes.calls; exit 1; fi
   browser:
     runs-on: ubuntu-latest

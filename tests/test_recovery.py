@@ -79,6 +79,19 @@ class Steps(without_tests(test_swarm.Auto)):
         self.assertNotIn("crashed", json.dumps(self.st["items"]))
 
 
+class Order(without_tests(test_swarm.Base)):
+    """A fake that one test leaves behind must not reach the next, in whatever order they run."""
+
+    def test_a_fake_that_is_left_behind_is_gone(self):
+        x, real = sys.modules["exam"], sys.modules["exam"].sit
+        x.sit, x.made_up = None, 1
+        test_swarm.Exam("test_fair_and_unfair_tasks").setUp()
+        self.assertEqual((x.sit, hasattr(x, "made_up")), (real, False))
+        x.sit = None
+        self.setUp()  # the set-up that the other files share does it too
+        self.assertIs(x.sit, real)
+
+
 class Exams(without_tests(test_swarm.Exam)):
     def setUp(self):
         super().setUp()
