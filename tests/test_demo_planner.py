@@ -234,7 +234,8 @@ class Graded(Planner):
             "python3 -B ./tests/test_a.py",
         ):
             with self.subTest(proof):
-                self.assertEqual(self.why(a={"proof": proof}, b={}), "")
+                self.assertTrue(self.x.named(proof, ["hall/a.py", "tests/test_a.py"]))
+                self.assertFalse(self.x.named(proof, ["hall/a.py", "tests/test_b.py"]))
         self.assertEqual(
             self.why(a={}, b={"area": ["hall/b.py"], "proof": "python3 -c 'import hall.b'"}),
             "",
