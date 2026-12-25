@@ -73,6 +73,7 @@ HOLDING = ACTIVE + ("queued", "pr")  # these keep their paths locked
 MAX_ATTEMPTS = 2
 NOTES = 12  # security notes on a checker's card
 MAX_FIXES = 3  # rounds of fixes on an open pull request before it is left to a person
+BILLING = "Look under Billing & plans in GitHub's settings, then run the checks again."
 PROOF_TIMEOUT = 20 * 60
 PUBLISH_TIMEOUT = 45 * 60
 QUOTA = re.compile(r"rate.?limit|quota|usage limit|\b429\b", re.I)
@@ -733,6 +734,16 @@ def tick(st, now=None, dry=False):
             return park(pr, i, e, f"two attempts failed. Last: {why}")
         start(pr, i, e, it, why)
 
+    def unpaid(pr, e, checks):
+        """Said once a day for each project, however many of its pull requests wait."""
+        if now - st["seen"].get(pr + "-unpaid", 0) > 86400:
+            st["seen"][pr + "-unpaid"] = int(now)
+            said.append(
+                f"💳 {pr}: GitHub did not run {checks} on {e['url']} because of billing. No bot can fix that, so I call none. "
+                f"I still act on your comments, on conflicts and on checks that really fail. {BILLING}"
+                + (" I merge it once they have run and passed." if e.get("unrun") else "")
+            )
+
     def verified(pr, i, e, it):
         """The proof passed. A code review comes first if the project asks for one, and never instead of a check."""
         p = at(projs[pr], it)
@@ -1052,7 +1063,10 @@ def tick(st, now=None, dry=False):
                         )
                         said.append(f"⚠️ {pr}: `{r['broken']}` fails on main itself. A fix is being planned first.")
                 elif not r["ok"] and kind == "merge":
-                    if r.get("person"):
+                    if r.get("unpaid"):  # nobody's fault. It waits as an open pull request and is looked at again
+                        e.update(state="pr", unrun=True, polled=int(now), why=r["why"])
+                        unpaid(pr, e, r["unpaid"])
+                    elif r.get("person"):
                         park(pr, i, e, r["why"], final=True, told=True)
                         st["hold"][pr] = int(now + 86400)
                         said.append(
@@ -1082,10 +1096,12 @@ def tick(st, now=None, dry=False):
                         again(pr, i, e, it, f"{r['why']}\n{r.get('tail', '')}")
                 elif kind == "publish":
                     again_for_you = e.pop("fixing", False)
+                    back = e.pop("unrun", False) and not again_for_you  # it waited for checks GitHub had not run
                     e.update(state="pr", url=r["url"], opened=int(now), head=r.get("sha"), why="")
-                    record(pr, i, e, "pr updated" if again_for_you else "pr")
                     st["quota_hits"] = 0
-                    st["streak"] += 1
+                    if not back:  # the same pull request is not counted twice
+                        record(pr, i, e, "pr updated" if again_for_you else "pr")
+                        st["streak"] += 1
                     if st["streak"] >= 3:
                         st.update(ceiling=max(st["ceiling"], min(st["ceiling"] + 1, st["most"])), streak=0)
                     if p.get("auto") and (p.get("local") or not p.get("review")):
@@ -1146,6 +1162,10 @@ def tick(st, now=None, dry=False):
                         e["fixes"] = n
                         record(pr, i, e, "left for you", told=True)
                         said.append(f"🙋 {i} still needs you after {MAX_FIXES} rounds of fixes: {e['url']}")
+                elif s == "unpaid":
+                    unpaid(pr, e, why)
+                elif s == "green" and e.get("unrun"):  # the checks ran after all, so it takes its turn to merge
+                    e.update(state="queued", queued=int(now), why="")
                 elif s == "merged":
                     e.update(state="merged", merged=int(now))
                     memory.settle(sys.modules[__name__], pr, i, True)

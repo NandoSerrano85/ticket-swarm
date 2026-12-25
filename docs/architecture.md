@@ -28,6 +28,7 @@ One scheduler, written in plain Python, runs every two minutes. It reads state, 
 | A project check fails on main too | The builder is not blamed. A fix for main is planned, and the item is then checked again with no bot. `setup` runs again first, because main may need other packages now |
 | A check fails once and passes on a second run | It counts as a pass and the checker is told |
 | CI fails, main conflicts or you ask for a change on an open pull request | Fixed on the same pull request, up to three rounds |
+| GitHub did not run a check because of billing | No builder is called and you are told. [The pull request waits](configuration.md#checks-that-github-did-not-run), and with `"review": false` it merges once the checks have run and passed |
 | A crash, a missing verdict or no answer from GitHub | Retried after 30 minutes, then 1, 2 and 4 hours. In a round of fixes on an open pull request the round starts again and does not count |
 | A step dies and its process number goes to another program | Code compares when that program started with when the step did. In doubt the step still runs |
 | A plan waits for an item that no request asked for, or that was given up | The plan goes back to the planner. If an item is given up later, the daily summary and `swarm status` name what waits for it |
