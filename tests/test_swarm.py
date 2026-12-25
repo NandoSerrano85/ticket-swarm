@@ -14,6 +14,9 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fresh  # noqa: E402
+
 SRC = Path(__file__).resolve().parent.parent / "swarm.py"
 BIG = {"cores": 14, "load1": 1.0, "mem_total_gb": 48, "mem_free_gb": 30, "disk_free_gb": 50, "swap_used_mb": 0}
 
@@ -24,6 +27,7 @@ def run(*c, cwd=None):
 
 class Base(unittest.TestCase):
     def setUp(self):
+        fresh.modules()
         self.d = Path(tempfile.mkdtemp())
         os.environ["SWARM_HERMES"], os.environ["SWARM_HOME"] = str(self.d), str(self.d / "swarm")
         spec = importlib.util.spec_from_file_location("swarm", SRC)
