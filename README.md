@@ -92,7 +92,7 @@ Settings, sources of work and several repos per project are in [docs/configurati
 
 ## Exams
 
-`swarm exam` tests the bots on past work from your own repos, using tests they never see, so you can tell whether a new prompt or model is better. `swarm exam demo` adds a small sample app with ten tasks, so you can try it without any of your own. `swarm exam demo checker`, `swarm exam demo planner` and `swarm exam demo officer` do the same for those three bots. See [docs/exams.md](docs/exams.md).
+`swarm exam` tests the bots on past work from your own repos, using tests they never see, so you can tell whether a new prompt or model is better. `swarm exam demo` adds a small sample app with ten tasks, so you can try it without any of your own. `swarm exam demo checker`, `swarm exam demo planner` and `swarm exam demo officer` do the same for those three bots, and `swarm exam demo frontend` adds six screens that are graded in a real browser. See [docs/exams.md](docs/exams.md).
 
 ## Security
 

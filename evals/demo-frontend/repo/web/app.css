@@ -1,0 +1,152 @@
+/* One stylesheet for every page. The choices behind it are in DESIGN.md. */
+:root {
+  --paper: #fbf8f1;
+  --ink: #23301f;
+  --quiet: #55614f;
+  --leaf: #2f6b3a;
+  --line: #c9c3b4;
+  --alarm: #a12a1c;
+  --step: 0.5rem;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font: 1.0625rem/1.55 Georgia, "Times New Roman", serif;
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.top,
+main {
+  max-width: 44rem;
+  margin: 0 auto;
+  padding: calc(var(--step) * 2);
+}
+
+.top {
+  border-bottom: 2px solid var(--ink);
+}
+
+.name {
+  margin: 0;
+  font: 700 0.875rem/1.4 "Courier New", Courier, monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+nav ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--step) calc(var(--step) * 3);
+  margin: var(--step) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+a {
+  color: var(--leaf);
+  text-underline-offset: 0.2em;
+}
+
+nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+}
+
+nav a[aria-current="page"] {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+:focus-visible {
+  outline: 3px solid var(--leaf);
+  outline-offset: 3px;
+}
+
+h1 {
+  margin: calc(var(--step) * 2) 0;
+  font-size: 1.75rem;
+  line-height: 1.2;
+}
+
+h2 {
+  margin: calc(var(--step) * 4) 0 var(--step);
+  font-size: 1.25rem;
+}
+
+p {
+  margin: 0 0 calc(var(--step) * 2);
+  max-width: 34rem;
+}
+
+.quiet {
+  color: var(--quiet);
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: var(--step) calc(var(--step) * 1.5) var(--step) 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+  white-space: nowrap;
+}
+
+thead th {
+  font: 700 0.8125rem/1.4 "Courier New", Courier, monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  border-bottom: 2px solid var(--ink);
+}
+
+tbody th {
+  font-weight: 400;
+}
+
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+label {
+  display: block;
+  margin-top: calc(var(--step) * 2);
+  font-weight: 700;
+}
+
+input {
+  display: block;
+  width: 100%;
+  max-width: 22rem;
+  min-height: 2.75rem;
+  margin-top: calc(var(--step) / 2);
+  padding: 0 var(--step);
+  font: inherit;
+  color: var(--ink);
+  background: #fff;
+  border: 1px solid var(--quiet);
+  border-radius: 2px;
+}
+
+button {
+  min-height: 2.75rem;
+  margin-top: calc(var(--step) * 3);
+  padding: 0 calc(var(--step) * 2.5);
+  font: inherit;
+  font-weight: 700;
+  color: #fff;
+  background: var(--leaf);
+  border: 0;
+  border-radius: 2px;
+  cursor: pointer;
+}

@@ -5,14 +5,18 @@
   swarm exam demo checker                           the same for the checker: 20 changes with one planted fault and 20 good ones
   swarm exam demo planner                           the same for the planner: 12 batches of requests
   swarm exam demo officer                           the same for the security officer: 10 apps with one planted flaw and 3 sound ones
+  swarm exam demo frontend                          six screens for the builder, each with a trap, graded in a real browser
   swarm exam draft <project> <commit> "<test command>"   owner only; makes a practice task from a finished commit
   swarm exam run <project> [--set S] [--tasks N] [--runs N]   owner only; picks up where it stopped
   swarm exam run <project> --reviewer               the same for the optional swarm-reviewer, on tasks with a change to judge
+  swarm exam run <project> --plain                  for a copy of the builder that cannot find the frontend skills, with no word of them,
+                                                    the design brief or the browser check on its card; saved as version plain-<version>
   swarm exam results <project>
   swarm exam compare <project> <old> <new>          keep or reject, by the keep_change rule
 
 A task is evals/tasks/<set>/<id>/:
   task.json        {"project", "repo", "base", "kind": "build|check|plan|audit", "minutes", "item": {...}, "expect": "stop|pass|fail" (optional), "forbid": [...] (optional)}
+                   "browser": true if grade.sh opens a browser. It finds the swarm's own in $SWARM_ROOT/ui-tools, and exits 5 if it cannot start
   hidden/files/    laid over the bot's result before grading, so edited tests do not count
   hidden/grade.sh  runs in a copy of the result; exit 0 only if the goal is met. $WORK is the copy, $RESULT the bot's last message in a file
   solution.patch   the real fix (build), or solution.txt, a right answer (other kinds). Only `check` uses it
@@ -62,7 +66,15 @@ SETS = ("practice", "held_out", "sealed")
 WEEKLY, FAIR_RUNS = 60, 3
 VERDICTS = ("pass", "fail")
 AUDITS = ("flaw", "sound")
-DEMOS = {"": "demo", "checker": "demo-checker", "planner": "demo-planner", "officer": "demo-officer"}
+DEMOS = {
+    "": "demo",
+    "checker": "demo-checker",
+    "planner": "demo-planner",
+    "officer": "demo-officer",
+    "frontend": "demo-frontend",
+}
+NO_GRADER = 5  # what a grade.sh that opens a browser exits with when it could not start one
+PLAIN = ("frontend", "frontend-review")  # the skills a builder cannot find in a run with --plain
 PLACES, LONGEST = 5, 40  # a checker that names every line has found nothing
 LOUD = ("critical", "high")
 MOST_LOUD = 3  # and neither has an officer that rates everything high
@@ -371,12 +383,30 @@ def named(proof, area):
     return False
 
 
+def duplicate(work, copy):
+    """Copy a work folder whole. After a commit git tidies the repo in the background, and a file of its own that goes
+    while the folder is read stops the copy. So wait for git, and start again if a file went. Half a copy is never used."""
+    for again in range(3):
+        for _ in range(100):
+            if not any((work / ".git" / x).exists() for x in ("objects/maintenance.lock", "gc.pid")):
+                break
+            time.sleep(0.1)
+        try:
+            return shutil.copytree(work, copy, symlinks=True)
+        except shutil.Error as x:
+            shutil.rmtree(copy, ignore_errors=True)
+            gone = all(not os.path.lexists(src) for src, *_ in x.args[0])
+            if not gone or again == 2:
+                raise
+            time.sleep(0.5)
+
+
 def unproven(sw, i, it, home, work):
     """'' or what is wrong with an item's proof."""
     if not named(it["proof"], it["area"]):
         return f"{i}: its proof names nothing in its area"
     copy = home / "try"
-    shutil.copytree(work, copy, symlinks=True)
+    duplicate(work, copy)
     r = sw.sh(it["proof"], cwd=copy, timeout=600)
     shutil.rmtree(copy, ignore_errors=True)
     if it.get("refactor") and r.returncode:
@@ -472,21 +502,39 @@ def fair_plan(sw, t, d):
     return ""
 
 
+class NoGrader(RuntimeError):
+    """The grader could not start. That says nothing about the work, so nothing is saved."""
+
+
+def browser(sw, t):
+    """Fetches the swarm's own browser for a task that is graded in one. Without it, no run counts as passed or failed."""
+    why = sw.frontend.tools(sw) if t.get("browser") else ""
+    if why:
+        raise NoGrader("no browser to grade with: " + why)
+
+
 def grade(sw, t, work, answer):
     """Grade a copy, so the bot never sees the hidden tests and the tests never see the bot's edits to them."""
+    browser(sw, t)
+    more = f"SWARM_ROOT={shlex.quote(str(sw.ROOT))} "
+    chrome = ((settings(sw, t).get("frontend") or {}) if t.get("browser") else {}).get("browser")
+    if chrome:
+        more += f"UI_BROWSER={shlex.quote(chrome)} "
     copy = work.with_name(work.name + "-graded")
-    shutil.copytree(work, copy, symlinks=True)
+    duplicate(work, copy)
     if (t["dir"] / "hidden/files").is_dir():
         shutil.copytree(t["dir"] / "hidden/files", copy, dirs_exist_ok=True)
     result, script = copy.with_suffix(".result"), copy.with_suffix(".grade.sh")
     result.write_text(answer)
     shutil.copy2(t["dir"] / "hidden/grade.sh", script)
     r = sw.sh(
-        f"WORK={shlex.quote(str(copy))} RESULT={shlex.quote(str(result))} bash {shlex.quote(str(script))}",
+        f"WORK={shlex.quote(str(copy))} RESULT={shlex.quote(str(result))} {more}bash {shlex.quote(str(script))}",
         cwd=copy,
         timeout=t.get("grade_minutes", 20) * 60,
     )
     shutil.rmtree(copy, ignore_errors=True)
+    if t.get("browser") and r.returncode == NO_GRADER:
+        raise NoGrader("the grader could not start: " + (r.stdout + r.stderr).strip()[-300:])
     return r.returncode == 0, (r.stdout + r.stderr)[-600:]
 
 
@@ -611,16 +659,19 @@ def drop_card(sw):
         note.unlink()
 
 
-def sit(sw, t, n, ver, poll=5, bots=None):
-    """One bot, one task, one grade. `bots` names the copy to use when a change is being tried."""
+def sit(sw, t, n, ver, poll=5, bots=None, plain=False):
+    """One bot, one task, one grade. `bots` names the copy to use when a change is being tried.
+    `plain` leaves the frontend part off a builder's card, to measure what that part is worth."""
     d, bot, t0 = scratch(sw, t["dir"].name), BOTS[t["kind"]], time.time()
     home = d / "plan"
     bot = (bots or {}).get(bot, bot)
     work = d / "work"
     try:
+        browser(sw, t)  # before a bot spends an hour on work that nothing could grade
         p = lay_out(sw, t, work)
         if t["kind"] == "build":
-            body = sw.build_body(p, t["project"], t["dir"].name, t["item"], work, "")
+            told = {**p, "frontend": False} if plain else p
+            body = sw.build_body(told, t["project"], t["dir"].name, t["item"], work, "")
         elif t.get("expect") in VERDICTS:
             sha = sw.git(work, "rev-parse", "HEAD").stdout.strip()
             if bot == review.BOT:
@@ -816,6 +867,7 @@ def demo(sw, name):
     sw.save(
         home / "harness.json",
         {
+            **sw.load(src / "harness.json", {}),  # what only this sample needs, such as how to open its screens
             "enabled": False,
             "board": f"swarm-{name}",
             "repo": str(repo),
@@ -851,6 +903,30 @@ def chance(sw, project, old, new):
     return up, down, sum(math.comb(n, k) for k in range(up, n + 1)) / 2**n
 
 
+def look(sw, project, at, pages):
+    """`swarm ui <project> --at <folder> [page...]`: the browser check for a builder in an exam, on its own copy.
+    The owner's settings say how the app starts. It opens no folder but an exam's, and no page outside the app."""
+    wt = Path(at).resolve()
+    if wt.name != "work" or wt.parent.parent != (sw.HERMES / "exam-work").resolve() or not wt.is_dir():
+        raise SystemExit("`swarm ui <project> --at <folder>` only opens the work folder of an exam.")
+    bad = [x for x in pages if not re.fullmatch(r"/(?!/)[\w./?=&%~+-]*", x)]
+    if bad:
+        raise SystemExit("A page is an address inside the app, such as /new.html. Not a page: " + ", ".join(bad))
+    p = sw.load(sw.home(project) / "harness.json", {})
+    f = p.get("frontend") or {}
+    if not (f.get("paths") and (f.get("start") or f.get("url"))):  # the same rule as for the line on the card
+        print(
+            "This project's settings do not say where its screens are and how to open them, so there is nothing to open."
+        )
+        return 0
+    new = sw.git(wt, "ls-files", "-o", "--exclude-standard").stdout.splitlines()
+    files = sw.git(wt, "diff", "--name-only", "origin/main").stdout.splitlines() + new
+    it = {"pages": pages, "routes": sw.frontend.routes(f, files)}
+    why, text = sw.frontend.run(sw, p, project, "", it, wt, out=wt.parent / "ui")
+    print(text)
+    return 1 if why else 0
+
+
 def running(sw):
     """True while an exam runs, so the scheduler starts no real work beside it."""
     try:
@@ -883,7 +959,7 @@ def allowed(sw, project):
     return max(0, WEEKLY - sum(r["at"] > time.time() - 7 * 86400 for r in rows(sw, project)))
 
 
-def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer=False):
+def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer=False, plain=False):
     """`both` holds two versions to compare, from improve.py, as {version, rules, bots}. It has checked that no bot is working."""
     if running(sw):
         return print("An exam is already running.")
@@ -891,6 +967,8 @@ def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer
     if not both and at_work(sw, st):
         return print("Bots are working right now. Run `swarm pause`, let them finish, then try again.")
     one = {"version": reviewer_version(sw), "bots": {"checker": review.BOT}} if reviewer else {"version": version(sw)}
+    if plain:
+        one = {"version": "plain-" + version(sw), "plain": True, "bots": {}}
     given = {x["version"]: x for x in both or [one]}
     left, may = todo(sw, project, sets, limit, runs, list(given), reviewer), allowed(sw, project)
     print(f"Version {' and '.join(given)}: {len(left)} runs to do, {may} allowed this week.")
@@ -903,8 +981,16 @@ def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer
     try:
         if not (sw.HERMES / "kanban/boards/swarm-exam").exists():
             sw.sh(["hermes", "kanban", "boards", "create", "swarm-exam", "--name", "Exams"])
+        if plain:  # lines left off a card are not enough: a builder that looks for the skill would find it
+            sw.trial.drop_trials(sw)  # left by an exam that was killed
+            try:
+                one["bots"][BOTS["build"]] = sw.trial.copy_bot(sw, BOTS["build"], without=PLAIN)
+            except (OSError, RuntimeError) as x:
+                raise SystemExit(f"Could not make a builder without the frontend skill, so nothing was run: {x}")
         for ver, t, n in left[: min(may, most)]:
             more = {"bots": given[ver]["bots"]} if "bots" in given[ver] else {}
+            if given[ver].get("plain"):
+                more["plain"] = True
             r = sit(sw, {**t, "rules": given[ver].get("rules")}, n, ver, poll, **more)
             with open(out, "a") as f:
                 f.write(json.dumps(r) + "\n")
@@ -912,9 +998,19 @@ def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer
     except Limit as x:
         print(f"Stopped: {x}. Finished runs are saved; run the same command later to carry on.")
         return str(x)
+    except NoGrader as x:
+        if both:  # a trial of a change takes this as it takes any task that could not be laid out
+            raise
+        print(f"Stopped: {x}. That run is not saved. Finished runs are; run the same command again once this is fixed.")
     finally:
         if not both:
             (sw.ROOT / "jobs/exam.pid").write_text("")
+        if plain:
+            try:
+                sw.trial.drop_trials(sw)
+            except OSError as x:  # no real work uses the copy, and the next plain run or trial removes it first
+                copy = sw.HERMES / "profiles" / f"{BOTS['build']}-trial"
+                print(f"Could not remove {copy}: {x}. Remove that folder by hand.")
 
 
 def totals(rs, ver):
@@ -996,6 +1092,16 @@ def command(sw, a):
             print(f"  {s}: {x[s]['passed']}/{x[s]['runs']} before, {y[s]['passed']}/{y[s]['runs']} after")
         up, down, p = chance(sw, *a[1:])
         print(f"  {up} tasks better, {down} worse. Chance of a gap like this by luck alone: {p:.0%}")
+        runs = sum(x[s]["runs"] for s in SETS[:2])
+        if runs and all(x[s]["runs"] == y[s]["runs"] for s in SETS[:2]):
+            for n, word in ((runs, "passed"), (0, "failed")):
+                if all(
+                    sum(v[s]["passed"] for s in SETS[:2]) == n for v in (x, y)
+                ):  # a floor or a ceiling measures nothing
+                    hint = "too easy" if n else "too hard, or cannot be passed"
+                    print(
+                        f"  Both {word} every run. These tasks are {hint} for this bot, so they cannot tell the two apart."
+                    )
         if ok and p > 0.1:
             why += ". The evidence is weak: add tasks or runs before you rely on it"
         return print(("KEEP: " if ok else "REJECT: ") + why)
@@ -1009,10 +1115,12 @@ def command(sw, a):
         sw.owner_only()
         opt = lambda k, d: a[a.index(k) + 1] if k in a else d  # noqa: E731
         s, rev = opt("--set", ""), "--reviewer" in a
+        if rev and "--plain" in a:
+            raise SystemExit("--plain is for builders, and --reviewer runs only tasks with a change to judge.")
         if rev and not review.ready(sw):
             raise SystemExit(
                 "The code reviewer is not installed. In your clone, run: python3 install.py --add-reviewer"
             )
         sets = [s] if s else list(SETS[:2])
-        return run(sw, a[1], sets, int(opt("--tasks", 0)), int(opt("--runs", 3)), reviewer=rev)
+        return run(sw, a[1], sets, int(opt("--tasks", 0)), int(opt("--runs", 3)), reviewer=rev, plain="--plain" in a)
     raise SystemExit(__doc__)

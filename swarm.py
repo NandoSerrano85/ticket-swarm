@@ -1444,6 +1444,8 @@ def main(a):
         )
     if cmd == "exam":
         return exam.command(sys.modules[__name__], a[1:])
+    if cmd == "ui" and a[2:3] == ["--at"]:  # a builder in an exam runs this on its copy, which is no item
+        return sys.exit(exam.look(sys.modules[__name__], a[1], "".join(a[3:4]), a[4:]))
     if cmd == "ui":  # a builder runs this on its own item
         it = items(a[1])[a[2]]
         p = at(json.loads((home(a[1]) / "harness.json").read_text()), it)
