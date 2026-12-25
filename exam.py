@@ -985,10 +985,14 @@ def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer
             raise
         print(f"Stopped: {x}. That run is not saved. Finished runs are; run the same command again once this is fixed.")
     finally:
-        if plain:
-            sw.trial.drop_trials(sw)
         if not both:
             (sw.ROOT / "jobs/exam.pid").write_text("")
+        if plain:
+            try:
+                sw.trial.drop_trials(sw)
+            except OSError as x:  # no real work uses the copy, and the next plain run or trial removes it first
+                copy = sw.HERMES / "profiles" / f"{BOTS['build']}-trial"
+                print(f"Could not remove {copy}: {x}. Remove that folder by hand.")
 
 
 def totals(rs, ver):
@@ -1070,6 +1074,16 @@ def command(sw, a):
             print(f"  {s}: {x[s]['passed']}/{x[s]['runs']} before, {y[s]['passed']}/{y[s]['runs']} after")
         up, down, p = chance(sw, *a[1:])
         print(f"  {up} tasks better, {down} worse. Chance of a gap like this by luck alone: {p:.0%}")
+        runs = sum(x[s]["runs"] for s in SETS[:2])
+        if runs and all(x[s]["runs"] == y[s]["runs"] for s in SETS[:2]):
+            for n, word in ((runs, "passed"), (0, "failed")):
+                if all(
+                    sum(v[s]["passed"] for s in SETS[:2]) == n for v in (x, y)
+                ):  # a floor or a ceiling measures nothing
+                    hint = "too easy" if n else "too hard, or cannot be passed"
+                    print(
+                        f"  Both {word} every run. These tasks are {hint} for this bot, so they cannot tell the two apart."
+                    )
         if ok and p > 0.1:
             why += ". The evidence is weak: add tasks or runs before you rely on it"
         return print(("KEEP: " if ok else "REJECT: ") + why)
