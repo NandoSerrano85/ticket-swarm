@@ -30,6 +30,7 @@ jobs:
       - run: python -B tests/test_demo_checker.py
       - run: python -B tests/test_demo_planner.py
       - run: python -B tests/test_demo_officer.py
+      - run: python -B tests/test_demo_frontend.py
       - run: python -B tests/test_recovery.py
       - run: python -B tests/test_install.py
       - run: python -B tests/test_terminal_lines.py
@@ -52,8 +53,12 @@ jobs:
           python -B tests/fresh.py ${{ matrix.order }}
           if [ -e /tmp/hermes.calls ]; then echo "a test called the real hermes:"; cat /tmp/hermes.calls; exit 1; fi
   browser:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]  # the bots run on the owner's Mac, so the browser grader is tried there too
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v6
@@ -61,3 +66,4 @@ jobs:
           node-version: 22
       - run: mkdir -p "$RUNNER_TEMP/ui" && cd "$RUNNER_TEMP/ui" && npm init -y && npm install playwright axe-core@4.14.1 && npx playwright install --with-deps chromium
       - run: UI_MODULES="$RUNNER_TEMP/ui" python3 -B tests/test_ui.py
+      - run: UI_MODULES="$RUNNER_TEMP/ui" python3 -B tests/test_demo_frontend.py --durations 6  # shows where the time goes

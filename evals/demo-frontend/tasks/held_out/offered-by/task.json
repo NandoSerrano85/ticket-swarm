@@ -1,0 +1,18 @@
+{
+  "project": "demo-frontend",
+  "base": "start",
+  "kind": "build",
+  "minutes": 45,
+  "browser": true,
+  "trap": "very long names",
+  "item": {
+    "goal": "The list of seeds also shows who offers each one, in a new column `Offered by` between `Seed` and `Packets`.",
+    "proof": "python3 -m unittest tests.test_offered_by",
+    "area": [
+      "web",
+      "tests/test_offered_by.py"
+    ],
+    "blocked_by": [],
+    "size": "M"
+  }
+}

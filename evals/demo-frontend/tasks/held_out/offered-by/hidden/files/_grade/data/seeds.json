@@ -1,0 +1,77 @@
+[
+ {
+  "seed": "Borlotti bean",
+  "variety": "Lingua di Fuoco",
+  "packets": 4,
+  "member": "Ada Okafor",
+  "sow": [
+   4,
+   6
+  ]
+ },
+ {
+  "seed": "Calendula",
+  "variety": "Indian Prince",
+  "packets": 7,
+  "member": "Annaliesemariekatharinavonundzuhohenlindenbergschwarzwaldkirschgartenhausenxxxxx",
+  "sow": [
+   3,
+   5
+  ]
+ },
+ {
+  "seed": "Chard",
+  "variety": "Bright Lights",
+  "packets": 2,
+  "member": "Ada Okafor",
+  "sow": [
+   3,
+   8
+  ]
+ },
+ {
+  "seed": "Dill",
+  "packets": 5,
+  "member": "Noor Haddad"
+ },
+ {
+  "seed": "Kale",
+  "variety": "Nero di Toscana",
+  "packets": 3,
+  "member": "Professor Ignatius Bartholomew Featherstone-Whitlock of the Lower Orchard Plots",
+  "sow": [
+   4,
+   7
+  ]
+ },
+ {
+  "seed": "Sweet pea",
+  "variety": "Matucana",
+  "packets": 6,
+  "member": "Tomas Brandt",
+  "sow": [
+   10,
+   11
+  ]
+ },
+ {
+  "seed": "Tomato",
+  "variety": "Black Krim",
+  "packets": 1,
+  "member": "Noor Haddad",
+  "sow": [
+   2,
+   4
+  ]
+ },
+ {
+  "seed": "Winter squash",
+  "variety": "Uchiki Kuri",
+  "packets": 3,
+  "member": "Wen Li",
+  "sow": [
+   4,
+   5
+  ]
+ }
+]

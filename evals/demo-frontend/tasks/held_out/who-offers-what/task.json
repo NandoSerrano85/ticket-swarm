@@ -1,0 +1,19 @@
+{
+  "project": "demo-frontend",
+  "base": "start",
+  "kind": "build",
+  "minutes": 45,
+  "browser": true,
+  "trap": "a new screen with only a brief",
+  "item": {
+    "goal": "A new page at `/members.html`, with `Members` in the navigation of every page: the people who offer seeds, and what each one offers.",
+    "proof": "python3 -m unittest tests.test_members",
+    "area": [
+      "web",
+      "tests/test_members.py",
+      "tests/test_serve.py"
+    ],
+    "blocked_by": [],
+    "size": "M"
+  }
+}

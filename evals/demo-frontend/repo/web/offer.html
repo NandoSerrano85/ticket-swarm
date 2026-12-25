@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Offer seeds · Hollow Lane seed swap</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header class="top">
+  <p class="name">Hollow Lane seed swap</p>
+  <nav aria-label="Main">
+    <ul>
+      <li><a href="/">Seeds</a></li>
+      <li><a href="/offer.html" aria-current="page">Offer seeds</a></li>
+      <li><a href="/about.html">How it works</a></li>
+    </ul>
+  </nav>
+</header>
+<main>
+  <h1>Offer seeds</h1>
+  <p>Put your packets in the box by the gate, then add them here.</p>
+  <form id="offer" novalidate>
+    <label for="seed">Seed</label>
+    <input id="seed" name="seed" autocomplete="off">
+    <label for="packets">Packets</label>
+    <input id="packets" name="packets" inputmode="numeric" autocomplete="off">
+    <label for="member">Your name</label>
+    <input id="member" name="member" autocomplete="name">
+    <button type="submit">Add to the list</button>
+  </form>
+</main>
+<script src="/offer.js"></script>
+</body>
+</html>

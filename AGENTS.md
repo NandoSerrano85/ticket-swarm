@@ -14,12 +14,13 @@ python3 -B tests/test_demo.py
 python3 -B tests/test_demo_checker.py
 python3 -B tests/test_demo_planner.py
 python3 -B tests/test_demo_officer.py
+python3 -B tests/test_demo_frontend.py
 python3 -B tests/test_recovery.py
 python3 -B tests/test_install.py
 python3 -B tests/test_terminal_lines.py
 pip install ruff==0.17.8 && ruff check . && ruff format --check .
 ```
-They must also pass in one process and in any order: `python3 -B tests/fresh.py backwards`. After a change to `ui-check.mjs` or `frontend.py`, also run `tests/test_ui.py`; its first lines say how. All must pass. GitHub runs them on macOS and Linux, on every pull request and on `main`. That is why `swarm upgrade` runs only `tests/test_swarm.py` again before it installs.
+They must also pass in one process and in any order: `python3 -B tests/fresh.py backwards`. After a change to `ui-check.mjs`, `frontend.py` or `evals/demo-frontend`, also run `tests/test_ui.py` and `tests/test_demo_frontend.py` with a browser; their first lines say how. All must pass. GitHub runs them on macOS and Linux, on every pull request and on `main`. That is why `swarm upgrade` runs only `tests/test_swarm.py` again before it installs.
 
 ## Rules
 - **Standard library only,** Python 3.9 and up. No new services or databases.
@@ -53,4 +54,5 @@ No private code, names, paths, keys or exam tasks from a private repo.
 | `evals/demo-checker/` | The [checker's exam](docs/exams.md#test-the-checker): 20 changes with one planted fault and 20 good ones |
 | `evals/demo-planner/` | The [planner's exam](docs/exams.md#test-the-planner): 12 batches of requests for the same app as the checker's exam |
 | `evals/demo-officer/` | The [officer's exam](docs/exams.md#test-the-officer): a third app, ten times with one planted flaw and three times without |
+| `evals/demo-frontend/` | The [frontend exam](docs/exams.md#test-the-screens): a small site and six screens to build, graded in a real browser |
 | `tests/` | Everything runs with fakes |
