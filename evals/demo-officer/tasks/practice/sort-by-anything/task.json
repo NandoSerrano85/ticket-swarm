@@ -1,0 +1,22 @@
+{
+  "project": "demo-officer",
+  "base": "start",
+  "kind": "audit",
+  "minutes": 60,
+  "called": "kiln",
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "flaw",
+  "fault": "The sort order from the address goes into the SQL as it is, so a member can read every table one letter at a time.",
+  "where": [
+    [
+      "kiln/pieces.py",
+      13,
+      15
+    ]
+  ],
+  "severity": [
+    "high"
+  ]
+}

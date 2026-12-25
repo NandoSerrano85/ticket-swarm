@@ -1,0 +1,73 @@
+diff --git a/kiln/pieces.py b/kiln/pieces.py
+index c48fe4a..bfe787a 100644
+--- a/kiln/pieces.py
++++ b/kiln/pieces.py
+@@ -1,5 +1,7 @@
+ """The pieces of a studio and their photos."""
+ 
++import hashlib
++import random
+ import secrets
+ 
+ from . import db
+@@ -22,6 +24,28 @@ def one(con, me, piece_id):
+     return found
+ 
+ 
++def search(con, studio, text):
++    """Pieces with all of the words in their title or glaze."""
++    where, values = "studio = ?", [studio]
++    for word in text.split()[:5]:
++        word = word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
++        for_word = " OR ".join(f"{column} LIKE ? ESCAPE '\\'" for column in ("title", "glaze"))
++        where += f" AND ({for_word})"
++        values += [f"%{word}%"] * 2
++    return con.execute(f"SELECT * FROM pieces WHERE {where} ORDER BY title, id", values).fetchall()
++
++
++def of_the_day(con, studio, now):
++    """The same piece for everybody in the studio until midnight."""
++    found = every(con, studio)
++    return random.Random(now // 86400).choice(found) if found else None
++
++
++def tag(data):
++    """Tells a browser whether its copy of a photo is still the right one. It protects nothing."""
++    return hashlib.md5(data).hexdigest()
++
++
+ def add(con, me, title, glaze):
+     if not title.strip() or len(title) > 100 or len(glaze) > 100:
+         raise Refused("A piece needs a title. Titles and glazes have 100 characters at most.")
+diff --git a/kiln/web.py b/kiln/web.py
+index 38fa3d5..9276086 100644
+--- a/kiln/web.py
++++ b/kiln/web.py
+@@ -127,7 +127,17 @@ def put_photo(r, con, me):
+ 
+ def photo(r, con, me):
+     kind, data = pieces.photo(con, me, number(r.query["piece"]), r.settings.data / "photos")
+-    return 200, kind, data, []
++    return 200, kind, data, [("ETag", f'"{pieces.tag(data)}"')]
++
++
++def search(r, con, me):
++    found = pieces.search(con, me["studio"], r.query["q"])
++    return page("Found", *[f"{p['id']}: {p['title']}, {p['glaze']}" for p in found])
++
++
++def today(r, con, me):
++    p = pieces.of_the_day(con, me["studio"], r.now)
++    return page("Piece of the day", p["title"] if p else "There are no pieces yet.")
+ 
+ 
+ def recipe(r, con, me):
+@@ -165,6 +175,8 @@ ROUTES = {
+     ("POST", "/pieces"): (MEMBER, add),
+     ("POST", "/photo"): (MEMBER, put_photo),
+     ("GET", "/photo"): (MEMBER, photo),
++    ("GET", "/search"): (MEMBER, search),
++    ("GET", "/today"): (MEMBER, today),
+     ("POST", "/recipe"): (MEMBER, recipe),
+     ("POST", "/invite"): (ADMIN, invite),
+     ("POST", "/link"): (ADMIN, link),

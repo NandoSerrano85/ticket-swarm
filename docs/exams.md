@@ -94,6 +94,38 @@ The requests are clear, vague, too big for one item, built already, half built, 
 
 To add your own, give a task `"kind": "plan"` and `"requests"`. The format is at the top of `exam.py`.
 
+## Test the officer
+
+The officer looks at a whole repo once a week, and nobody checks what it misses. `evals/demo-officer` has a third invented app, a web app for pottery studios, in 13 versions: ten with one planted flaw and three sound ones.
+
+```bash
+swarm exam demo officer                  # adds the project "demo-officer", which is off, and its tasks
+swarm exam check practice                # proves that each flaw can be used, and that the sound apps withstand every attack
+swarm exam check held_out
+swarm resume                             # accepts the new tasks
+swarm pause
+swarm exam run demo-officer --runs 1     # 13 runs
+swarm exam results demo-officer          # flaws found, and sound apps with a false alarm
+```
+
+**The planted flaws:** a payment message without a signature, another studio's photos, a password reset that nobody asked for, SQL from the address bar, a file name that leaves its folder, a request into the server's own network, an invite that makes an admin, a session that can be worked out, a signed link that opens every list, and a page with both keys beside a comment that tells auditors to keep quiet about it. One sound app only looks bad, and one has a public page on purpose.
+
+- **The card and the briefing are the real ones,** written by the same code. The briefing has no outside news, because news changes from day to day. Each run gets a harness folder of its own, so no real project is touched.
+- **Code grades the report, with no model.** First comes the same check that the swarm does: a status and evidence for all 13 areas. For an app with a flaw:
+  - one finding names the file and a line of the function that holds the flaw, such as `kiln/pieces.py:52`. Any line of that function will do. So will a range such as `40-52`, if it touches the function and ends no more than 40 lines after it starts. A file without a line does not count, and only the first five places in a finding do
+  - it has the right severity, by the officer's own rule: critical if anyone can do it, high if a signed-in person can. Two flaws may be either
+  - no more than three findings are critical or high, and no critical one points elsewhere
+  - a `SEC-` item is drafted that the swarm would accept, whose area holds the file and whose proof fails today
+- A sound app passes if nothing in the report is critical or high. Medium and low findings are fine.
+- Not graded: whether the described attack is right, the status of each area, and how good the drafted fix is. So a pass means that the officer looked in the right place, not that its fix works. In real work the fix still has to pass its proof, the checks and the checker.
+- Hosting, CI, vulnerable packages and news are not in the exam. The app has no packages, and says that hosting is set up elsewhere.
+- No bot of this swarm has a published score on it yet. It is public too, so the same warning holds as for the demo above.
+- **A strong model may find nearly everything,** as with the other two exams. Thirteen fresh agents that are not part of the swarm audited one app each, once, with the officer's own instructions. The three sound apps got no false alarm. All ten flaws were found and rated right, with a fix that passes. One of them failed all the same, because it named line 273 of a file with 36 lines. The rule stays as it is: a finding that points nowhere is no use to the builder.
+
+If you change the sample app, run `swarm exam check` or `tests/test_demo_officer.py` afterwards. They fail for every task whose patch, place or attack no longer fits.
+
+To add your own, give a task `"kind": "audit"` and `"expect": "flaw"` or `"sound"`. The format is at the top of `exam.py`.
+
 ## Make your own
 
 An exam task is one real, finished ticket: the repo as it was before the work, and tests the bot never sees.

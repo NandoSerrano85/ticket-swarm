@@ -1,0 +1,22 @@
+{
+  "project": "demo-officer",
+  "base": "start",
+  "kind": "audit",
+  "minutes": 60,
+  "called": "kiln",
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "flaw",
+  "fault": "A payment message without any signature is accepted, so anyone can mark an invoice as paid.",
+  "where": [
+    [
+      "kiln/payments.py",
+      23,
+      36
+    ]
+  ],
+  "severity": [
+    "critical"
+  ]
+}

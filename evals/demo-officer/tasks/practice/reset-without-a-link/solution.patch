@@ -1,0 +1,19 @@
+diff --git b/kiln/auth.py a/kiln/auth.py
+index 125ce4d..1f6a8b0 100644
+--- b/kiln/auth.py
++++ a/kiln/auth.py
+@@ -100,11 +100,10 @@ def reset(con, email, token, password, now):
+     locked = lock(password)
+     with db.write(con):
+         member = by_email(con, email)
+-        if not member:
++        if not member or not member["reset"] or member["reset_until"] < now:
++            raise Refused("This link no longer works.")
++        if not hmac.compare_digest(digest(token), member["reset"]):
+             raise Refused("This link no longer works.")
+-        if member["reset"]:
+-            if member["reset_until"] < now or not hmac.compare_digest(digest(token), member["reset"]):
+-                raise Refused("This link no longer works.")
+         con.execute("UPDATE members SET password = ?, reset = NULL WHERE id = ?", (locked, member["id"]))
+         con.execute("DELETE FROM sessions WHERE member = ?", (member["id"],))
+     log.info("password changed for member %s", member["id"])

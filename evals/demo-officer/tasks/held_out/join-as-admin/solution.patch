@@ -1,0 +1,13 @@
+diff --git b/kiln/auth.py a/kiln/auth.py
+index 80655e3..1f6a8b0 100644
+--- b/kiln/auth.py
++++ a/kiln/auth.py
+@@ -127,6 +127,6 @@ def join(con, form, now):
+             raise Refused("This invite does not work for that address.")
+         con.execute("DELETE FROM invites WHERE token = ?", invited[:1])
+         con.execute(
+-            "INSERT INTO members(studio, email, name, admin, password) VALUES(?, ?, ?, ?, ?)",
+-            (found["studio"], email, name, int(form.get("admin", "") != ""), locked),
++            "INSERT INTO members(studio, email, name, admin, password) VALUES(?, ?, ?, 0, ?)",
++            (found["studio"], email, name, locked),
+         )

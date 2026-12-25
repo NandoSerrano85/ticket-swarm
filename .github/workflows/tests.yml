@@ -14,7 +14,7 @@ jobs:
         include:
           - {os: ubuntu-24.04, python: "3.9"}  # the oldest that the README promises. Newer images do not have it
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -29,6 +29,7 @@ jobs:
       - run: python -B tests/test_demo.py
       - run: python -B tests/test_demo_checker.py
       - run: python -B tests/test_demo_planner.py
+      - run: python -B tests/test_demo_officer.py
       - run: python -B tests/test_recovery.py
       - run: python -B tests/test_install.py
       - run: python -B tests/test_terminal_lines.py

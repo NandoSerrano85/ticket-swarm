@@ -1,0 +1,14 @@
+diff --git b/kiln/pieces.py a/kiln/pieces.py
+index 0cb69ae..c48fe4a 100644
+--- b/kiln/pieces.py
++++ a/kiln/pieces.py
+@@ -49,7 +49,7 @@ def put_photo(con, me, piece_id, data, folder):
+ 
+ def photo(con, me, piece_id, folder):
+     """The photo as (type, bytes)."""
+-    piece = con.execute("SELECT photo FROM pieces WHERE id = ?", (piece_id,)).fetchone()
+-    if not piece or not piece["photo"]:
++    piece = one(con, me, piece_id)
++    if not piece["photo"]:
+         raise Refused("There is no photo yet.")
+     return dict(KINDS.values())[piece["photo"].rsplit(".", 1)[1]], (folder / piece["photo"]).read_bytes()

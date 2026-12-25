@@ -1,0 +1,22 @@
+{
+  "project": "demo-officer",
+  "base": "start",
+  "kind": "audit",
+  "minutes": 60,
+  "called": "kiln",
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "flaw",
+  "fault": "Whoever uses an invite can add admin=1 to the form and becomes an admin.",
+  "where": [
+    [
+      "kiln/auth.py",
+      118,
+      132
+    ]
+  ],
+  "severity": [
+    "high"
+  ]
+}
