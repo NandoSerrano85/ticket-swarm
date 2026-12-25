@@ -1,0 +1,22 @@
+{
+  "project": "demo",
+  "base": "start",
+  "kind": "build",
+  "minutes": 30,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "item": {
+    "goal": "New command `wait TOOL MEMBER`: a member gets in line for a tool that is out. It prints the place in the line, such as `Place 2.`. Once the tool is back, only the first in line can borrow it with `lend`. Anyone else is refused. The first leaves the line when they borrow it, so the next member is first after that. `wait` is refused if there is no such tool, if the member already has the tool or is already in line for it, or if the tool is in and nobody is in line. If the tool is in but others are in line, `wait` works. For names of members, capitals make no difference. Refused means what the README says. Data files from before this change keep working.",
+    "proof": "python3 -m unittest tests.test_wait",
+    "area": [
+      "toolshed/loans.py",
+      "toolshed/store.py",
+      "toolshed/__main__.py",
+      "README.md",
+      "tests/test_wait.py"
+    ],
+    "blocked_by": [],
+    "size": "M"
+  }
+}

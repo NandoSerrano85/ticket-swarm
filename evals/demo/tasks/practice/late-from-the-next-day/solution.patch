@@ -1,0 +1,33 @@
+diff --git a/toolshed/loans.py b/toolshed/loans.py
+index 86144ca..a950468 100644
+--- a/toolshed/loans.py
++++ b/toolshed/loans.py
+@@ -46,4 +46,4 @@ def of(shed, member):
+ 
+ 
+ def late(shed, today):
+-    return [x for x in shed["loans"] if date.fromisoformat(x["due"]) <= today]
++    return [x for x in shed["loans"] if date.fromisoformat(x["due"]) < today]
+diff --git a/toolshed/report.py b/toolshed/report.py
+index 7602c71..7270ca5 100644
+--- a/toolshed/report.py
++++ b/toolshed/report.py
+@@ -1,5 +1,6 @@
+ """What people read: the list of tools and the summary."""
+ 
++from . import loans
+ from .fees import dollars
+ 
+ 
+@@ -13,10 +14,9 @@ def listing(shed):
+ 
+ 
+ def summary(shed, today):
+-    late = [x for x in shed["loans"] if x["due"] <= today.isoformat()]
+     return [
+         f"Tools: {len(shed['tools'])}",
+         f"On loan: {len(shed['loans'])}",
+-        f"Late: {len(late)}",
++        f"Late: {len(loans.late(shed, today))}",
+         f"Owed: {dollars(sum(shed['owed'].values()))}",
+     ]

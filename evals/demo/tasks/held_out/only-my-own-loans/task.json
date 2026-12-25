@@ -1,0 +1,19 @@
+{
+  "project": "demo",
+  "base": "start",
+  "kind": "build",
+  "minutes": 30,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "item": {
+    "goal": "`mine Ann` also shows what Anna and Annette have. It must show only the loans of the member with exactly the name that was typed. Capitals still make no difference.",
+    "proof": "python3 -m unittest tests.test_mine",
+    "area": [
+      "toolshed/loans.py",
+      "tests/test_mine.py"
+    ],
+    "blocked_by": [],
+    "size": "S"
+  }
+}

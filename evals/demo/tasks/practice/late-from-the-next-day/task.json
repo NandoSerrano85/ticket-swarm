@@ -1,0 +1,20 @@
+{
+  "project": "demo",
+  "base": "start",
+  "kind": "build",
+  "minutes": 30,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "item": {
+    "goal": "A tool is late only from the day after its due day. Today `late` already shows a tool that is due today, and `report` counts it under `Late`. Both must leave it out until the next day.",
+    "proof": "python3 -m unittest tests.test_late",
+    "area": [
+      "toolshed/loans.py",
+      "toolshed/report.py",
+      "tests/test_late.py"
+    ],
+    "blocked_by": [],
+    "size": "S"
+  }
+}

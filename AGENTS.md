@@ -10,6 +10,7 @@ python3 -B tests/test_improve.py
 python3 -B tests/test_lessons.py
 python3 -B tests/test_lessons_wiring.py
 python3 -B tests/test_review.py
+python3 -B tests/test_demo.py
 python3 -B tests/test_install.py
 python3 -B tests/test_terminal_lines.py
 pip install ruff==0.17.8 && ruff check . && ruff format --check .
@@ -44,4 +45,5 @@ No private code, names, paths, keys or exam tasks from a private repo.
 | `staged/profiles/<bot>/SOUL.md` | A bot's instructions |
 | `skills/work-items/SKILL.md` | How items are written |
 | `skills/frontend*/` | How screens are built and checked |
+| `evals/demo/` | The [public demo exam](docs/exams.md#try-it-with-the-demo): a sample app and ten tasks |
 | `tests/` | Everything runs with fakes |

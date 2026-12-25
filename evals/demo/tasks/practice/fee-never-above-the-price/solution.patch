@@ -1,0 +1,13 @@
+diff --git a/toolshed/loans.py b/toolshed/loans.py
+index 86144ca..e1962c2 100644
+--- a/toolshed/loans.py
++++ b/toolshed/loans.py
+@@ -34,7 +34,7 @@ def give_back(shed, tool, today):
+     loan = find(shed, tool)
+     if not loan:
+         raise Refused(f"{tool} is not on loan.")
+-    fee = fees.late(date.fromisoformat(loan["due"]), today)
++    fee = min(fees.late(date.fromisoformat(loan["due"]), today), shed["tools"][tool]["price"])
+     shed["loans"].remove(loan)
+     if fee:
+         shed["owed"][loan["member"]] = shed["owed"].get(loan["member"], 0) + fee
