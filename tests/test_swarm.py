@@ -1280,7 +1280,7 @@ class Auto(Base):
     def test_closed_issue_cancels_unstarted_work(self):
         self.issue(5)
         self.tick()
-        self.plan({"gh-5": {"items": ["x"]}}, x={"blocked_by": ["y"]}, y={})
+        self.plan({"gh-5": {"items": ["x", "y"]}}, x={"blocked_by": ["y"]}, y={})
         self.finish(0)
         self.tick()
         self.issues = []

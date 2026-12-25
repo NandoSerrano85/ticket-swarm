@@ -71,6 +71,7 @@ STEPS = {"preparing": "prepare", "verifying": "verify", "publishing": "publish",
 ACTIVE = ("preparing", "building", "verifying", "checking", "publishing", "merging")
 HOLDING = ACTIVE + ("queued", "pr")  # these keep their paths locked
 MAX_ATTEMPTS = 2
+NOTES = 12  # security notes on a checker's card
 MAX_FIXES = 3  # rounds of fixes on an open pull request before it is left to a person
 PROOF_TIMEOUT = 20 * 60
 PUBLISH_TIMEOUT = 45 * 60
@@ -300,7 +301,7 @@ def validate(found, p=None):
             bad[i] = it["_error"]
         elif [f for f in FIELDS if f not in it]:
             bad[i] = "missing: " + ", ".join(f for f in FIELDS if f not in it)
-        elif many and it.get("repo") not in many:
+        elif many and not (isinstance(it.get("repo"), str) and it["repo"] in many):
             bad[i] = "repo must be one of: " + ", ".join(many)
         elif not isinstance(it["proof"], str) or not it["proof"].strip():
             bad[i] = "proof must be a command"
@@ -496,6 +497,21 @@ def alive(pid):
         return True
 
 
+def still(pid, since):
+    """Whether the program noted in the file `since` still runs. After a crash or a restart its number may belong to another
+    program, which then started later than the note was written. In doubt it is ours."""
+    if not alive(pid):
+        return False
+    if not since.exists():
+        return True
+    m = re.fullmatch(r"(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)", sh(["ps", "-o", "etime=", "-p", str(pid)]).stdout.strip())
+    if not m:
+        return True
+    days, hours, minutes, seconds = (int(x or 0) for x in m.groups())
+    began = time.time() - (((days * 24 + hours) * 60 + minutes) * 60 + seconds)
+    return began < since.stat().st_mtime + 60
+
+
 # ---------- slow steps, in steps.py ----------
 def git(wt, *a):
     return sh(["git", *a], cwd=wt, timeout=300)
@@ -566,6 +582,21 @@ def check_card(p, pr, it, sha, wt):
     return text
 
 
+def security_notes(notes):
+    """The part of the checker's card with what code found."""
+    more = f"\n{len(notes) - NOTES} more were found. Look for them yourself.\n" if len(notes) > NOTES else ""
+    return (
+        "\nSecurity notes. Answer each one on a line of its own that starts `SECURITY:`\n- "
+        + "\n- ".join(notes[:NOTES])
+        + f"\n{more}"
+    )
+
+
+def answered(text, notes):
+    """One line for each note that was on the card."""
+    return len(re.findall(r"^\W*SECURITY\W*:", text, re.M)) >= min(NOTES, len(notes))
+
+
 def record(project, i, e, result, told=False):
     """One line for `swarm score`. `told` is true when the owner was asked for something."""
     path = home(project) / "runs.jsonl"
@@ -582,7 +613,7 @@ def record(project, i, e, result, told=False):
                     "started": e.get("started"),
                     "why": e.get("why", ""),
                     "senior": bool(e.get("senior")),
-                    "version": exam.version(sys.modules[__name__]),
+                    "version": exam.team(sys.modules[__name__]),
                     "cards": len(e.get("cards", [])),
                     "fixes": (items(project).get(i) or {}).get("fixes", []),
                     "told": told,
@@ -610,8 +641,22 @@ def tick(st, now=None, dry=False):
 
     def park(pr, i, e, why, infra=False, final=False, told=False):
         """Stop an item. In an auto project a glitch is retried, a real failure goes back to the planner once, then it is set aside."""
+        e.pop("waits", None)  # else it would hold up its project for ever
+        n = e.get("glitches", 0)
+        if e.get("fixing") and infra and n < 4:  # nobody's fault, so the same round starts again later
+            e.update(
+                state="pr",
+                fixing=False,
+                fixes=e.get("fixes", 1) - 1,
+                glitches=n + 1,
+                sha="",
+                why=why[:600],
+                recheck=False,
+            )
+            e.update(heard=e.get("before", ""), polled=int(now + 1800 * 2**n) - 600)
+            return None
         if e.get("fixing") and not final:  # a person already has this pull request, so it stays open for them
-            e.update(state="pr", fixing=False, fixes=MAX_FIXES)
+            e.update(state="pr", fixing=False, fixes=MAX_FIXES + 1)
             record(pr, i, e, "left for you", told=True)
             return said.append(f"🙋 {i} still needs you, I could not fix it: {why[:200]} {e['url']}")
         e.update(state="parked", why=why[:600])
@@ -638,7 +683,9 @@ def tick(st, now=None, dry=False):
             )
         else:
             e["state"] = "set aside"
-            st["digest"].append(f"🧱 {pr}: {i} set aside: {why[:160]}")
+            st["digest"].append(
+                f"🧱 {pr}: {i} set aside: {why[:160]}" + reports.held_up(sys.modules[__name__], st, pr, i)
+            )
         if e.get("url") and not final:
             sh(
                 ["gh", "pr", "close", e["url"], "--comment", "Closed by the swarm. This work is being planned again."],
@@ -691,9 +738,6 @@ def tick(st, now=None, dry=False):
         p = at(projs[pr], it)
         if not p.get("code_review"):
             return onward(pr, i, e, it)
-        if not review.ready(sys.modules[__name__]):
-            e["recheck"] = True  # the work is done, so no bot builds it again
-            return park(pr, i, e, "this project wants a code review, but the reviewer is not installed", infra=True)
         wt, _ = worktree(p, i)
         e["card"] = make_card(
             p,
@@ -728,8 +772,8 @@ def tick(st, now=None, dry=False):
         wt, _ = worktree(p, i)
         body = check_card(p, pr, it, e["sha"], wt)
         if p.get("auto"):
-            src = home(pr) / "intake" / f"{e.get('from', '')}.md"
-            if e.get("from") and src.exists():
+            src = review.request(sys.modules[__name__], pr, e)
+            if src:
                 body += (
                     f"\nThe original request is in {src}. This item may be one part of it. Fail it if what was built does not do what "
                     "that part asks, or if the proof would pass without the goal being met.\n"
@@ -743,11 +787,7 @@ def tick(st, now=None, dry=False):
             )
         body += frontend.for_checker(sys.modules[__name__], p, pr, i, it, wt, e.get("ui", ""))
         if e["security"]:
-            body += (
-                "\nSecurity notes. Answer each one on a line starting `SECURITY:`\n- "
-                + "\n- ".join(e["security"][:12])
-                + "\n"
-            )
+            body += security_notes(e["security"])
         e["card"] = make_card(
             p,
             f"{'Second check' if second else 'Check'} {i}"[:110],
@@ -772,7 +812,9 @@ def tick(st, now=None, dry=False):
             fewer = max(2 if st["quota_hits"] == 1 else 1, st["ceiling"] // 2)
             st.update(ceiling=min(st["ceiling"], fewer), streak=0)
         st.update(quota_until=int(now + wait), pause="login" if login else "limit")
-        for p in [*projs.values(), {"board": "swarm-security"}]:
+        st["paused"] = list(dict.fromkeys([*(p["board"] for p in projs.values()), "swarm-security"]))
+        for b in st["paused"]:
+            p = {"board": b}
             r = board_switch(p, "pause", "swarm: " + ("login needed" if login else "usage limit"))
             st["no_pause"] = bool(r and r.returncode and "invalid choice" in r.stderr)
             if st["no_pause"]:
@@ -798,8 +840,9 @@ def tick(st, now=None, dry=False):
         said.append("dry run: nothing will be changed")
     if st["quota_until"] and now >= st["quota_until"] and not dry:
         st["quota_until"] = 0
-        for p in [*projs.values(), {"board": "swarm-security"}]:
-            board_switch(p, "resume")
+        # a project may have been switched off since, and its board would stay paused for ever
+        for b in dict.fromkeys([*(p["board"] for p in projs.values()), "swarm-security", *st.pop("paused", [])]):
+            board_switch({"board": b}, "resume")
     if not dry and st["quota_until"] > now and st["no_pause"]:  # a bot that hit the limit since then waits again
         for b in {*(p["board"] for p in projs.values()), "swarm-security"}:
             hold_cards(st, b)
@@ -825,7 +868,14 @@ def tick(st, now=None, dry=False):
             and i not in validate(items(pr), projs[pr])
         ):
             if e.get("recheck"):  # the work is done and only main was broken, so no bot is needed again
-                wt, main = worktree(at(projs[pr], items(pr)[i]), i)[0], at(projs[pr], items(pr)[i]).get("main", "main")
+                try:
+                    wt, _ = worktree(at(projs[pr], items(pr)[i]), i)
+                except Exception as x:  # GitHub cannot be reached, for example
+                    e["glitches"] = e.get("glitches", 0) + 1
+                    park(pr, i, e, f"could not check it again: {x}", infra=True)
+                    continue
+                main = at(projs[pr], items(pr)[i]).get("main", "main")
+                save(ROOT / "jobs" / f"{pr}-{i}-prepare.json", {"ok": False})  # main may need other packages now
                 git(wt, "fetch", "origin", "-q")
                 if git(wt, "merge", f"origin/{main}", "--no-edit").returncode:
                     git(wt, "merge", "--abort")
@@ -835,7 +885,7 @@ def tick(st, now=None, dry=False):
                 continue
             keep = {
                 k: e[k]
-                for k in ("from", "depth", "url", "started", "senior", "cards", "reviews", "review_fails")
+                for k in ("from", "depth", "url", "started", "senior", "cards", "reviews", "review_fails", "asked")
                 if k in e
             }
             st["items"][key] = {
@@ -893,10 +943,10 @@ def tick(st, now=None, dry=False):
                     continue
                 text = c["result"] or last["summary"]
                 # Hermes tells every worker to end coding work by blocking for review. That is finished work, not a question.
-                handed_over = c["status"] == "blocked" and re.match(
-                    r"\W*review.required" if e["state"] == "building" else r"\W*VERDICT:\s*(PASS|FAIL)",
-                    last["summary"] or "",
-                    re.I,
+                handed_over = c["status"] == "blocked" and (
+                    re.match(r"\W*review.required", last["summary"] or "", re.I)
+                    if e["state"] == "building"
+                    else review.starts(last["summary"])
                 )
                 if handed_over:
                     text = last["summary"]
@@ -920,8 +970,8 @@ def tick(st, now=None, dry=False):
                         e.update(state="verifying", pid=spawn("verify", pr, i))
                     elif e.get("reading"):
                         reviewed(pr, i, e, it, text)
-                    elif review.verdict(text) == "PASS" and e.get("security") and "SECURITY:" not in text:
-                        park(pr, i, e, "the checker passed it without answering the security notes", infra=True)
+                    elif review.verdict(text) == "PASS" and not answered(text, e.get("security") or []):
+                        park(pr, i, e, "the checker passed it without answering all the security notes", infra=True)
                     elif review.verdict(text) == "PASS" and p.get("auto") and e.get("twice") and not e.get("second"):
                         check(pr, i, e, it, second=True)
                     elif review.verdict(text) == "PASS" and p.get("auto"):
@@ -957,12 +1007,22 @@ def tick(st, now=None, dry=False):
                     park(pr, i, e, "the bot ended twice without a result: " + fault[:200], infra=True)
             elif e["state"] in STEPS:
                 kind = STEPS[e["state"]]
-                r = load(ROOT / "jobs" / f"{pr}-{i}-{kind}.json", {"running": True})
+                job = ROOT / "jobs" / f"{pr}-{i}-{kind}.json"
+                r = load(job, {"running": True})
                 if r.get("running"):
-                    if not alive(e["pid"]):
+                    if still(e["pid"], job):
+                        continue
+                    r = load(job, {"running": True})  # it may have ended just now
+                    if r.get("running"):
                         park(pr, i, e, f"the {kind} step crashed; see jobs/{pr}-{i}-{kind}.log", infra=True)
-                    continue
-                if not r["ok"] and r.get("waits"):
+                        continue
+                if e.pop("idle", None):
+                    e["why"] = ""
+                unread = kind == "verify" and r["ok"] and p.get("code_review")
+                if unread and not review.ready(sys.modules[__name__]):
+                    # the work is done. It keeps its place, and the owner hears below what is missing
+                    e.update(idle=True, why="waiting for the code reviewer to be installed")
+                elif not r["ok"] and r.get("waits"):
                     wait_for_docker(pr, i, e)
                 elif kind == "prepare":
                     if r["ok"]:
@@ -1012,6 +1072,7 @@ def tick(st, now=None, dry=False):
                     same = kind == "verify" and r["sha"] == e.get("sha")
                     e["sha"] = r.get("sha", e.get("sha"))
                     if r.get("infra"):
+                        e["recheck"] = kind == "verify"
                         park(pr, i, e, r["why"], infra=True)
                     elif same:
                         park(pr, i, e, f"the second attempt changed nothing. {r['why']}")
@@ -1021,7 +1082,7 @@ def tick(st, now=None, dry=False):
                         again(pr, i, e, it, f"{r['why']}\n{r.get('tail', '')}")
                 elif kind == "publish":
                     again_for_you = e.pop("fixing", False)
-                    e.update(state="pr", url=r["url"], opened=int(now), head=r.get("sha"))
+                    e.update(state="pr", url=r["url"], opened=int(now), head=r.get("sha"), why="")
                     record(pr, i, e, "pr updated" if again_for_you else "pr")
                     st["quota_hits"] = 0
                     st["streak"] += 1
@@ -1071,11 +1132,12 @@ def tick(st, now=None, dry=False):
                     verified(pr, i, e, it)
             elif now - e.get("polled", 0) > 600:
                 e["polled"] = int(now)
-                s, why = steps.look_at_pr(sys.modules[__name__], p, e)
+                s, why, heard = steps.look_at_pr(sys.modules[__name__], p, e)
                 if s in ("fix", "conflict") and st["quota_until"] <= now:
                     n = e.get("fixes", 0) + 1
                     if n <= MAX_FIXES:
                         e.update(fixing=True, fixes=n, attempt=0, round=e.get("round", 1) + 1)
+                        e.update(before=e.get("heard", ""), heard=heard)
                         if s == "conflict":  # code merges main; a bot is only needed if that fails
                             e.update(state="queued", queued=int(now))
                         else:
@@ -1165,7 +1227,15 @@ def tick(st, now=None, dry=False):
         said += improve.step(sys.modules[__name__], st, now)
     if exam.running(sys.modules[__name__]):  # an exam and real work would spoil each other's results
         return said
-    m = probe()
+    try:
+        m = probe()
+    except (ValueError, KeyError, OSError) as x:
+        # what this pass did is still saved, or the same steps would start again and again
+        if not st["seen"].get("probe"):
+            said.append(f"⚠️ I could not measure this computer, so no new work starts: {str(x)[:200]}")
+        st["seen"]["probe"] = True
+        return said
+    st["seen"]["probe"] = False
     swap_up = m["swap_used_mb"] > st["seen"].get("swap", m["swap_used_mb"]) + 512
     st["seen"]["swap"] = m["swap_used_mb"]
     st["pressure"] = st["pressure"] + 1 if under_pressure(m) or swap_up else 0
@@ -1175,7 +1245,9 @@ def tick(st, now=None, dry=False):
         said.append(f"💾 Only {m['disk_free_gb']} GB of disk is free. No new work will start until there is 10 GB.")
     st["seen"]["disk"] = m["disk_free_gb"] < 10
     busy = {
-        k: e for k, e in st["items"].items() if e["state"] in ACTIVE and not e.get("waits") and k.split("/")[0] in projs
+        k: e
+        for k, e in st["items"].items()
+        if e["state"] in ACTIVE and not e.get("waits") and not e.get("idle") and k.split("/")[0] in projs
     }
     if not dry:
         said += officer.step(sys.modules[__name__], st, now, len(busy) < slots(m, st, 4))
@@ -1191,7 +1263,7 @@ def tick(st, now=None, dry=False):
             if not st["seen"].get(pr + "-reviewer"):
                 said.append(
                     f"👀 {pr} wants a code review, but the reviewer is not installed. New work is on hold. In your clone of "
-                    "ticket-swarm, run `python3 install.py --add-reviewer`, then `hermes gateway restart`."
+                    "ticket-swarm, run `git pull` and `python3 install.py --add-reviewer`, then `hermes gateway restart`."
                 )
             st["seen"][pr + "-reviewer"] = True
             continue
@@ -1553,6 +1625,7 @@ def main(a):
             "round": e.get("round", 1) + 1,
             "hash": fingerprint(it),
             "cards": e.get("cards", []),
+            **{k: e[k] for k in ("from", "asked", "reviews", "review_fails") if k in e},
         }
         print(f"{a[2]} will be tried again: {it['goal']}\n    proof: {it['proof']}")
     if clean:  # an owner command may change sealed files, but never hides an earlier unexplained change

@@ -99,6 +99,8 @@ def tests_the_change(sw, it, wt, base, files, diff):
         return "", "planned as a refactor, so the proof also passes on the old code. Check that behaviour is unchanged"
     if not code:
         return "", ""
+    if tests and all(f.endswith((".md", ".mdx")) for f in code):  # nothing to take out that a test could miss
+        return "", "only tests and documents changed. Check that the new tests would catch a real fault"
     if not tests or any(re.search(r"#\[(cfg\()?test", ln) for _, ln in security.added(diff)):
         return "", "code could not tell whether a test covers this change. Check that one would fail without it"
     with undone(sw, wt, base, code):
@@ -131,6 +133,12 @@ def do_verify(sw, project, i):
     wt, _ = sw.worktree(p, i)
     cleanup.stop_processes(sw, wt)  # a dev server the builder forgot would disturb the checks
     sha, t0 = sw.git(wt, "rev-parse", "HEAD").stdout.strip(), time.time()
+    ready = sw.ROOT / "jobs" / f"{project}-{i}-prepare.json"
+    if p.get("setup") and not sw.load(ready, {"ok": True})["ok"]:  # main changed under finished work
+        do_prepare(sw, project, i)
+        r = sw.load(ready, {})
+        if not r["ok"]:
+            return sw.save(out, {**r, "sha": sha, "infra": True})
     why, files = check_change(sw, p, it, wt)
     tail, notes, hints, broken, waits = "", [], [], "", ""
     base = f"origin/{p.get('main', 'main')}"
@@ -183,6 +191,8 @@ def do_verify(sw, project, i):
             (lambda f: undone(sw, wt, fork, files if f is None else f)) if clean else None,
             files,
         )
+        if why and why != frontend.PROBLEMS and sw.docker_off(seen):
+            waits, broken = "docker", ""
         if seen.startswith(frontend.BY_HAND):
             hints.append("no browser opened these screens. Look at them yourself, on a phone and on a computer")
         tail = seen if why else tail
@@ -300,8 +310,18 @@ def do_publish(sw, project, i):
         ],
         cwd=wt,
     )
+    mine = sw.ROOT / "jobs" / f"{project}-{i}-body.md"
     if r.returncode and "already exists" in r.stdout + r.stderr:
-        r = sw.sh(["gh", "pr", "view", branch, "--json", "url"], cwd=wt)
+        r = sw.sh(["gh", "pr", "view", branch, "--json", "url,body"], cwd=wt)
+        try:
+            now = json.loads(r.stdout)["body"].replace("\r\n", "\n").strip()
+        except (ValueError, KeyError, AttributeError, TypeError):
+            now = None
+        if mine.exists() and now == mine.read_text().strip():  # what a person wrote there stays
+            if sw.sh(["gh", "pr", "edit", branch, "--body", body], cwd=wt).returncode == 0:
+                mine.write_text(body)
+    elif not r.returncode:
+        mine.write_text(body)
     url = re.search(r"https://[^\s\"]+/pull/\d+", r.stdout + r.stderr)
     sw.save(
         out,
@@ -356,19 +376,20 @@ def ci_log(sw, p, url, failed):
 
 
 def look_at_pr(sw, p, e):
-    """What an open pull request needs: merged, closed, conflict, fix (with the reason), or '' for nothing."""
+    """What an open pull request needs: merged, closed, conflict, fix (with the reason), or '' for nothing.
+    The third value is the time up to which people were heard, so what they write during a fix is read after it."""
     fields = "state,headRefOid,mergeable,statusCheckRollup,reviews,comments"
     r = sw.sh(["gh", "pr", "view", e["url"], "--json", fields], cwd=p["repo"])
     if r.returncode:
-        return "", ""
+        return "", "", ""
     v = json.loads(r.stdout)
     if v["state"] in ("MERGED", "CLOSED"):
-        return v["state"].lower(), ""
+        return v["state"].lower(), "", ""
     if not e.get("head") or v.get("headRefOid") != e["head"]:
-        return "", ""  # a person pushed to it, so it is theirs now
+        return "", "", ""  # a person pushed to it, so it is theirs now
     # only people who may start work can change it, and only what they wrote since the last push
     people = {a for s in p.get("sources", []) if s["type"] == "github" for a in s["authors"]}
-    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(e.get("opened", 0)))
+    since = e.get("heard") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(e.get("opened", 0)))
     may = lambda x: (  # noqa: E731
         (x.get("author") or {}).get("login") in people if people else x.get("authorAssociation") == "OWNER"
     )
@@ -388,16 +409,16 @@ def look_at_pr(sw, p, e):
             if (c.get("user") or {}).get("login") in who and c.get("created_at", "") > since:
                 text.append(f"{c.get('path')}:{c.get('line') or c.get('original_line') or '?'}: {c.get('body')}")
     if any(x.strip() for x in text):
-        return "fix", security.redact(
-            "The reviewer asked for changes:\n- " + "\n- ".join(x for x in text if x.strip())
-        )[:6000]
+        heard = max([x["createdAt"] for x in said] + [x["submittedAt"] for x in reviews])
+        why = "The reviewer asked for changes:\n- " + "\n- ".join(x for x in text if x.strip())
+        return "fix", security.redact(why)[:6000], heard
     if v.get("mergeable") == "CONFLICTING":
-        return "conflict", ""
+        return "conflict", "", since
     failed, waiting = ci(v)
     if failed and not waiting:
         names = ", ".join(c.get("name") or c.get("context") or "?" for c in failed)
-        return "fix", f"checks failed on GitHub: {names}\n" + ci_log(sw, p, e["url"], failed)
-    return "", ""
+        return "fix", f"checks failed on GitHub: {names}\n" + ci_log(sw, p, e["url"], failed), since
+    return "", "", ""
 
 
 def do_merge(sw, project, i):

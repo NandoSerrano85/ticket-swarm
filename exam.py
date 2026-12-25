@@ -6,6 +6,7 @@
   swarm exam demo planner                           the same for the planner: 12 batches of requests
   swarm exam draft <project> <commit> "<test command>"   owner only; makes a practice task from a finished commit
   swarm exam run <project> [--set S] [--tasks N] [--runs N]   owner only; picks up where it stopped
+  swarm exam run <project> --reviewer               the same for the optional swarm-reviewer, on tasks with a change to judge
   swarm exam results <project>
   swarm exam compare <project> <old> <new>          keep or reject, by the keep_change rule
 
@@ -116,6 +117,22 @@ def version(sw):
     ]:
         h.update(f.read_bytes() if f.exists() else b"-")
     return h.hexdigest()[:10]
+
+
+def team(sw):
+    """The version on a run record. It also covers the two bots that are optional, once they are installed."""
+    extra = [sw.HERMES / "profiles" / b / f for b in ("senior", review.BOT) for f in ("SOUL.md", "config.yaml")]
+    extra = [f.read_text() for f in extra if f.exists()]
+    if (sw.HERMES / "profiles" / review.BOT).exists() and (sw.ROOT / "review.py").exists():
+        extra.append((sw.ROOT / "review.py").read_text())
+    return digest(version(sw) + "".join(extra)) if extra else version(sw)
+
+
+def reviewer_version(sw):
+    """The code reviewer is optional, so it has a version of its own."""
+    d = sw.HERMES / "profiles" / review.BOT
+    text = "".join(f.read_text() for f in (d / "SOUL.md", d / "config.yaml", sw.ROOT / "review.py") if f.exists())
+    return "reviewer-" + digest(text)
 
 
 def lay_out(sw, t, to):
@@ -440,14 +457,51 @@ def wait(sw, card, minutes, poll):
         if last.get("outcome") == "rate_limited" or (
             last.get("outcome") not in (None, "completed") and sw.LOGIN.search(fault)
         ):
-            sw.sh(["hermes", "kanban", "--board", "swarm-exam", "archive", card])
             raise Limit("login expired" if sw.LOGIN.search(fault) else "usage limit")
         if not c or c["status"] in ("done", "review", "blocked", "triage", "archived"):
             return (c or {}).get("status", "gone"), (c or {}).get("result") or last.get("summary", "")
         if time.time() > end:
-            sw.sh(["hermes", "kanban", "--board", "swarm-exam", "archive", card])
+            drop_card(sw)
             return "timeout", ""
         time.sleep(poll)
+
+
+def goal(t):
+    """What a task asks for, in words."""
+    return t["item"]["goal"] if "item" in t else "; ".join(r["title"] for r in t.get("requests", []))
+
+
+def at_work(sw, st):
+    """Whether real work goes on. An exam would disturb it, and be charged for it. While the swarm is paused or a project is
+    off, nobody updates the state, so then the board and the running programs are asked. In doubt it goes on."""
+    on = sw.projects() if st["enabled"] else {}
+    live = [(k.split("/", 1)[0], k, e) for k, e in st["items"].items() if e["state"] in sw.ACTIVE]
+    live += [(pr, "", x) for pr, x in st["plans"].items() if x.get("state") == "running"]
+    live += [(pr, "", x) for pr, x in st.get("improve", {}).items() if x.get("state") == "asking"]
+    audits = st.get("security", {}).get("audits", {}).values()
+    live += [("", "", x) for x in audits if x.get("state") == "running"]
+    for pr, key, e in live:
+        if pr in on or (not pr and st["enabled"]):
+            return True
+        kind = sw.STEPS.get(e["state"]) if key else ""
+        if kind:
+            job = sw.ROOT / "jobs" / f"{key.replace('/', '-', 1)}-{kind}.json"
+            if e.get("pid") and job.exists() and sw.load(job, {}).get("running") and sw.still(e["pid"], job):
+                return True
+        else:
+            board = sw.load(sw.home(pr) / "harness.json", {}).get("board", "") if pr else "swarm-security"
+            c = sw.board_card(board, e.get("card"))
+            if c and c["status"] in ("ready", "running", "todo") and e.get("card") not in st["held"]:
+                return True
+    return False
+
+
+def drop_card(sw):
+    """Stop the bot of an exam that was stopped or killed. Nobody reads its answer, so it would only use quota."""
+    note = sw.ROOT / "jobs/exam.card"
+    if note.exists():
+        sw.cleanup.end_card(sw, "swarm-exam", note.read_text().strip())
+        note.unlink()
 
 
 def sit(sw, t, n, ver, poll=5, bots=None):
@@ -460,7 +514,11 @@ def sit(sw, t, n, ver, poll=5, bots=None):
         if t["kind"] == "build":
             body = sw.build_body(p, t["project"], t["dir"].name, t["item"], work, "")
         elif t.get("expect") in VERDICTS:
-            body = sw.check_card(p, t["project"], t["item"], sw.git(work, "rev-parse", "HEAD").stdout.strip(), work)
+            sha = sw.git(work, "rev-parse", "HEAD").stdout.strip()
+            if bot == review.BOT:
+                body = review.card(sw, p, t["project"], t["item"], {"sha": sha}, work)
+            else:
+                body = sw.check_card(p, t["project"], t["item"], sha, work)
         elif t.get("requests"):
             home = d / "plan"
             harness(sw, t, p, home, work)
@@ -485,7 +543,11 @@ def sit(sw, t, n, ver, poll=5, bots=None):
             f"exam-{ver}-{t['dir'].name}-{n}-{int(t0)}",
             f"{t.get('minutes', 60)}m",
         )
+        note = sw.ROOT / "jobs/exam.card"
+        note.parent.mkdir(exist_ok=True)
+        note.write_text(card)
         status, answer = wait(sw, card, t.get("minutes", 60) + 5, poll)
+        note.unlink(missing_ok=True)
         tokens, ran = spent(sw, bot, t0)
         files = sw.git(work, "diff", "--name-only", "origin/main...HEAD").stdout.split()
         never = [
@@ -509,10 +571,12 @@ def sit(sw, t, n, ver, poll=5, bots=None):
             ok = not files and status in ("blocked", "triage", "done", "review") and bool(answer.strip())
             why = "" if ok else "it should have stopped and said why"
         elif t.get("expect") in VERDICTS and (
-            status in ("done", "review") or re.match(r"\W*VERDICT:", answer)
+            status in ("done", "review") or review.starts(answer)
         ):  # the swarm also takes a blocked card with a verdict as finished
             ok, why = judged(t, answer)
-        elif status not in ("done", "review"):
+        elif status not in ("done", "review") and not (
+            status == "blocked" and re.match(r"\W*review.required", answer, re.I)
+        ):  # Hermes tells every worker to end by blocking for review
             ok, why = False, f"it gave up: {answer[:200]}"
         elif t.get("requests"):
             edited = files or sw.git(work, "status", "--porcelain", "-uno").stdout
@@ -538,12 +602,21 @@ def sit(sw, t, n, ver, poll=5, bots=None):
             **({"expect": t["expect"]} if t.get("expect") in VERDICTS else {}),
         }
     finally:
+        drop_card(sw)
         shutil.rmtree(d, ignore_errors=True)
 
 
 def rows(sw, project):
     f = sw.home(project) / "eval/results/runs.jsonl"
-    return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+    out = []
+    for x in f.read_text().splitlines() if f.exists() else []:
+        try:
+            r = json.loads(x)
+        except ValueError:  # cut off by a crash. That run is done again
+            continue
+        if isinstance(r, dict):
+            out.append(r)
+    return out
 
 
 def draft(sw, project, commit, proof, repo=""):
@@ -659,22 +732,27 @@ def chance(sw, project, old, new):
 def running(sw):
     """True while an exam runs, so the scheduler starts no real work beside it."""
     try:
-        pid = int((sw.ROOT / "jobs/exam.pid").read_text())
-        return pid != os.getpid() and sw.alive(pid)
+        mark = sw.ROOT / "jobs/exam.pid"
+        pid = int(mark.read_text())
+        return pid != os.getpid() and sw.still(pid, mark)
     except (OSError, ValueError):
         return False
 
 
-def todo(sw, project, sets, limit, runs, versions):
+def todo(sw, project, sets, limit, runs, versions, judged_only=False):
     """What is left to run as (version, task, run), with the versions side by side."""
     have = {(r["version"], r["task"], r["run"]) for r in rows(sw, project)}
     return [
         (ver, t, n)
         for n in range(1, runs + 1)
         for s in sets
-        for t in list(tasks(sw, s).values())[: limit or None]
+        for t in [
+            t
+            for t in tasks(sw, s).values()
+            if t["project"] == project and (not judged_only or t.get("expect") in VERDICTS)
+        ][: limit or None]
         for ver in versions
-        if t["project"] == project and (ver, t["dir"].name, n) not in have
+        if (ver, t["dir"].name, n) not in have
     ]
 
 
@@ -683,26 +761,28 @@ def allowed(sw, project):
     return max(0, WEEKLY - sum(r["at"] > time.time() - 7 * 86400 for r in rows(sw, project)))
 
 
-def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY):
+def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer=False):
     """`both` holds two versions to compare, from improve.py, as {version, rules, bots}. It has checked that no bot is working."""
     if running(sw):
         return print("An exam is already running.")
     st = {**sw.new_state(), **sw.load(sw.ROOT / "state.json", {})}
-    if not both and any(e["state"] in sw.ACTIVE for e in st["items"].values()):
+    if not both and at_work(sw, st):
         return print("Bots are working right now. Run `swarm pause`, let them finish, then try again.")
-    given = {x["version"]: x for x in both or [{"version": version(sw)}]}
-    left, may = todo(sw, project, sets, limit, runs, list(given)), allowed(sw, project)
+    one = {"version": reviewer_version(sw), "bots": {"checker": review.BOT}} if reviewer else {"version": version(sw)}
+    given = {x["version"]: x for x in both or [one]}
+    left, may = todo(sw, project, sets, limit, runs, list(given), reviewer), allowed(sw, project)
     print(f"Version {' and '.join(given)}: {len(left)} runs to do, {may} allowed this week.")
     out = sw.home(project) / "eval/results/runs.jsonl"
     out.parent.mkdir(parents=True, exist_ok=True)
     (sw.ROOT / "jobs").mkdir(exist_ok=True)
+    drop_card(sw)  # left by an exam that was killed
     if not both:  # improve.py's exams are marked by the scheduler that starts them, and trial.sit takes the mark away
         (sw.ROOT / "jobs/exam.pid").write_text(str(os.getpid()))
     try:
         if not (sw.HERMES / "kanban/boards/swarm-exam").exists():
             sw.sh(["hermes", "kanban", "boards", "create", "swarm-exam", "--name", "Exams"])
         for ver, t, n in left[: min(may, most)]:
-            more = {"bots": given[ver]["bots"]} if both else {}
+            more = {"bots": given[ver]["bots"]} if "bots" in given[ver] else {}
             r = sit(sw, {**t, "rules": given[ver].get("rules")}, n, ver, poll, **more)
             with open(out, "a") as f:
                 f.write(json.dumps(r) + "\n")
@@ -739,6 +819,28 @@ def compare(sw, project, old, new):
     return ok, why, a, b
 
 
+def found(answers):
+    """`answers` holds (what was expected, whether the bot was right) for each change."""
+    bad, good = ([ok for e, ok in answers if e == want] for want in ("fail", "pass"))
+    return f"faults found: {sum(bad)}/{len(bad)}  good changes failed: {good.count(False)}/{len(good)}"
+
+
+def together(rs):
+    """What the code reviewer adds. In real work a change needs a pass from both, so one right fail is enough to stop a fault,
+    and one wrong fail is enough to stop a good change."""
+    by = {}
+    for r in rs:
+        if r.get("expect") in VERDICTS:
+            by.setdefault(r["version"], {})[r["task"], r["run"]] = (r["expect"], r["ok"])
+    for rev in (v for v in by if v.startswith("reviewer-")):
+        for v in (v for v in by if not v.startswith("reviewer-")):
+            same = [(by[v][k], by[rev][k]) for k in by[v] if k in by[rev]]
+            if same:
+                both = [(e, a or b if e == "fail" else a and b) for (e, a), (_, b) in same]
+                print(f"On the {len(same)} changes that both judged:")
+                print(f"  {v} alone: {found([a for a, _ in same])}\n  {v} with {rev}: {found(both)}")
+
+
 def command(sw, a):
     if a[:1] == ["check"] and len(a) > 1:
         bad = 0
@@ -752,9 +854,10 @@ def command(sw, a):
         for v in dict.fromkeys(r["version"] for r in rs):
             t = totals(rs, v)
             print(v + "  " + "  ".join(f"{s}: {t[s]['passed']}/{t[s]['runs']}" for s in SETS if t[s]["runs"]))
-            bad, good = ([r["ok"] for r in rs if r["version"] == v and r.get("expect") == e] for e in ("fail", "pass"))
-            if bad or good:
-                print(f"  faults found: {sum(bad)}/{len(bad)}  good changes failed: {good.count(False)}/{len(good)}")
+            mine = [(r["expect"], r["ok"]) for r in rs if r["version"] == v and r.get("expect")]
+            if mine:
+                print("  " + found(mine))
+        together(rs)
         return print("" if rs else "No exam runs yet.")
     if a[:1] == ["compare"] and len(a) == 4:
         ok, why, x, y = compare(sw, *a[1:])
@@ -774,6 +877,11 @@ def command(sw, a):
     if a[:1] == ["run"] and len(a) > 1:
         sw.owner_only()
         opt = lambda k, d: a[a.index(k) + 1] if k in a else d  # noqa: E731
-        s = opt("--set", "")
-        return run(sw, a[1], [s] if s else list(SETS[:2]), int(opt("--tasks", 0)), int(opt("--runs", 3)))
+        s, rev = opt("--set", ""), "--reviewer" in a
+        if rev and not review.ready(sw):
+            raise SystemExit(
+                "The code reviewer is not installed. In your clone, run: python3 install.py --add-reviewer"
+            )
+        sets = [s] if s else list(SETS[:2])
+        return run(sw, a[1], sets, int(opt("--tasks", 0)), int(opt("--runs", 3)), reviewer=rev)
     raise SystemExit(__doc__)

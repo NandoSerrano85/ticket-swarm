@@ -78,7 +78,7 @@ def resolve(sw, p, paths, near=False, sure=False):
     f = p.get("frontend")
     if f is False:
         return None
-    if f:
+    if f and f.get("paths"):
         return p if touches(sw, f, paths) else None
     if not near and not any(is_screen(x) for x in paths):
         return None
@@ -106,7 +106,7 @@ def resolve(sw, p, paths, near=False, sure=False):
         at = shlex.quote(app or ".")
         env = f'export PATH="$PWD/"{at}"/node_modules/.bin:$PWD/node_modules/.bin:$PATH" && cd {at} && '
         s.update(app=app, modules=app or ".", build=env + build, start=env + "exec " + start)
-    return {**p, "frontend": s}
+    return {**p, "frontend": {**s, **(f or {})}}  # the owner's settings, where they named no paths
 
 
 ROUTES = (  # where frameworks keep the file behind an address

@@ -1,0 +1,687 @@
+"""Nothing waits for ever: after a crash, a restart or a plan that cannot start. Run: python3 -B tests/test_recovery.py"""
+
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import time
+import unittest
+import unittest.mock
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_swarm  # noqa: E402
+from test_review import without_tests  # noqa: E402
+
+
+def age(f, seconds):
+    os.utime(f, (time.time() - seconds,) * 2)
+
+
+class Steps(without_tests(test_swarm.Auto)):
+    """A process number is not proof: after a crash it can belong to another program."""
+
+    def setUp(self):
+        super().setUp()
+        self.item("x")
+        self.build()  # one step is over, so the item is real
+        self.e = self.st["items"]["p/x"]
+        self.job = self.s.ROOT / "jobs/p-x-verify.json"
+        self.other = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(self.other.wait)
+        self.addCleanup(self.other.kill)
+
+    def step(self, pid, old):
+        self.s.save(self.job, {"running": True})
+        age(self.job, old)
+        self.e.update(state="verifying", pid=pid)
+        self.tick()
+        return self.e["state"]
+
+    def test_another_program_with_the_same_number_is_not_our_step(self):
+        self.assertEqual(self.step(self.other.pid, 3600), "parked")
+        self.assertIn("crashed", self.e["why"])
+
+    def test_our_own_step_is_waited_for_however_long_it_takes(self):
+        self.assertEqual(self.step(self.other.pid, 0), "verifying")
+        self.assertEqual(self.step(os.getpid(), 0), "verifying")
+
+    def test_in_doubt_it_is_ours(self):
+        real = self.s.sh
+        for out in ("", "??", "  ELAPSED"):
+            self.s.sh = lambda cmd, *a, **k: (
+                subprocess.CompletedProcess(cmd, 1, out, "") if cmd[0] == "ps" else real(cmd, *a, **k)
+            )
+            self.assertEqual(self.step(self.other.pid, 3600), "verifying")
+
+    def test_the_age_of_a_process_is_read_in_every_form(self):
+        real, now = self.s.sh, time.time()
+        self.s.save(self.job, {"running": True})
+        for text, seconds in (("05", 0), ("00:05", 5), ("12:05", 725), ("02:00:05", 7205), ("3-02:00:05", 266405)):
+            self.s.sh = lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 0, f"  {text}\n", "")
+            os.utime(self.job, (now - seconds - 30,) * 2)
+            self.assertTrue(self.s.still(os.getpid(), self.job), text)
+            os.utime(self.job, (now - seconds - 300,) * 2)
+            self.assertEqual(self.s.still(os.getpid(), self.job), text == "05", text)
+        self.s.sh = real
+
+    def test_a_step_that_ends_while_it_is_looked_at_has_not_crashed(self):
+        def gone(pid):
+            self.s.save(self.job, {"ok": False, "why": "the proof fails", "sha": "abc"})
+            return False
+
+        self.s.alive = gone
+        self.step(self.other.pid, 0)
+        self.assertNotIn("crashed", self.e.get("why", ""))
+        self.tick()
+        self.assertNotIn("crashed", json.dumps(self.st["items"]))
+
+
+class Exams(without_tests(test_swarm.Exam)):
+    def setUp(self):
+        super().setUp()
+        self.jobs = self.s.ROOT / "jobs"
+        self.jobs.mkdir(exist_ok=True)
+        self.note, self.ran, real = self.jobs / "exam.card", [], self.s.sh
+
+        def sh(cmd, *a, **k):
+            if cmd[0] != "hermes":
+                return real(cmd, *a, **k)
+            self.ran.append(cmd[4:])
+            return subprocess.CompletedProcess(cmd, 0, "{}", "")
+
+        self.s.sh = sh
+
+    def ended(self):
+        return [c[:2] for c in self.ran if c[0] in ("reclaim", "archive")]
+
+    def test_a_mark_left_before_a_restart_does_not_stop_all_work(self):
+        mark, other = self.jobs / "exam.pid", subprocess.Popen(["sleep", "60"])
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        mark.write_text(str(other.pid))
+        self.assertTrue(self.x.running(self.s))
+        age(mark, 3600)
+        self.assertFalse(self.x.running(self.s))
+
+    def test_a_bot_whose_exam_was_stopped_is_stopped_too(self):
+        def stopped(*a):
+            raise KeyboardInterrupt
+
+        self.addCleanup(setattr, self.x, "wait", self.x.wait)
+        self.x.wait = stopped
+        self.s.board_card = lambda b, c: {"status": "running", "result": "", "error": "", "runs": []}
+        with self.assertRaises(KeyboardInterrupt):
+            self.sit()
+        self.assertEqual(self.ended(), [["reclaim", "e1"], ["archive", "e1"]])
+        self.assertFalse(self.note.exists())
+
+    def test_a_card_left_by_a_killed_exam_is_put_away_by_the_next_exam_or_the_scheduler(self):
+        self.s.board_card = lambda b, c: {"status": "running", "result": "", "error": "", "runs": []}
+        for clear in (
+            lambda: self.x.run(self.s, "p", ["sealed"], 0, 1, 0),
+            lambda: self.s.improve.tidy(self.s, self.st),
+        ):
+            self.note.write_text("e7")
+            self.ran.clear()
+            clear()
+            self.assertEqual(self.ended(), [["reclaim", "e7"], ["archive", "e7"]])
+            self.assertFalse(self.note.exists())
+
+    def test_the_card_of_a_running_exam_is_left_alone(self):
+        self.note.write_text("e7")
+        (self.jobs / "exam.pid").write_text(str(os.getppid()))
+        self.s.improve.tidy(self.s, self.st)
+        self.x.run(self.s, "p", ["sealed"], 0, 1, 0)
+        self.assertEqual((self.ended(), self.note.read_text()), ([], "e7"))
+
+    def test_a_finished_card_stays_on_the_board(self):
+        self.bot = self.write()
+        self.assertTrue(self.sit()["ok"])
+        self.assertEqual((self.ended(), self.note.exists()), ([], False))
+
+    def test_a_builder_that_hands_over_the_way_hermes_says_is_graded(self):
+        self.bot = self.write()
+        self.end = ("blocked", "blocked", "review-required: says hi now", "")
+        r = self.sit()
+        self.assertTrue(r["ok"], r["why"])
+        self.end = ("blocked", "blocked", "which greeting do you want?", "")
+        self.assertIn("gave up", self.sit()["why"])
+
+    def test_a_bot_that_is_out_of_time_or_quota_is_stopped_before_its_card_goes(self):
+        self.make("t1", minutes=-10)
+        for end in (("running", None, "", ""), ("running", "rate_limited", "", "429")):
+            self.end = end
+            self.ran.clear()
+            try:
+                self.sit()
+            except self.x.Limit:
+                pass
+            self.assertEqual(self.ended(), [["reclaim", "e1"], ["archive", "e1"]], end)
+
+
+class Waiting(without_tests(test_swarm.Auto)):
+    """An item that waits for work nobody will do would never start, and nobody would be told."""
+
+    def planned(self, st=None, **items):
+        self.issue(5)
+        self.tick()
+        self.st["items"].update(st or {})
+        self.plan({"gh-5": {"items": ["x"]}}, **items)
+        self.finish(self.last())
+        self.tick()
+        return self.st["items"].get("p/x", {}).get("state"), self.cards[-1][1]
+
+    def test_waiting_for_an_item_that_no_request_names_goes_back_to_the_planner(self):
+        state, card = self.planned(x={"blocked_by": ["y"]}, y={})
+        self.assertIsNone(state)
+        self.assertIn("x waits for y, which nobody will build", card)
+
+    def test_waiting_for_an_item_that_was_given_up_goes_back_too(self):
+        for old in ("set aside", "dropped"):
+            state, card = self.planned({"p/y": {"state": old, "round": 1}}, x={"blocked_by": ["y"]}, y={})
+            self.assertIsNone(state)
+            self.assertIn("nobody will build", card)
+            self.setUp()
+
+    def test_two_new_items_may_wait_for_each_other_in_turn(self):
+        self.issue(5)
+        self.tick()
+        self.plan({"gh-5": {"items": ["x", "y"]}}, x={"blocked_by": ["y"]}, y={})
+        self.assertEqual(self.s.intake.accept(self.s, self.st, "p", ["gh-5"]), "")
+
+    def test_waiting_for_work_that_goes_on_is_fine(self):
+        for old in ("approved", "building", "pr", "merged", "parked"):
+            st = {"p/y": {"state": old, "round": 1, "hash": "h", "card": "none", "url": "u"}}
+            with self.subTest(old):
+                self.issue(5)
+                self.tick()
+                self.plan({"gh-5": {"items": ["x"]}}, x={"blocked_by": ["y"]}, y={})
+                self.st["items"].update(st)
+                self.assertEqual(self.s.intake.accept(self.s, self.st, "p", ["gh-5"]), "")
+                self.setUp()
+
+    def test_a_new_plan_may_not_wait_for_the_item_it_replaces(self):
+        self.item("old")
+        self.item("x", blocked_by=["old"])
+        self.st["items"]["p/old"] = {"state": "replanning"}
+        self.st["items"].pop("p/x", None)
+        self.s.intake.ask(self.s, self.st, "p", "retry-old", "t", "text", failed="old")
+        (self.s.home("p") / "plan.json").write_text(json.dumps({"requests": {"retry-old": {"items": ["x"]}}}))
+        self.assertIn("x waits for old", self.s.intake.accept(self.s, self.st, "p", ["retry-old"]))
+
+    def test_the_owner_hears_what_waits_for_an_item_that_was_set_aside(self):
+        self.item("y")
+        self.item("x", blocked_by=["y"])
+        self.item("z", blocked_by=["x"])
+        for i in "xz":
+            self.st["items"][f"p/{i}"]["state"] = "approved"
+        self.st["items"]["p/y"].update(state="set aside")
+        said = self.s.reports.status(self.s, self.st)
+        self.assertRegex(said, r"x +approved +waits for y, which was set aside")
+        self.assertRegex(said, r"z +approved +waits for x\n|z +approved +waits for x$")
+        self.assertIn("2 items wait for it: x, z", self.s.reports.held_up(self.s, self.st, "p", "y"))
+        self.assertEqual(self.s.reports.held_up(self.s, self.st, "p", "z"), "")
+        self.st["items"]["p/y"].update(state="building", card="t0", attempt=2, depth=1)
+        self.db.execute("insert into tasks(id, status) values('t0', 'ready')")
+        self.finish(0, "blocked", "blocked", "I cannot do this")
+        self.tick(now=test_swarm.time.mktime((2026, 12, 23, 9, 0, 0, 0, 0, -1)))  # in the morning
+        self.assertEqual(self.state("y"), "set aside")
+        self.assertIn("2 items wait for it: x, z", self.st["digest"][-1])
+
+
+class Beside(without_tests(test_swarm.Exam)):
+    """An exam and real work would spoil each other. But work that is over must not stop exams for ever."""
+
+    def setUp(self):
+        super().setUp()
+        self.cards_now = {}
+        self.s.board_card = lambda b, c: self.cards_now.get((b, c))
+        self.other = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(self.other.wait)
+        self.addCleanup(self.other.kill)
+
+    def card(self, board, status):
+        self.cards_now[board, "c1"] = {"status": status, "result": "", "error": "", "runs": []}
+
+    def busy(self):
+        return self.x.at_work(self.s, self.st)
+
+    def off(self):
+        f = self.s.home("p") / "harness.json"
+        self.s.save(f, {**self.s.load(f, {}), "enabled": False})
+
+    def test_while_the_swarm_is_on_the_state_says_it(self):
+        self.st["enabled"] = True
+        self.assertFalse(self.busy())
+        for state in self.s.ACTIVE:
+            self.st["items"]["p/x"] = {"state": state, "card": "c1"}
+            self.assertTrue(self.busy(), state)
+        self.st["items"]["p/x"]["state"] = "pr"
+        self.assertFalse(self.busy())
+
+    def test_paused_or_off_the_board_says_it(self):
+        for how in ("paused", "off"):
+            self.st["enabled"] = how == "off"
+            if how == "off":
+                self.off()
+            self.st["items"]["p/x"] = {"state": "building", "card": "c1"}
+            for status, busy in (("running", True), ("ready", True), ("done", False), ("blocked", False)):
+                self.card("b", status)
+                self.assertEqual(self.busy(), busy, (how, status))
+            self.cards_now.clear()
+            self.assertFalse(self.busy())
+            self.card("b", "scheduled")
+            self.assertFalse(self.busy())  # held during a usage limit, so it cannot start
+
+    def test_paused_a_step_that_still_runs_counts(self):
+        self.st["enabled"] = False
+        job = self.s.ROOT / "jobs/p-x-verify.json"
+        self.s.save(job, {"running": True})
+        self.st["items"]["p/x"] = {"state": "verifying", "pid": self.other.pid}
+        self.assertTrue(self.busy())
+        age(job, 3600)  # so that number belongs to another program now
+        self.assertFalse(self.busy())
+        self.s.save(job, {"ok": True})
+        self.assertFalse(self.busy())
+
+    def test_the_planner_and_the_officer_count_too(self):
+        for on in (True, False):
+            self.st["enabled"] = on
+            for board, put in (
+                ("b", lambda: self.st["plans"].update(p={"state": "running", "card": "c1"})),
+                (
+                    "swarm-security",
+                    lambda: self.st.update(security={"audits": {"p": {"state": "running", "card": "c1"}}}),
+                ),
+                ("b", lambda: self.st.update(improve={"p": {"state": "asking", "card": "c1"}})),
+            ):
+                self.st.update(plans={}, security={"audits": {}}, improve={})
+                put()
+                self.card(board, "running")
+                self.assertTrue(self.busy(), (on, board))
+                self.card(board, "done")
+                self.assertEqual(self.busy(), on, (on, board))
+
+    def test_the_command_asks_it(self):
+        self.st["enabled"] = False
+        self.st["plans"]["p"] = {"state": "running", "card": "c1"}
+        self.s.save(self.s.ROOT / "state.json", self.st)
+        self.card("b", "running")
+        self.x.run(self.s, "p", ["practice"], 0, 1, 0)
+        self.assertEqual(self.x.rows(self.s, "p"), [])
+        self.card("b", "done")
+        self.x.run(self.s, "p", ["practice"], 0, 1, 0)
+        self.assertEqual(len(self.x.rows(self.s, "p")), 1)
+
+    def test_the_first_tasks_are_the_first_of_that_project(self):
+        self.make("a0")
+        f = self.s.ROOT / "evals/tasks/practice/a0/task.json"
+        self.s.save(f, {**self.s.load(f, {}), "project": "other"})
+        self.assertEqual([t["dir"].name for _, t, _ in self.x.todo(self.s, "p", ["practice"], 1, 1, ["v"])], ["t1"])
+
+    def test_a_half_written_result_does_not_hide_the_others(self):
+        f = self.s.home("p") / "eval/results/runs.jsonl"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text('{"at": 1, "task": "t1"}\n[]\n{"at": 17')
+        self.assertEqual(self.x.rows(self.s, "p"), [{"at": 1, "task": "t1"}])
+        with open(f, "a") as out:
+            out.write("\n")
+        self.assertEqual(len(self.x.rows(self.s, "p")), 1)
+
+
+class Retry(without_tests(test_swarm.Auto)):
+    def test_the_owners_retry_keeps_the_request_and_the_counts(self):
+        self.item("x")
+        old = {"from": ["gh-5"], "reviews": 2, "review_fails": 1, "cards": ["t1"]}
+        self.st["items"]["p/x"].update(state="set aside", depth=1, started=5, **old)
+        self.st["seal"] = self.s.seal()
+        self.s.save(self.s.ROOT / "state.json", self.st)
+        self.s.owner_only = lambda: None
+        self.s.main(["retry", "p", "x"])
+        e = self.s.load(self.s.ROOT / "state.json", {})["items"]["p/x"]
+        self.assertEqual({k: e.get(k) for k in old}, old)
+        self.assertEqual((e["state"], e["round"], e.get("depth"), e.get("started")), ("approved", 2, None, None))
+
+
+class Stuck(without_tests(test_swarm.Steady)):
+    """One odd thing must not stop a project, let alone all of them."""
+
+    SLOW_DOCKER = "Cannot connect to the Docker daemon at unix:///x. Is the docker daemon running?"
+
+    def test_an_item_that_is_stopped_while_it_waits_for_docker_holds_nobody_up(self):
+        for auto in (True, False):
+            with self.subTest(auto):
+                self.setUp()
+                self.flag(
+                    auto=auto, checks=[f"test -e {self.d}/up || {{ echo Is the docker daemon running?; exit 1; }}"]
+                )
+                self.docker = False
+                self.built()
+                [self.tick() for _ in range(4)]
+                self.assertEqual(self.st["items"]["p/x"]["waits"], "docker")
+                it = self.s.items("p")["x"]
+                self.s.save(self.s.home("p") / "items/x.json", {**it, "goal": "another"})
+                self.tick()
+                self.start_docker()
+                self.st["items"]["p/x"]["state"] = "set aside"
+                self.item("y")
+                [self.tick() for _ in range(3)]
+                self.assertEqual(self.state("y"), "building")
+
+    def test_when_the_computer_cannot_be_measured_nothing_new_starts_and_all_else_goes_on(self):
+        self.built()
+        self.item("y")
+        self.s.probe = lambda: json.loads("")
+        said = [x for _ in range(3) for x in self.tick()]
+        self.assertEqual((self.state("x"), self.state("y")), ("pr", "approved"))
+        self.assertEqual(len([x for x in said if "measure" in x]), 1)
+        self.s.probe = lambda: self.m
+        self.tick()
+        self.assertEqual(self.state("y"), "building")
+
+    def test_measuring_does_not_ask_docker(self):
+        self.assertNotIn("docker", (test_swarm.SRC.parent / "measure.sh").read_text())
+
+    def test_a_recheck_gets_the_packages_that_main_needs_now(self):
+        (self.repo / ".gitignore").write_text(".worktrees\ninstalled\n")
+        test_swarm.run("git", "commit", "-qam", "ignore", cwd=self.repo)
+        test_swarm.run("git", "push", "-q", "origin", "main", cwd=self.repo)
+        self.flag(auto=True, setup="cp app/a.txt installed", checks=["grep -q lib installed"])
+        self.item("x", proof="test -f app/x/new.txt")
+        [self.tick() for _ in range(2)]
+        self.commit("x")
+        self.finish(0)
+        [self.tick() for _ in range(2)]
+        self.assertEqual((self.state("x"), self.st["items"]["p/x"]["recheck"]), ("parked", True))
+        (self.repo / "app/a.txt").write_text("lib\n")
+        test_swarm.run("git", "commit", "-qam", "add lib", cwd=self.repo)
+        test_swarm.run("git", "push", "-q", "origin", "main", cwd=self.repo)
+        [self.tick(now=time.time() + 1900) for _ in range(2)]
+        self.assertEqual(self.state("x"), "checking")
+
+    def test_a_recheck_that_cannot_reach_github_is_tried_later(self):
+        self.flag(auto=True)
+        self.item("x")
+        wt, _ = self.s.worktree(self.s.projects()["p"], "x")
+        test_swarm.run("git", "worktree", "remove", "--force", str(wt), cwd=self.repo)
+        (self.d / "origin.git").rename(self.d / "gone")
+        self.st["items"]["p/x"].update(state="parked", recheck=True, retry_at=1)
+        self.tick()
+        e = self.st["items"]["p/x"]
+        self.assertEqual((e["state"], e["recheck"], e["glitches"]), ("parked", True, 1))
+        self.assertGreater(e["retry_at"], time.time())
+
+    def test_a_board_is_started_again_even_if_its_project_was_off_by_then(self):
+        boards = {}
+        self.s.board_switch = lambda p, a, r="": boards.__setitem__(p["board"], a)
+        self.item("x")
+        self.tick()
+        self.finish(0, "ready", "rate_limited", "")
+        self.tick()
+        self.assertEqual(boards, {"b": "pause", "swarm-security": "pause"})
+        self.flag(enabled=False)
+        self.tick(now=time.time() + 99999)
+        self.assertEqual(boards, {"b": "resume", "swarm-security": "resume"})
+
+    def test_a_browser_check_that_needs_docker_waits_for_it(self):
+        self.flag(auto=True, frontend={"paths": ["app/x"], "start": "docker compose up"})
+        self.docker, real = False, self.s.sh
+        self.s.sh = lambda cmd, cwd=None, timeout=120: (
+            subprocess.CompletedProcess(cmd, 3, "SETUP: the app did not start.\n" + self.SLOW_DOCKER, "")
+            if isinstance(cmd, str) and "UI_CHECK" in cmd and not self.docker
+            else real(cmd, cwd, timeout)
+        )
+        self.built()
+        [self.tick() for _ in range(4)]
+        self.assertEqual((self.state("x"), self.st["items"]["p/x"].get("waits")), ("verifying", "docker"))
+        self.assertNotIn("p/main-broken", self.st["triggers"])
+
+    def test_a_repo_that_is_no_text_is_reported(self):
+        found = {"x": {"goal": "g", "proof": "true", "area": ["a"], "blocked_by": [], "size": "S", "repo": ["one"]}}
+        self.assertIn("repo must be", self.s.validate(found, {"repos": {"one": {}}})["x"])
+
+    def test_frontend_settings_without_paths_are_added_to_what_code_finds(self):
+        p = {**self.s.projects()["p"], "frontend": {"strict": True, "pages": ["/a"]}}
+        f = self.s.frontend.resolve(self.s, p, ["app/a.css"])["frontend"]
+        self.assertEqual((f["strict"], f["pages"], f["paths"]), (True, ["/a"], ["."]))
+        self.assertIsNone(self.s.frontend.resolve(self.s, p, ["app/a.txt"]))
+
+
+class Checks(without_tests(test_swarm.Proof)):
+    def test_new_tests_with_a_line_in_the_readme_are_not_rejected(self):
+        r = self.verify(self.TEST, ("app/README.md", "more\n"), proof="test -f app/b.test.txt")
+        self.assertTrue(r["ok"], r["why"])
+        self.assertTrue(any("real fault" in h for h in r["hints"]))
+
+    def test_setup_runs_again_before_a_recheck(self):
+        r = self.verify(self.CODE, self.TEST, setup="echo no network; exit 3", proof="grep -q new app/a.txt")
+        self.assertTrue(r["ok"], r["why"])  # the builder's packages are there already
+        self.s.save(self.s.ROOT / "jobs/p-x-prepare.json", {"ok": False})
+        self.s.do_verify("p", "x")
+        r = self.s.load(self.s.ROOT / "jobs/p-x-verify.json", {})
+        self.assertIn("setup failed (exit 3): no network", r["why"])
+        self.assertTrue(r["infra"])  # so the finished work is checked again later, and no bot is blamed
+
+
+class Asked(without_tests(test_swarm.Auto)):
+    def comment(self, body, at):
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+        return {"author": {"login": "me"}, "body": body, "createdAt": at}
+
+    RED = {"statusCheckRollup": [{"name": "unit", "status": "COMPLETED", "conclusion": "FAILURE"}]}
+
+    def fix(self, text="fixed\n"):
+        self.commit("x", text=text)
+        self.finish(self.last())
+        self.until("checking")
+
+    def test_a_wish_written_while_another_is_built_is_heard(self):
+        for first in ("comment", "red"):
+            self.setUp()
+            self.waiting()
+            e, now = self.st["items"]["p/x"], time.time()
+            e["opened"] = int(now - 3600)
+            one = [self.comment("/swarm first wish", now - 600)] if first == "comment" else []
+            self.view = {"comments": one} if one else self.RED
+            self.poll()
+            self.assertEqual(self.state("x"), "building")
+            self.view = {"comments": [*one, self.comment("/swarm second wish", now - 300)]}
+            self.fix()
+            self.finish(self.last(), text="VERDICT: PASS")
+            self.until("pr")
+            self.poll()
+            self.assertEqual(self.state("x"), "building", first)
+            self.assertIn("second wish", self.cards[-1][1])
+            self.assertNotIn("first wish", self.cards[-1][1])
+            self.fix("again\n")
+            self.finish(self.last(), text="VERDICT: PASS")
+            self.until("pr")
+            self.poll()
+            self.assertEqual(self.state("x"), "pr")  # each wish is built once
+
+    def test_a_glitch_in_a_round_of_fixes_is_tried_again(self):
+        self.waiting()
+        self.view = {"comments": [self.comment("/swarm the wish", time.time() + 60)]}
+        self.view["headRefOid"] = self.st["items"]["p/x"]["head"]  # nothing new is pushed in a round that has a glitch
+        self.poll()
+        self.fix()
+        self.finish(self.last(), text="hm")  # no verdict
+        said, e = self.tick(), self.st["items"]["p/x"]
+        self.assertEqual((said, e["state"], e["fixes"], e["glitches"]), ([], "pr", 0, 1))
+        self.tick(now=time.time() + 1100)
+        self.assertEqual(e["state"], "pr")  # not at once
+        self.tick(now=time.time() + 1900)
+        self.assertEqual(e["state"], "building")
+        self.assertIn("the wish", self.cards[-1][1])
+        self.finish(self.last())  # its commit is there already
+        self.until("checking")
+        self.finish(self.last(), text="VERDICT: PASS")
+        self.until("pr")
+        self.assertEqual(e["head"], test_swarm.run("git", "rev-parse", self.branch, cwd=self.repo).strip())
+
+    def test_glitches_end_and_the_person_is_told_once(self):
+        self.waiting()
+        self.view, said = self.RED, []
+        for n in range(8):
+            said += self.poll()
+            if self.state("x") == "building":
+                self.finish(self.last(), "blocked", "gave_up", "", "boom")
+                self.st["items"]["p/x"]["card"] = "gone"  # taken off the board, which is a glitch
+                said += self.tick()
+        self.assertEqual(len([x for x in said if "needs you" in x]), 1, said)
+        self.assertEqual(self.state("x"), "pr")
+
+    def test_after_a_new_plan_the_checker_gets_what_was_asked_and_not_what_a_bot_said(self):
+        self.issue(5)
+        self.tick()
+        self.plan({"gh-5": {"items": ["x"]}}, x={})
+        self.finish(self.last())
+        for _ in range(2):
+            self.until("building")
+            self.commit("x", text=str(time.time()))
+            self.finish(self.last())
+            self.until("checking")
+            self.finish(self.last(), text="VERDICT: FAIL secret opinion")
+            self.tick()
+        self.until("replanning")
+        [self.tick() for _ in range(2)]
+        self.assertEqual(self.cards[-1][2], "planner")
+        self.plan({"retry-x": {"items": ["y"]}}, y={})
+        self.finish(self.last())
+        self.until("building", "y")
+        e = self.st["items"]["p/y"]
+        self.assertEqual((e["from"], e["asked"]), ("retry-x", "gh-5"))
+        self.build("y", path="app/y/new.txt")
+        self.assertIn("intake/gh-5.md", self.cards[-1][1])
+        self.assertNotIn("retry-x", self.cards[-1][1])
+        it, wt = self.s.items("p")["y"], self.repo
+        card = lambda e: self.s.review.card(self.s, self.s.projects()["p"], "p", it, {"sha": "s", **e}, wt)  # noqa: E731
+        self.assertIn("intake/gh-5.md", card(e))
+        self.assertNotIn("original request", card({"from": "retry-x"}))  # an item the owner wrote had no request
+
+    def test_every_security_note_needs_an_answer(self):
+        self.ready()
+        e = self.st["items"]["p/x"]
+        for answers, state in ((1, "parked"), (3, "queued")):
+            e.update(state="checking", security=["a", "b", "c"], second=True, card=f"t{self.last()}")
+            self.db.execute("delete from task_runs")
+            text = "VERDICT: PASS\n" + "- **SECURITY:** fine\n" * answers
+            self.finish(self.last(), text=text)
+            real, self.s.spawn = self.s.spawn, lambda *a: 0
+            self.tick()
+            self.s.spawn = real
+            self.assertIn(self.state("x"), (state, "publishing" if state == "queued" else state))
+
+    def test_the_card_says_that_there_are_more_notes_than_it_shows(self):
+        self.ready()
+        text = self.s.security_notes([f"note {n}" for n in range(15)])
+        self.assertIn("note 11", text)
+        self.assertNotIn("note 12", text)
+        self.assertIn("3 more", text)
+
+    def test_the_text_of_an_open_pull_request_is_brought_up_to_date(self):
+        self.waiting()
+        real, told = self.s.sh, {}
+
+        def sh(cmd, cwd=None, timeout=120):
+            if cmd[:3] == ["gh", "pr", "create"]:
+                self.gh.append(cmd)
+                return subprocess.CompletedProcess(cmd, 1, "", "a pull request already exists")
+            if cmd[:3] == ["gh", "pr", "view"] and "url,body" in cmd:
+                return subprocess.CompletedProcess(
+                    cmd, 0, json.dumps({"url": "https://github.com/o/r/pull/7", "body": told["body"]}), ""
+                )
+            return real(cmd, cwd, timeout)
+
+        self.s.sh = sh
+        first = next(c for c in self.gh if c[1:3] == ["pr", "create"])
+        for body, edits in ((first[first.index("--body") + 1].replace("\n", "\r\n"), 1), ("the owner's own words", 1)):
+            told["body"] = body
+            self.view = {"comments": [self.comment("/swarm more", time.time() + 60)]}
+            self.st["items"]["p/x"].pop("heard", None)
+            self.poll()
+            self.fix(body[:9] + "\n")
+            self.view = {}
+            self.finish(self.last(), text="VERDICT: PASS\nthe second verdict")
+            self.until("pr")
+            done = [c for c in self.gh if c[1:3] == ["pr", "edit"]]
+            self.assertEqual(len(done), edits)
+        self.assertIn("the second verdict", done[0][-1])
+
+    def test_a_planner_that_hands_over_the_way_hermes_says_is_done(self):
+        self.issue(5)
+        self.tick()
+        self.plan({"gh-5": {"items": ["x"]}}, x={})
+        self.finish(0, "blocked", "blocked", "review-required: planned 1 item")
+        self.tick()
+        self.assertIn("p/x", self.st["items"])
+
+    def test_a_plan_that_is_held_during_a_limit_has_not_failed(self):
+        self.issue(5)
+        self.tick()
+        self.db.execute("update tasks set status='scheduled' where id='t0'")
+        self.st["held"] = {"t0": "b"}  # the limit is over, but Hermes has not taken the card back yet
+        self.tick()
+        self.assertEqual((self.st["plans"]["p"]["state"], len(self.cards)), ("running", 1))
+
+
+class Upgrades(without_tests(test_swarm.Local)):
+    def up(self, **k):
+        with unittest.mock.patch("builtins.input", return_value="y"):
+            self.s.upgrade.upgrade(self.s, self.st, **k)
+
+    def test_going_back_leaves_the_owners_exams_and_can_be_undone(self):
+        self.ship()
+        mine = self.s.ROOT / "evals/tasks/practice/mine/task.json"
+        mine.parent.mkdir(parents=True)
+        mine.write_text("old")
+        self.up()
+        mine.write_text("new")
+        self.up(back=True)
+        self.assertEqual(mine.read_text(), "new")
+        self.assertEqual((self.s.ROOT / "swarm.py").read_text(), "OLD = 1\n")
+        self.up()
+        self.assertEqual((self.s.ROOT / "swarm.py").read_text(), "NEW = 1\n")
+
+    def test_no_upgrade_during_an_exam(self):
+        self.ship()
+        (self.s.ROOT / "jobs").mkdir(exist_ok=True)
+        (self.s.ROOT / "jobs/exam.pid").write_text(str(os.getppid()))
+        for back in (False, True):
+            with self.assertRaises(SystemExit) as x:
+                self.up(back=back)
+            self.assertIn("exam", str(x.exception))
+        self.assertEqual((self.s.ROOT / "swarm.py").read_text(), "OLD = 1\n")
+
+    def test_it_names_the_bots_with_another_tool_list(self):
+        (self.repo / "install.py").write_text('TOOLS = {\n    "planner": "file, web",\n    "builder": "file",\n}\n')
+        self.ship()
+        for b, tools in (("planner", "file, web"), ("builder", "file, computer_use"), ("mine", "x")):
+            d = self.d / "profiles" / b
+            d.mkdir(parents=True)
+            (d / ".ticket-swarm").touch()
+            (d / "config.yaml").write_text(f"platform_toolsets:\n  cli: [{tools}]\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.up()
+        self.assertRegex(out.getvalue(), r"tools.*: builder\.")
+
+
+class Audits(without_tests(test_swarm.Officer)):
+    def test_the_checkout_goes_also_when_the_project_is_only_audited(self):
+        self.audit()
+        wt = self.repo / ".worktrees/swarm-security"
+        self.assertTrue(wt.exists())
+        self.report()
+        self.finish(0)
+        self.tick()
+        self.assertTrue(self.s.cleanup.due(self.s, self.st, time.time()))
+        self.s.cleanup.sweep(self.s, self.st)
+        self.assertFalse(wt.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

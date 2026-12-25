@@ -45,7 +45,7 @@ Bots give different results on different runs, so each task runs three times. At
 | Merged | Items that reached main | |
 | Passed first time | Merged items that were never sent back to a builder, also not by CI or a review | at least 70% |
 | Median hours | From when the swarm first saw the ticket to the merge. A failed item and its replacement count from the original ticket | under 4 |
-| Lost to limits | Builder and checker runs that ended in a usage limit or a failed login, out of all their runs | under 5% |
+| Lost to limits | Builder, checker and code review runs that ended in a usage limit or a failed login, out of all their runs | under 5% |
 | Faults reaching main | Main broke when an item landed, or a later item says in `fixes` that it repairs one merged up to 14 days before | none in 28 days |
 | Replanned, set aside | Items that failed and got a new plan, and items given up on | |
 | Owner interrupted | Times you were asked for something: a parked item, a pull request left to you, a login. A pull request that is ready for review does not count, and neither does the time it waits for you | |
