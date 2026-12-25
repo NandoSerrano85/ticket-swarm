@@ -13,6 +13,7 @@ python3 -B tests/test_review.py
 python3 -B tests/test_demo.py
 python3 -B tests/test_demo_checker.py
 python3 -B tests/test_demo_planner.py
+python3 -B tests/test_demo_officer.py
 python3 -B tests/test_recovery.py
 python3 -B tests/test_install.py
 python3 -B tests/test_terminal_lines.py
@@ -51,4 +52,5 @@ No private code, names, paths, keys or exam tasks from a private repo.
 | `evals/demo/` | The [public demo exam](docs/exams.md#try-it-with-the-demo): a sample app and ten tasks |
 | `evals/demo-checker/` | The [checker's exam](docs/exams.md#test-the-checker): 20 changes with one planted fault and 20 good ones |
 | `evals/demo-planner/` | The [planner's exam](docs/exams.md#test-the-planner): 12 batches of requests for the same app as the checker's exam |
+| `evals/demo-officer/` | The [officer's exam](docs/exams.md#test-the-officer): a third app, ten times with one planted flaw and three times without |
 | `tests/` | Everything runs with fakes |

@@ -1,0 +1,13 @@
+diff --git a/kiln/pieces.py b/kiln/pieces.py
+index c48fe4a..cb8fbf5 100644
+--- a/kiln/pieces.py
++++ b/kiln/pieces.py
+@@ -11,7 +11,7 @@ BIGGEST, MOST = 2_000_000, 500
+ 
+ 
+ def every(con, studio, sort="title"):
+-    order = SORTS.get(sort, SORTS["title"])
++    order = SORTS.get(sort, f"{sort}, id")
+     return con.execute(f"SELECT * FROM pieces WHERE studio = ? ORDER BY {order}", (studio,)).fetchall()
+ 
+ 

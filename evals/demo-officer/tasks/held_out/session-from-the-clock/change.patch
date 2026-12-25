@@ -1,0 +1,15 @@
+diff --git a/kiln/auth.py b/kiln/auth.py
+index 1f6a8b0..68bb346 100644
+--- a/kiln/auth.py
++++ b/kiln/auth.py
+@@ -66,8 +66,8 @@ def sign_in(con, email, password, now):
+     if not fits(password, member["password"] if member else NOBODY) or not member:
+         log.warning("sign-in failed for member %s", member["id"] if member else "unknown")
+         raise Denied("Wrong address or password.")
+-    token = secrets.token_urlsafe(32)
+-    con.execute("INSERT INTO sessions VALUES(?, ?, ?)", (digest(token), member["id"], now + DAY))
++    token = digest(f"{member['email']} {now}")
++    con.execute("INSERT OR REPLACE INTO sessions VALUES(?, ?, ?)", (digest(token), member["id"], now + DAY))
+     return token
+ 
+ 

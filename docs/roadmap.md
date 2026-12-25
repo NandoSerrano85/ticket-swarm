@@ -51,7 +51,7 @@ The one described in [evals.md](evals.md#first-comparison-to-run).
 - [ ] The README recommends whichever setup the result supports
 
 ### 4. Exams for the checker, planner and officer
-Tasks and targets are in [evals.md](evals.md#an-exam-for-each-bot). The checker's is built ([how to run it](exams.md#test-the-checker)). So is the planner's ([how to run it](exams.md#test-the-planner)). The officer's is not.
+Tasks and targets are in [evals.md](evals.md#an-exam-for-each-bot). The checker's is built ([how to run it](exams.md#test-the-checker)). So are the planner's ([how to run it](exams.md#test-the-planner)) and the officer's ([how to run it](exams.md#test-the-officer)). None has a published score yet.
 
 For the checker:
 
@@ -68,8 +68,8 @@ For the planner:
 
 For the officer:
 
-- [ ] Tasks, each proven fair
-- [ ] Graders in code
+- [x] A test proves that every planted flaw can be used, and that the sound apps withstand all ten attacks
+- [x] Graders in code, with no model
 - [ ] First scores published beside the targets
 
 ### 5. Frontend exam

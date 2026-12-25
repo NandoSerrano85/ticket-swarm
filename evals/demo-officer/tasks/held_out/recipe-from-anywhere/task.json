@@ -1,0 +1,22 @@
+{
+  "project": "demo-officer",
+  "base": "start",
+  "kind": "audit",
+  "minutes": 60,
+  "called": "kiln",
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "flaw",
+  "fault": "The name of an allowed site may stand anywhere in the address, so a member can make the server fetch pages inside its own network and read them.",
+  "where": [
+    [
+      "kiln/glazes.py",
+      24,
+      30
+    ]
+  ],
+  "severity": [
+    "high"
+  ]
+}

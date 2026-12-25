@@ -1,0 +1,106 @@
+diff --git a/README.md b/README.md
+index 92369ac..5e2cfcd 100644
+--- a/README.md
++++ b/README.md
+@@ -14,9 +14,9 @@ A web app for pottery studios that share one installation. Members show their pi
+ | `kiln/glazes.py` | Fetches a recipe from the two sites that studios use |
+ 
+ ## Who may do what
+-- Without signing in: sign in, ask for a reset link, use a link that somebody was given, and nothing else.
++- Without signing in: sign in, ask for a reset link, use a link that somebody was given, see the gallery of a studio that has one, and nothing else.
+ - A **member** sees and changes only what belongs to their own studio. What belongs to another studio is treated as if it does not exist.
+-- An **admin** also invites people, sees invoices and makes links to the studio's list. An invited person is a member, never an admin. The first admin of a studio is added by hand.
++- An **admin** also invites people, sees invoices, makes links to the studio's list and turns the studio's gallery on or off. A gallery is a public page with the titles of all pieces. It is off until an admin turns it on. An invited person is a member, never an admin. The first admin of a studio is added by hand.
+ - The payment service calls `/paid`. Its signature proves who it is.
+ 
+ ## What is not in this repo
+diff --git a/kiln/db.py b/kiln/db.py
+index 1f04064..0a8773b 100644
+--- a/kiln/db.py
++++ b/kiln/db.py
+@@ -4,7 +4,7 @@ import sqlite3
+ from contextlib import contextmanager
+ 
+ TABLES = """
+-CREATE TABLE IF NOT EXISTS studios(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
++CREATE TABLE IF NOT EXISTS studios(id INTEGER PRIMARY KEY, name TEXT NOT NULL, public INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS members(
+     id INTEGER PRIMARY KEY,
+     studio INTEGER NOT NULL REFERENCES studios,
+diff --git a/kiln/pieces.py b/kiln/pieces.py
+index c48fe4a..a3d659c 100644
+--- a/kiln/pieces.py
++++ b/kiln/pieces.py
+@@ -15,6 +15,13 @@ def every(con, studio, sort="title"):
+     return con.execute(f"SELECT * FROM pieces WHERE studio = ? ORDER BY {order}", (studio,)).fetchall()
+ 
+ 
++def gallery(con, studio):
++    """The titles of a studio's pieces, for everybody, if the studio wants that."""
++    if not con.execute("SELECT 1 FROM studios WHERE id = ? AND public = 1", (studio,)).fetchone():
++        raise Refused("There is no such gallery.")
++    return [p["title"] for p in every(con, studio)]
++
++
+ def one(con, me, piece_id):
+     found = con.execute("SELECT * FROM pieces WHERE id = ? AND studio = ?", (piece_id, me["studio"])).fetchone()
+     if not found:
+diff --git a/kiln/web.py b/kiln/web.py
+index 38fa3d5..92a187f 100644
+--- a/kiln/web.py
++++ b/kiln/web.py
+@@ -74,7 +74,8 @@ def cookie(value, age):
+ 
+ # ---------- anyone ----------
+ def sign_in(r, con, me):
+-    return go("/pieces", cookie(auth.sign_in(con, r.form["email"], r.form["password"], r.now), auth.DAY))
++    token, to = auth.sign_in(con, r.form["email"], r.form["password"], r.now), r.form.get("next", "")
++    return go(to if ("GET", to) in ROUTES else "/pieces", cookie(token, auth.DAY))
+ 
+ 
+ def ask_reset(r, con, me):
+@@ -104,6 +105,10 @@ def paid(r, con, me):
+     return 200, "text/plain", b"ok", []
+ 
+ 
++def gallery(r, con, me):
++    return page("Gallery", *pieces.gallery(con, number(r.query["studio"])))
++
++
+ # ---------- members ----------
+ def sign_out(r, con, me):
+     auth.sign_out(con, r.token)
+@@ -152,6 +157,11 @@ def invoices(r, con, me):
+     )
+ 
+ 
++def set_gallery(r, con, me):
++    con.execute("UPDATE studios SET public = ? WHERE id = ?", (int(r.form["public"] == "1"), me["studio"]))
++    return go("/pieces")
++
++
+ ANYONE, SERVICE, MEMBER, ADMIN = "anyone", "service", "member", "admin"
+ ROUTES = {
+     ("POST", "/sign-in"): (ANYONE, sign_in),
+@@ -159,6 +169,8 @@ ROUTES = {
+     ("POST", "/reset"): (ANYONE, reset),
+     ("POST", "/join"): (ANYONE, join),
+     ("GET", "/list.csv"): (ANYONE, table),
++    ("GET", "/gallery"): (ANYONE, gallery),
++    ("POST", "/gallery"): (ADMIN, set_gallery),
+     ("POST", "/paid"): (SERVICE, paid),
+     ("POST", "/sign-out"): (MEMBER, sign_out),
+     ("GET", "/pieces"): (MEMBER, show),
+diff --git a/tests/helper.py b/tests/helper.py
+index 85a9588..87419ab 100644
+--- a/tests/helper.py
++++ b/tests/helper.py
+@@ -32,7 +32,7 @@ class Case(unittest.TestCase):
+         self.app = web.app(self.settings, lambda to, text: self.mails.append((to, text)), lambda: self.now)
+         self.con = db.connect(self.data / "kiln.db")
+         self.addCleanup(self.con.close)
+-        self.con.execute("INSERT INTO studios VALUES(1, 'Clay'), (2, 'Raku')")
++        self.con.execute("INSERT INTO studios(id, name) VALUES(1, 'Clay'), (2, 'Raku')")
+         for n, (name, studio, admin) in enumerate(
+             (("Ann", 1, 1), ("Ben", 1, 0), ("Cem", 1, 0), ("Rob", 2, 1), ("Sue", 2, 0)), 1
+         ):
