@@ -47,6 +47,11 @@ class TerminalLines(unittest.TestCase):
         self.assertTrue(section(self.read("builder")))
         self.assertEqual(section(self.read("builder")), section(self.read("checker")))
 
+    def test_the_reviewer_has_them_too(self):
+        text = self.read("swarm-reviewer")  # it runs commands as well, and gets no project memory
+        self.assertEqual(text.count("## Terminal"), 1)
+        self.assertEqual(section(text), section(self.read("checker")))
+
     def test_a_third_line_is_reported(self):
         for bot, before in BEFORE.items():
             text = self.read(bot).replace("\n\n## Project memory", "\n- more\n\n## Project memory")

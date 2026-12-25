@@ -115,8 +115,9 @@ Built, and off by default. A separate bot reads each change and is told nothing 
 - [x] Its card has nothing that another bot or a test said
 - [x] A pass takes no other check away, and a fail costs an attempt
 - [x] A project that asks for it never gets work through without it
-- [ ] An exam with planted faults compares the checker alone with the checker and the reviewer
-- [ ] Good changes that it rejects are counted in the same exam
+- [x] An exam with planted faults compares the checker alone with the checker and the reviewer
+- [x] Good changes that it rejects are counted in the same exam
+- [ ] First scores published
 
 ## Later
 

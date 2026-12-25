@@ -47,6 +47,19 @@ Ten features come in four versions each: right, right but odd to look at, and tw
 - No bot of this swarm has a published score on it yet. It is public too, so the same warning holds as for the demo above.
 - **A strong model may get everything right,** and then it cannot show which of two good checkers is better. Two fresh agents that are not part of the swarm judged 20 changes each, once, with the real card and no answers. All 40 verdicts were right, and every fault was named in the right place. So the tasks are fair, but not hard for every model.
 
+### Test the code reviewer
+
+The optional [swarm-reviewer](bots.md#swarm-reviewer) judges the same 40 changes. It gets its own card, which leaves out the proof and everything other bots said.
+
+```bash
+swarm exam run demo-checker --reviewer --runs 1
+swarm exam results demo-checker
+```
+
+The results show the checker alone and both together, on the changes that both judged. In real work a change needs a pass from both. So a fault counts as found if one of them finds it, and a good change counts as failed if one of them fails it. Its results have a version of their own, `reviewer-…`, which changes with its instructions and its model.
+
+No reviewer has a published score yet.
+
 To add your own, give a task `"kind": "check"`, `"expect": "pass"` or `"fail"`, and a `change.patch`. The format is at the top of `exam.py`.
 
 ## Test the planner

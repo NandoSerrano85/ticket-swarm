@@ -24,6 +24,7 @@ HERE = Path(__file__).resolve().parent
 HERMES = Path(os.environ.get("HERMES_HOME", str(Path.home() / ".hermes")))
 ROOT, BIN = Path.home() / ".hermes/swarm", Path.home() / ".local/bin/swarm"
 REVIEWER = "swarm-reviewer"
+FLAGS = ("--add-senior", "--add-reviewer", "--uninstall")
 BOTS = {
     "planner": ("strong", 120, "high", ["cronjob"], ["work-items"]),
     "builder": ("fast", 200, "medium", ["cronjob", "messaging", "browser"], []),
@@ -155,6 +156,15 @@ def uninstall():
 def main(a):
     if "-h" in a or "--help" in a:
         return print(__doc__)
+    for k, x in enumerate(a):  # a misspelled option must not start a full install
+        value = a[k - 1] in ("--deliver", "--strong", "--fast") if k else False
+        takes = x in ("--deliver", "--strong", "--fast")
+        if (
+            x.startswith("-") == value
+            or (takes and k + 1 == len(a))
+            or (x.startswith("-") and not takes and x not in FLAGS)
+        ):
+            sys.exit(f"I do not understand `{' '.join(a)}`. Nothing was changed. See: python3 install.py --help")
     if "--uninstall" in a:
         return uninstall()
     opt = lambda k, d="": a[a.index(k) + 1] if k in a and a.index(k) + 1 < len(a) else d  # noqa: E731

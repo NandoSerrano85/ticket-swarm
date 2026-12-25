@@ -228,7 +228,7 @@ def idle_audits(sw, st):
     busy = {n.split(":")[0] for n, a in audits.items() if a["state"] == "running"}
     return [
         (q, folder(q, "security"))
-        for n, p in sw.projects().items()
+        for n, p in {**sw.audited(), **sw.projects()}.items()
         if n not in busy
         for q in places(p)
         if folder(q, "security").exists()

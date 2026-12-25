@@ -80,7 +80,7 @@ def idle(sw, st, project, p, r, now):
 def card(sw, project, r, found, out):
     items, rows = sw.items(project), exam.rows(sw, project)
     rows = [x for x in rows if x["version"] in (exam.version(sw), label(sw, project))]  # the bots as they are now
-    goals = {t["dir"].name: t["item"]["goal"] if "item" in t else "" for t in ours(sw, project)["practice"]}
+    goals = {t["dir"].name: exam.goal(t) for t in ours(sw, project)["practice"]}
     failed = [
         f"- `{i}`: {(items.get(i) or {}).get('goal', '')}\n  Plan: {sw.home(project)}/items/{i}.json\n  Why: {x['why']}"
         for i, x in sorted(found.items())[:8]
@@ -123,6 +123,9 @@ def pause(sw, st, project, fault):
 
 
 def asking(sw, st, project, p, r, now):
+    if now - r.get("seen", now) > 600:  # paused, or the computer was asleep. That is not the planner's time
+        r["asked"] += int(now - r["seen"])
+    r["seen"] = int(now)
     if r["card"] in st["held"]:  # taken off the board during a usage limit
         return []
     c = sw.board_card(p["board"], r["card"])
@@ -184,12 +187,11 @@ def testing(sw, st, project, p, r, now):
             end(r, "the exams could not be finished")
             st["digest"].append(f"🧪 {project}: the exams for an improvement could not be finished, so nothing changed")
             return []
-        audits = st.get("security", {}).get("audits", {}).values()
-        busy = any(e["state"] in sw.ACTIVE for e in st["items"].values())
-        busy = busy or any(x.get("state") == "running" for x in [*st["plans"].values(), *audits])
-        if busy or not exam.allowed(sw, project) or (stuck and now - r["launched"] < 3600):
+        if r.pop("rest", False):  # a batch just ended, so this pass may start real work first
             return []
-        r.update(left=len(left), launched=int(now), stuck=r.get("stuck", 0) + 1 if stuck else 0)
+        if exam.at_work(sw, st) or not exam.allowed(sw, project) or (stuck and now - r["launched"] < 3600):
+            return []
+        r.update(left=len(left), launched=int(now), stuck=r.get("stuck", 0) + 1 if stuck else 0, rest=True)
         launch(sw, project, {k: r[k] for k in ("change", "old", "new", "runs")})
         return []
     ok, why, a, b = exam.compare(sw, project, r["old"], r["new"])
@@ -265,12 +267,14 @@ def tidy(sw, st):
     if exam.running(sw):
         return
     drop_trials(sw)
+    exam.drop_card(sw)
     for project, r in st.get("improve", {}).items():
         shutil.rmtree(rules_folder(sw, project), ignore_errors=True)
         if limit_file(sw, project).exists():
             pause(sw, st, project, limit_file(sw, project).read_text())
             limit_file(sw, project).unlink()
-            r.pop("left", None)  # a limit is not a failed try
+            for k in ("left", "rest"):  # a limit is not a failed try, and real work has its turn after the pause
+                r.pop(k, None)
             r["limited"] = True
 
 
@@ -327,6 +331,11 @@ def command(sw, st, a):
     if do == "reject":
         end(r, "the owner said no")
         return print("Nothing was changed.")
+    if label(sw, project) != r["old"]:
+        sys.exit(
+            "Not applied: a bot, a skill or the rules changed since the exams, so nobody tested this change with them. "
+            f"Use `swarm improve reject {project}` to drop it."
+        )
     try:
         apply(sw, st, project, r, sw.time.time())
     except Refused as x:

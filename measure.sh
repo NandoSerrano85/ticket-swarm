@@ -26,7 +26,6 @@ SWAP_USED_MB=0
 if [ "$OS" = "Darwin" ]; then SWAP_USED_MB=$(sysctl -n vm.swapusage | awk '{for(i=1;i<=NF;i++) if($i=="used"){v=$(i+2); sub(/M$/,"",v); print int(v)}}'); fi
 SWAP_USED_MB=${SWAP_USED_MB:-0}
 HARD_CEILING="${SCALE_UP_CEILING:-12}"
-DOCKER=0; command -v docker >/dev/null && DOCKER=$(docker ps -q 2>/dev/null | wc -l | tr -d ' ')
 BY_CPU=$(( (CORES - RES_CPU) / PER_CPU ))
 BY_MEM=$(( (MEM_FREE_GB - RES_MEM) / PER_MEM ))
 [ "$BY_CPU" -lt 1 ] && BY_CPU=1
@@ -34,5 +33,5 @@ BY_MEM=$(( (MEM_FREE_GB - RES_MEM) / PER_MEM ))
 REC=$(( BY_CPU < BY_MEM ? BY_CPU : BY_MEM ))
 [ "$REC" -gt "$HARD_CEILING" ] && REC=$HARD_CEILING
 cat <<JSON
-{"os":"$OS","cores":$CORES,"load1":$LOAD1,"mem_total_gb":$MEM_TOTAL_GB,"mem_free_gb":$MEM_FREE_GB,"disk_free_gb":$DISK_FREE_GB,"hermes_processes":$AGENTS,"docker_containers":$DOCKER,"swap_used_mb":$SWAP_USED_MB,"hard_ceiling":$HARD_CEILING,"limit_by_cpu":$BY_CPU,"limit_by_mem":$BY_MEM,"recommended_max_agents":$REC}
+{"os":"$OS","cores":$CORES,"load1":$LOAD1,"mem_total_gb":$MEM_TOTAL_GB,"mem_free_gb":$MEM_FREE_GB,"disk_free_gb":$DISK_FREE_GB,"hermes_processes":$AGENTS,"swap_used_mb":$SWAP_USED_MB,"hard_ceiling":$HARD_CEILING,"limit_by_cpu":$BY_CPU,"limit_by_mem":$BY_MEM,"recommended_max_agents":$REC}
 JSON

@@ -13,6 +13,7 @@ python3 -B tests/test_review.py
 python3 -B tests/test_demo.py
 python3 -B tests/test_demo_checker.py
 python3 -B tests/test_demo_planner.py
+python3 -B tests/test_recovery.py
 python3 -B tests/test_install.py
 python3 -B tests/test_terminal_lines.py
 pip install ruff==0.17.8 && ruff check . && ruff format --check .

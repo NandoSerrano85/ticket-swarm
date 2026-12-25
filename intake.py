@@ -322,12 +322,19 @@ def accept(sw, st, project, keys):
     why, got, found = answers(sw, sw.projects()[project], sw.home(project), keys)
     if why:
         return why
+    new = {i for k in keys if not got[k].get("done") for i in got[k].get("items") or []}
     for k in keys:
         for i in got[k].get("items") or []:
+            for b in found[i]["blocked_by"]:
+                gone = st["items"].get(f"{project}/{b}", {}).get("state") in (None, "set aside", "dropped")
+                if (gone and b not in new) or b == st["triggers"][f"{project}/{k}"].get("failed"):
+                    return f"{i} waits for {b}, which nobody will build. Plan it for a request, or take it out of blocked_by"
             e = st["items"].get(f"{project}/{i}")
             if e and e["state"] not in ("dropped", "merged", "approved"):
                 return f"{i} already exists and is {e['state']}. Use a new id"
     for k in keys:
+        failed = st["items"].get(f"{project}/{st['triggers'][f'{project}/{k}'].get('failed')}", {})
+        asked = failed.get("asked") or failed.get("from")
         t, ids = st["triggers"][f"{project}/{k}"], got[k].get("items") or []
         if got[k].get("done"):
             t.update(state="done", items=[], why=f"already on main at {got[k]['done']}")
@@ -343,6 +350,7 @@ def accept(sw, st, project, keys):
                     "hash": sw.fingerprint(found[i]),
                     "from": k,
                     "depth": t.get("depth", 0),
+                    **({"asked": asked} if asked else {}),
                 }
         t.update(state="planned" if ids else "skipped", items=ids, why=str(got[k].get("skip", ""))[:200])
         if t.get("failed"):
@@ -381,7 +389,11 @@ def step(sw, st, now, room):
                 elif c["status"] in ("blocked", "triage") and st["quota_until"] <= now:
                     sw.sh(["hermes", "kanban", "--board", p["board"], "unblock", plan["card"]])
                 continue
-            if c and c["status"] in ("done", "review"):
+            if plan["card"] in st["held"]:  # taken off the board during a usage limit
+                continue
+            # Hermes tells every worker to end by blocking for review
+            over = c and c["status"] == "blocked" and re.match(r"\W*review.required", last.get("summary") or "", re.I)
+            if c and c["status"] in ("done", "review") or over:
                 why = accept(sw, st, project, plan["keys"])
             elif not c or c["status"] in ("blocked", "triage", "archived", "scheduled") or now - plan["at"] > 4 * 3600:
                 why = "the planner stopped without a plan. Decide open questions yourself, or skip the request with a reason"
