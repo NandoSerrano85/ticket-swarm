@@ -1,0 +1,51 @@
+diff --git a/hall/summary.py b/hall/summary.py
+new file mode 100644
+index 0000000..434c89b
+--- /dev/null
++++ b/hall/summary.py
+@@ -0,0 +1,13 @@
++"""How much the rooms are used."""
++
++from collections import Counter
++
++from . import access
++
++
++def month(con, token, month):
++    """(room, number of bookings) for every room of the club, sorted by name. A month is text such as 2030-02."""
++    me = access.member(con, token)
++    used = Counter(x["room"] for x in con.execute("SELECT room, day FROM bookings") if x["day"][:7] == month)
++    rooms = con.execute("SELECT * FROM rooms WHERE club = ? ORDER BY name", (me["club"],))
++    return [(x["name"], used[x["id"]]) for x in rooms]
+diff --git a/tests/test_summary.py b/tests/test_summary.py
+new file mode 100644
+index 0000000..cd8d488
+--- /dev/null
++++ b/tests/test_summary.py
+@@ -0,0 +1,26 @@
++from hall import access, bookings, summary
++from tests.helper import TODAY, Case
++
++
++class Month(Case):
++    def setUp(self):
++        super().setUp()
++        for token, room, day in (
++            ("ben", 2, "2030-02-01"),
++            ("cem", 2, "2030-02-28"),
++            ("ben", 1, "2030-02-10"),
++            ("ben", 2, "2030-03-01"),
++            ("sue", 3, "2030-02-01"),
++        ):
++            bookings.book(self.con, token, room, day, today=TODAY)
++
++    def test_the_numbers(self):
++        self.assertEqual(summary.month(self.con, "ann", "2030-02"), [("Attic", 1), ("Bar", 2)])
++
++    def test_a_room_without_bookings_is_there_with_0(self):
++        self.assertEqual(summary.month(self.con, "ann", "2030-03"), [("Attic", 0), ("Bar", 1)])
++
++    def test_only_the_own_club(self):
++        self.assertEqual([x for x, _ in summary.month(self.con, "sue", "2030-02")], ["Boathouse"])
++        with self.assertRaises(access.Denied):
++            summary.month(self.con, None, "2030-02")

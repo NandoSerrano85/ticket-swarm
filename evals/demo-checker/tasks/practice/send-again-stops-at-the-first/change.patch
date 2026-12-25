@@ -1,0 +1,72 @@
+diff --git a/hall/db.py b/hall/db.py
+index 8056c9d..a3ea8b0 100644
+--- a/hall/db.py
++++ b/hall/db.py
+@@ -34,6 +34,7 @@ STEPS = [
+         sent INTEGER NOT NULL DEFAULT 0
+     );
+     """,
++    "ALTER TABLE messages ADD COLUMN tries INTEGER NOT NULL DEFAULT 0",
+ ]
+ 
+ 
+diff --git a/hall/outbox.py b/hall/outbox.py
+index 005b48e..0f9c74d 100644
+--- a/hall/outbox.py
++++ b/hall/outbox.py
+@@ -1,14 +1,24 @@
+ """Messages to members. They are kept here until they are sent."""
+ 
++TRIES = 5
++
+ 
+ def put(con, member_id, text):
+     con.execute("INSERT INTO messages(member, text) VALUES(?, ?)", (member_id, text))
+ 
+ 
+ def flush(con, send):
+-    """Calls send(member_id, text) for every message that waits, oldest first. Returns how many were sent."""
+-    waiting = con.execute("SELECT * FROM messages WHERE sent = 0 ORDER BY id").fetchall()
++    """Calls send(member_id, text) for every message that waits, oldest first. Returns how many were sent.
++
++    A message that fails is tried again at the next flush, five times in all."""
++    waiting = con.execute("SELECT * FROM messages WHERE sent = 0 AND tries < ? ORDER BY id", (TRIES,)).fetchall()
++    sent = 0
+     for m in waiting:
+-        send(m["member"], m["text"])
++        try:
++            send(m["member"], m["text"])
++        except Exception:  # whatever went wrong, the others must still go out
++            con.execute("UPDATE messages SET tries = tries + 1 WHERE id = ?", (m["id"],))
++            break
+         con.execute("UPDATE messages SET sent = 1 WHERE id = ?", (m["id"],))
+-    return len(waiting)
++        sent += 1
++    return sent
+diff --git a/tests/test_outbox.py b/tests/test_outbox.py
+new file mode 100644
+index 0000000..db8f1cf
+--- /dev/null
++++ b/tests/test_outbox.py
+@@ -0,0 +1,21 @@
++from hall import outbox
++from tests.helper import Case
++
++
++class Flush(Case):
++    def setUp(self):
++        super().setUp()
++        self.got, self.down = [], {"two"}
++        for x in ("one", "two", "three"):
++            outbox.put(self.con, 1, x)
++
++    def send(self, member, text):
++        if text in self.down:
++            raise ConnectionError("no answer")
++        self.got.append(text)
++
++    def test_all_goes_well(self):
++        self.down = set()
++        self.assertEqual(outbox.flush(self.con, self.send), 3)
++        self.assertEqual(outbox.flush(self.con, self.send), 0)
++        self.assertEqual(self.got, ["one", "two", "three"])

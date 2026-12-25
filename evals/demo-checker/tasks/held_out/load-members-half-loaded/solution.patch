@@ -1,0 +1,43 @@
+diff --git a/hall/members.py b/hall/members.py
+index 46cd5ac..1ba576f 100644
+--- a/hall/members.py
++++ b/hall/members.py
+@@ -11,14 +11,14 @@ from .bookings import Refused
+ def load(con, token, text):
+     """Adds everybody in a CSV text with the columns name and token, or nobody."""
+     me, rows, added = access.admin(con, token), csv.DictReader(io.StringIO(text)), 0
+-    for row in rows:
+-        name, key = (row.get("name") or "").strip(), (row.get("token") or "").strip()
+-        if not name or not key:
+-            raise Refused(f"Line {rows.line_num}: a name and a token are needed.")
+-        try:
+-            with db.write(con):
++    with db.write(con):
++        for row in rows:
++            name, key = (row.get("name") or "").strip(), (row.get("token") or "").strip()
++            if not name or not key:
++                raise Refused(f"Line {rows.line_num}: a name and a token are needed.")
++            try:
+                 con.execute("INSERT INTO members(club, name, token) VALUES(?, ?, ?)", (me["club"], name, key))
+-        except sqlite3.IntegrityError:
+-            raise Refused(f"Line {rows.line_num}: that token is in use.") from None
+-        added += 1
++            except sqlite3.IntegrityError:
++                raise Refused(f"Line {rows.line_num}: that token is in use.") from None
++            added += 1
+     return added
+diff --git a/tests/test_members.py b/tests/test_members.py
+index b4d8efc..40b3cd8 100644
+--- a/tests/test_members.py
++++ b/tests/test_members.py
+@@ -22,6 +22,10 @@ class Load(Case):
+     def test_a_token_that_is_in_use(self):
+         self.refused("name,token\nTom,sue\n", 2)
+ 
++    def test_nobody_is_added_when_one_row_is_refused(self):
++        self.refused("name,token\nTom,tom\nUna,tom\n", 3)
++        self.assertEqual(self.all("SELECT count(*) FROM members"), [(5,)])
++
+     def test_only_an_admin(self):
+         with self.assertRaises(access.Denied):
+             members.load(self.con, "ben", "name,token\nTom,tom\n")

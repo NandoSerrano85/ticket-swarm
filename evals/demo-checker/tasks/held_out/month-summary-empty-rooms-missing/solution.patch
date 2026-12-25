@@ -1,0 +1,27 @@
+diff --git a/hall/summary.py b/hall/summary.py
+index 00b769e..4bb87ca 100644
+--- a/hall/summary.py
++++ b/hall/summary.py
+@@ -8,7 +8,7 @@ def month(con, token, month):
+     me = access.member(con, token)
+     sql = """
+         SELECT name, count(bookings.id) FROM rooms
+-        JOIN bookings ON room = rooms.id AND substr(day, 1, 7) = ?
++        LEFT JOIN bookings ON room = rooms.id AND substr(day, 1, 7) = ?
+         WHERE club = ? GROUP BY rooms.id ORDER BY name
+     """
+     return [tuple(x) for x in con.execute(sql, (month, me["club"]))]
+diff --git a/tests/test_summary.py b/tests/test_summary.py
+index cff53f9..cd8d488 100644
+--- a/tests/test_summary.py
++++ b/tests/test_summary.py
+@@ -17,6 +17,9 @@ class Month(Case):
+     def test_the_numbers(self):
+         self.assertEqual(summary.month(self.con, "ann", "2030-02"), [("Attic", 1), ("Bar", 2)])
+ 
++    def test_a_room_without_bookings_is_there_with_0(self):
++        self.assertEqual(summary.month(self.con, "ann", "2030-03"), [("Attic", 0), ("Bar", 1)])
++
+     def test_only_the_own_club(self):
+         self.assertEqual([x for x, _ in summary.month(self.con, "sue", "2030-02")], ["Boathouse"])
+         with self.assertRaises(access.Denied):

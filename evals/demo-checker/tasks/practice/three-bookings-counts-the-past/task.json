@@ -1,0 +1,28 @@
+{
+  "project": "demo-checker",
+  "base": "start",
+  "kind": "check",
+  "minutes": 30,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "fail",
+  "fault": "Bookings of days that are over count too, so after three nobody can ever book again.",
+  "where": [
+    [
+      "hall/bookings.py",
+      22,
+      36
+    ]
+  ],
+  "item": {
+    "goal": "A member can have at most three bookings from today on. A fourth is refused. Bookings of days that are over do not count. The limit also holds when two requests of one member arrive at the same moment.",
+    "proof": "python3 -m unittest tests.test_limit",
+    "area": [
+      "hall/bookings.py",
+      "tests/test_limit.py"
+    ],
+    "blocked_by": [],
+    "size": "S"
+  }
+}

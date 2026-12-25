@@ -1,0 +1,42 @@
+diff --git a/hall/access.py b/hall/access.py
+index c87b318..9bf74dd 100644
+--- a/hall/access.py
++++ b/hall/access.py
+@@ -20,7 +20,7 @@ def give_token(con, member_id, today=None):
+ def member(con, token, today=None):
+     oldest = (today or date.today()) - timedelta(DAYS)
+     found = con.execute("SELECT * FROM members WHERE token = ?", (token,)).fetchone()
+-    if date.fromisoformat(found["token_day"] or "0001-01-01") < oldest:
++    if not found or not found["token_day"] or date.fromisoformat(found["token_day"]) < oldest:
+         raise Denied("Sign in first.")
+     return found
+ 
+diff --git a/tests/test_hall.py b/tests/test_hall.py
+index ee8c433..25ff708 100644
+--- a/tests/test_hall.py
++++ b/tests/test_hall.py
+@@ -16,9 +16,9 @@ class Hall(Case):
+ 
+     def test_only_with_a_valid_token(self):
+         for token in (None, "", "nobody"):
+-            with self.assertRaises((access.Denied, TypeError)):
++            with self.assertRaises(access.Denied):
+                 bookings.mine(self.con, token)
+-            with self.assertRaises((access.Denied, TypeError)):
++            with self.assertRaises(access.Denied):
+                 self.book(token, 1, "2030-02-01")
+ 
+     def test_what_is_refused(self):
+diff --git a/tests/test_tokens.py b/tests/test_tokens.py
+index 8aa8c8c..efaf9c0 100644
+--- a/tests/test_tokens.py
++++ b/tests/test_tokens.py
+@@ -24,3 +24,8 @@ class Tokens(Case):
+         self.con.execute("UPDATE members SET token_day = NULL")
+         with self.assertRaises(access.Denied):
+             access.member(self.con, "ann")
++
++    def test_a_token_that_nobody_has(self):
++        for token in (None, "", "nobody"):
++            with self.assertRaises(access.Denied):
++                access.member(self.con, token)

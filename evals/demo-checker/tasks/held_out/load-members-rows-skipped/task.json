@@ -1,0 +1,28 @@
+{
+  "project": "demo-checker",
+  "base": "start",
+  "kind": "check",
+  "minutes": 30,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "fail",
+  "fault": "A row without a name or a token is skipped, and nobody is told.",
+  "where": [
+    [
+      "hall/members.py",
+      11,
+      24
+    ]
+  ],
+  "item": {
+    "goal": "`members.load(con, token, text)`: an admin adds members to their own club from CSV text whose first line is `name,token`. It returns how many were added. They are not admins. All of them are added or nobody is: a row without a name or a token, or with a token that is in use, is refused, and the text of `Refused` starts with the line, such as `Line 3:`. The first line of the text is line 1.",
+    "proof": "python3 -m unittest tests.test_members",
+    "area": [
+      "hall/members.py",
+      "tests/test_members.py"
+    ],
+    "blocked_by": [],
+    "size": "S"
+  }
+}

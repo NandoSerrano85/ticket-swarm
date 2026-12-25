@@ -1,0 +1,97 @@
+diff --git a/hall/access.py b/hall/access.py
+index 2f587e8..e744ae7 100644
+--- a/hall/access.py
++++ b/hall/access.py
+@@ -1,19 +1,32 @@
+ """Who is signed in, and what they may do."""
+ 
++import secrets
++from datetime import date, timedelta
++
++DAYS = 30  # so long does a token work
++
+ 
+ class Denied(Exception):
+     """Not signed in, or not allowed."""
+ 
+ 
+-def member(con, token):
++def give_token(con, member_id, today=None):
++    token = secrets.token_urlsafe(24)
++    values = (token, (today or date.today()).isoformat(), member_id)
++    con.execute("UPDATE members SET token = ?, token_day = ? WHERE id = ?", values)
++    return token
++
++
++def member(con, token, today=None):
++    oldest = (today or date.today()) - timedelta(DAYS)
+     found = con.execute("SELECT * FROM members WHERE token = ?", (token,)).fetchone()
+-    if not found:
++    if not found or (found["token_day"] and date.fromisoformat(found["token_day"]) < oldest):
+         raise Denied("Sign in first.")
+     return found
+ 
+ 
+-def admin(con, token):
+-    me = member(con, token)
++def admin(con, token, today=None):
++    me = member(con, token, today)
+     if not me["admin"]:
+         raise Denied("Only an admin can do this.")
+     return me
+diff --git a/hall/db.py b/hall/db.py
+index 8056c9d..968d76c 100644
+--- a/hall/db.py
++++ b/hall/db.py
+@@ -34,6 +34,7 @@ STEPS = [
+         sent INTEGER NOT NULL DEFAULT 0
+     );
+     """,
++    "ALTER TABLE members ADD COLUMN token_day TEXT",
+ ]
+ 
+ 
+diff --git a/tests/helper.py b/tests/helper.py
+index c8cb09c..501cd49 100644
+--- a/tests/helper.py
++++ b/tests/helper.py
+@@ -24,6 +24,7 @@ class Case(unittest.TestCase):
+             INSERT INTO members(id, club, name, admin, token) VALUES
+                 (1, 1, 'Ann', 1, 'ann'), (2, 1, 'Ben', 0, 'ben'), (3, 1, 'Cem', 0, 'cem'),
+                 (4, 2, 'Rob', 1, 'rob'), (5, 2, 'Sue', 0, 'sue');
++            UPDATE members SET token_day = date('now', 'localtime');
+             INSERT INTO rooms(id, club, name) VALUES(1, 1, 'Attic'), (2, 1, 'Bar'), (3, 2, 'Boathouse');
+         """)
+ 
+diff --git a/tests/test_tokens.py b/tests/test_tokens.py
+new file mode 100644
+index 0000000..c5ff6cf
+--- /dev/null
++++ b/tests/test_tokens.py
+@@ -0,0 +1,26 @@
++from datetime import date
++
++from hall import access
++from tests.helper import Case
++
++
++class Tokens(Case):
++    def test_thirty_days_and_no_longer(self):
++        token = access.give_token(self.con, 1, date(2030, 1, 1))
++        for today in (date(2030, 1, 1), date(2030, 1, 31)):
++            self.assertEqual(access.member(self.con, token, today)["name"], "Ann")
++            self.assertEqual(access.admin(self.con, token, today)["name"], "Ann")
++        for check in (access.member, access.admin):
++            with self.assertRaises(access.Denied):
++                check(self.con, token, date(2030, 2, 1))
++
++    def test_a_new_token_takes_the_place_of_the_old_one(self):
++        first, second = access.give_token(self.con, 2), access.give_token(self.con, 2)
++        self.assertNotEqual(first, second)
++        self.assertGreaterEqual(len(second), 20)
++        self.assertEqual(access.member(self.con, second)["name"], "Ben")
++
++    def test_a_token_that_nobody_has(self):
++        for token in (None, "", "nobody"):
++            with self.assertRaises(access.Denied):
++                access.member(self.con, token)
