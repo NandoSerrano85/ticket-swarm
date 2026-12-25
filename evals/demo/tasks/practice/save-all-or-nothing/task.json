@@ -1,0 +1,19 @@
+{
+  "project": "demo",
+  "base": "start",
+  "kind": "build",
+  "minutes": 30,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "item": {
+    "goal": "`store.save(path, shed)` must never leave a broken data file. Today it empties the file first, so a full disk or a value that JSON cannot hold loses everything. When saving fails, it must still raise the error, the old file must be exactly as it was, and no extra file may be left in its folder. A save that works also leaves no extra file.",
+    "proof": "python3 -m unittest tests.test_store",
+    "area": [
+      "toolshed/store.py",
+      "tests/test_store.py"
+    ],
+    "blocked_by": [],
+    "size": "S"
+  }
+}

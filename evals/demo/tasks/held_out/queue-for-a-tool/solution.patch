@@ -1,0 +1,75 @@
+diff --git a/README.md b/README.md
+index a282734..81f44f0 100644
+--- a/README.md
++++ b/README.md
+@@ -5,6 +5,7 @@ A small lending shed for a street: members borrow tools for 14 days. It needs Py
+ ```bash
+ python3 -m toolshed add Ladder 4500          # the price in cents
+ python3 -m toolshed lend Ladder Ann
++python3 -m toolshed wait Ladder Ben          # get in line for a tool that is out
+ python3 -m toolshed list
+ python3 -m toolshed mine Ann                 # what one member has
+ python3 -m toolshed late
+diff --git a/toolshed/__main__.py b/toolshed/__main__.py
+index e4c1647..3079e72 100644
+--- a/toolshed/__main__.py
++++ b/toolshed/__main__.py
+@@ -16,6 +16,7 @@ def parser():
+     for name, words in (
+         ("add", ["tool", "price"]),
+         ("lend", ["tool", "member"]),
++        ("wait", ["tool", "member"]),
+         ("back", ["tool"]),
+         ("mine", ["member"]),
+         ("list", []),
+@@ -39,6 +40,8 @@ def run(shed, a):
+         return [f"Added {a.tool}."]
+     if a.do == "lend":
+         return [f"Due {loans.lend(shed, a.tool, a.member, a.today)['due']}."]
++    if a.do == "wait":
++        return [f"Place {loans.wait(shed, a.tool, a.member)}."]
+     if a.do == "back":
+         fee = loans.give_back(shed, a.tool, a.today)
+         return [f"Late fee: {dollars(fee)}" if fee else "Thank you."]
+@@ -59,7 +62,7 @@ def main(argv=None):
+     except loans.Refused as x:
+         print(x, file=sys.stderr)
+         return 1
+-    if a.do in ("add", "lend", "back"):
++    if a.do in ("add", "lend", "wait", "back"):
+         store.save(a.file, shed)
+     print("\n".join(lines))
+     return 0
+diff --git a/toolshed/loans.py b/toolshed/loans.py
+index 86144ca..daf8300 100644
+--- a/toolshed/loans.py
++++ b/toolshed/loans.py
+@@ -24,11 +24,28 @@ def find(shed, tool):
+ def lend(shed, tool, member, today):
+     if find(shed, tool):
+         raise Refused(f"{tool} is out.")
++    line = shed.get("line", {}).get(tool, [])
++    if line and line[0].lower() != member.lower():
++        raise Refused(f"{len(line)} in line for {tool}. It is kept for the first.")
++    del line[:1]
+     loan = {"tool": tool, "member": member, "due": (today + timedelta(DAYS)).isoformat()}
+     shed["loans"].append(loan)
+     return loan
+ 
+ 
++def wait(shed, tool, member):
++    """Puts a member in line for a tool and returns their place."""
++    loan, line = find(shed, tool), shed.setdefault("line", {}).setdefault(tool, [])
++    if not loan and not line:
++        raise Refused(f"{tool} is in. You can borrow it now.")
++    if loan and loan["member"].lower() == member.lower():
++        raise Refused(f"{member} has {tool}.")
++    if member.lower() in [x.lower() for x in line]:
++        raise Refused(f"{member} is in line already.")
++    line.append(member)
++    return len(line)
++
++
+ def give_back(shed, tool, today):
+     """Ends the loan and returns the late fee in cents."""
+     loan = find(shed, tool)

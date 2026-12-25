@@ -2,6 +2,30 @@
 
 This page is the how-to. The reasoning is in [evals.md](evals.md).
 
+## Try it with the demo
+
+`evals/demo` has a small invented app, a lending shed for tools, and ten tasks for the builder. No code of yours is needed.
+
+```bash
+swarm exam demo              # adds the project "demo", which is off, and its tasks
+swarm exam check practice    # proves the tasks are fair, with no AI
+swarm exam check held_out
+swarm resume                 # accepts the new tasks
+swarm pause
+swarm exam run demo          # 30 runs with your bots and your model quota
+swarm exam results demo
+```
+
+Eight tasks ask for a change: three wrong results, two new commands, a data file that must survive a full disk, checks on input, and a waiting line. In two the right answer is to stop: one is already done, and one cannot be done in the files it allows. Six are in `practice` and four in `held_out`.
+
+- **It is public, so nothing in it is secret.** A model may have seen it. Use it to learn how exams work and to compare setups. Only tasks from your own repo tell you about your own work.
+- `swarm exam check` cannot prove that stopping is right. For these two tasks `tests/test_demo.py` does. It also shows that 23 changes that only look right do not pass.
+- No bot of this swarm has a published score on it yet.
+- **It may be too easy to compare good setups.** One fresh agent that is not part of the swarm got only the goals and solved all eight, once each. So the goals say enough, but where everything passes, nothing shows which setup is better.
+- To remove it, move `projects/demo` and its ten folders in `evals/tasks` away, then run `swarm resume`.
+
+## Make your own
+
 An exam task is one real, finished ticket: the repo as it was before the work, and tests the bot never sees.
 
 ```

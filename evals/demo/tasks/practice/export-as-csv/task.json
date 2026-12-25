@@ -1,0 +1,21 @@
+{
+  "project": "demo",
+  "base": "start",
+  "kind": "build",
+  "minutes": 30,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "item": {
+    "goal": "New command `export`: it prints all tools as CSV. The first row is `tool,price,member,due`. Then comes one row for each tool, in the order of `list`. The price is in dollars with two decimals and without the dollar sign, such as `45.00`. `member` and `due` are empty for a tool that is in. Any name must come back unchanged when a CSV reader reads the output, also a name with commas, quotes or a line break.",
+    "proof": "python3 -m unittest tests.test_export",
+    "area": [
+      "toolshed/export.py",
+      "toolshed/__main__.py",
+      "README.md",
+      "tests/test_export.py"
+    ],
+    "blocked_by": [],
+    "size": "S"
+  }
+}

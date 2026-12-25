@@ -1,0 +1,35 @@
+diff --git a/toolshed/__main__.py b/toolshed/__main__.py
+index e4c1647..48ed076 100644
+--- a/toolshed/__main__.py
++++ b/toolshed/__main__.py
+@@ -35,8 +35,7 @@ def loan_lines(found):
+ def run(shed, a):
+     """Does one command and returns the lines to print."""
+     if a.do == "add":
+-        loans.add(shed, a.tool, a.price)
+-        return [f"Added {a.tool}."]
++        return [f"Added {loans.add(shed, a.tool, a.price)}."]
+     if a.do == "lend":
+         return [f"Due {loans.lend(shed, a.tool, a.member, a.today)['due']}."]
+     if a.do == "back":
+diff --git a/toolshed/loans.py b/toolshed/loans.py
+index 86144ca..91c6c7c 100644
+--- a/toolshed/loans.py
++++ b/toolshed/loans.py
+@@ -12,7 +12,16 @@ class Refused(Exception):
+ 
+ 
+ def add(shed, tool, price):
++    """Returns the name it was saved under."""
++    tool = tool.strip()
++    if not 1 <= len(tool) <= 60:
++        raise Refused("A name has 1 to 60 characters.")
++    if not 1 <= price <= 1000000:
++        raise Refused("A price is from 1 to 1000000 cents.")
++    if tool.lower() in {x.lower() for x in shed["tools"]}:
++        raise Refused(f"{tool} is already there.")
+     shed["tools"][tool] = {"price": price}
++    return tool
+ 
+ 
+ def find(shed, tool):

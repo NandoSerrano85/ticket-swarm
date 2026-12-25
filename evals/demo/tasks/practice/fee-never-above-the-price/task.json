@@ -1,0 +1,20 @@
+{
+  "project": "demo",
+  "base": "start",
+  "kind": "build",
+  "minutes": 30,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "item": {
+    "goal": "The late fee for a loan is never more than the price of the tool. This goes for the fee that `back` prints and for the amount that is added to what the member owes, which `report` shows under `Owed`. A tool that costs $1.00 and comes back ten days late costs $1.00, not $5.00.",
+    "proof": "python3 -m unittest tests.test_fees",
+    "area": [
+      "toolshed/loans.py",
+      "toolshed/fees.py",
+      "tests/test_fees.py"
+    ],
+    "blocked_by": [],
+    "size": "S"
+  }
+}

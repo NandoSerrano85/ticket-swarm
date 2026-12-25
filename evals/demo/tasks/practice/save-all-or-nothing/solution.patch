@@ -1,0 +1,29 @@
+diff --git a/toolshed/store.py b/toolshed/store.py
+index bf7c72f..612541b 100644
+--- a/toolshed/store.py
++++ b/toolshed/store.py
+@@ -1,6 +1,8 @@
+ """The data: one JSON file with the tools, the open loans and what each member owes."""
+ 
+ import json
++import os
++import tempfile
+ from pathlib import Path
+ 
+ 
+@@ -11,5 +13,13 @@ def load(path):
+ 
+ 
+ def save(path, shed):
+-    with open(path, "w") as f:
+-        json.dump(shed, f, indent=1, sort_keys=True)
++    """Writes a new file beside the old one and then swaps them, so a save that fails changes nothing."""
++    text = json.dumps(shed, indent=1, sort_keys=True)
++    fd, new = tempfile.mkstemp(dir=Path(path).resolve().parent)
++    try:
++        with open(fd, "w") as f:
++            f.write(text)
++        os.replace(new, path)
++    except BaseException:
++        os.unlink(new)
++        raise
