@@ -655,6 +655,7 @@ class Exams(Loop):
         self.tasks()
         for f in SRC.parent.glob("*.py"):
             shutil.copy2(f, self.s.ROOT / f.name)
+        (self.d / "kanban/boards/swarm-exam").mkdir(parents=True)  # else it asks the real Hermes for one, if there is one
         go = self.d / "go"  # the exam waits for this file, so a slow machine changes nothing
         with open(self.s.ROOT / "trial.py", "a") as f:
             f.write(
