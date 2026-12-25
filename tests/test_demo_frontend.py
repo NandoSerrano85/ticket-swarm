@@ -371,6 +371,48 @@ class Cards(Frontend):
             self.exam("run", "demo-frontend", "--plain")
         self.assertTrue(someone.is_dir())
 
+    def test_a_copy_left_by_a_killed_run_is_never_used(self):
+        """It may be older than today's skills, or hold the skill after all."""
+        old = self.d / "profiles/builder-trial"
+        old.mkdir()
+        (old / self.s.trial.MARK).touch()
+        (old / "config.yaml").write_text(f"skills:\n  external_dirs:\n    - {self.s.ROOT}/skills\n")
+        (old / "left.txt").write_text("from last time")
+        seen = []
+        self.bot = lambda wd: seen.append(
+            (
+                self.cards[-1][2],
+                (old / "left.txt").exists(),
+                str(self.s.ROOT / "skills") in (old / "config.yaml").read_text(),
+            )
+        )
+        self.exam("run", "demo-frontend", "--set", "practice", "--tasks", "1", "--runs", "1", "--plain")
+        self.assertEqual(seen, [("builder-trial", False, False)])
+        self.assertFalse(old.exists())
+
+    def test_a_copy_that_cannot_be_removed_is_named_and_the_exam_still_ends(self):
+        real, calls = self.s.trial.drop_trials, []
+
+        def drop(sw):
+            calls.append(1)
+            if len(calls) == 2:  # the one after the run
+                raise OSError("Permission denied")
+            real(sw)
+
+        self.addCleanup(setattr, self.s.trial, "drop_trials", real)
+        self.s.trial.drop_trials = drop
+        self.bot = lambda wd: None
+        said = self.exam("run", "demo-frontend", "--set", "practice", "--tasks", "1", "--runs", "1", "--plain")
+        self.assertIn(f"Could not remove {self.d / 'profiles/builder-trial'}", said)
+        self.assertIn("Permission denied", said)
+        self.assertEqual(len(self.x.rows(self.s, "demo-frontend")), 1)  # the run itself is saved
+        self.assertEqual((self.s.ROOT / "jobs/exam.pid").read_text(), "")
+        self.s.trial.drop_trials = real
+        self.exam(
+            "run", "demo-frontend", "--set", "practice", "--tasks", "2", "--runs", "1", "--plain"
+        )  # the next run removes it
+        self.assertEqual(list((self.d / "profiles").glob("*-trial")), [])
+
     def test_plain_runs_are_a_version_of_their_own_and_can_be_compared(self):
         self.bot = lambda wd: None
         self.exam("run", "demo-frontend", "--set", "practice", "--runs", "1", "--plain")
@@ -385,6 +427,42 @@ class Cards(Frontend):
         self.assertIn("  practice: ", self.exam("compare", "demo-frontend", "plain-" + ver, ver))
         self.exam("run", "demo-frontend", "--set", "practice", "--runs", "1", "--plain")  # nothing is run twice
         self.assertEqual(len(self.x.rows(self.s, "demo-frontend")), 6)
+
+    def test_compare_says_when_the_tasks_are_too_easy_to_tell_two_versions_apart(self):
+        """Where both pass everything, 'no improvement' reads as if the skill did nothing. Nothing was measured."""
+        f = self.s.home("demo-frontend") / "eval/results/runs.jsonl"
+        f.parent.mkdir(parents=True, exist_ok=True)
+
+        def save(passes):
+            rows = [
+                {
+                    "version": v,
+                    "set": s,
+                    "task": f"{s}-{n}",
+                    "kind": "build",
+                    "run": 1,
+                    "ok": ok,
+                    "minutes": 1,
+                    "tokens": 9,
+                }
+                for v, oks in passes.items()
+                for s in ("practice", "held_out")
+                for n, ok in enumerate(oks)
+            ]
+            f.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+        save({"plain-v": [True] * 3, "v": [True] * 3})
+        said = self.exam("compare", "demo-frontend", "plain-v", "v")
+        self.assertIn("Both passed every run", said)
+        self.assertIn("too easy", said)
+        self.assertIn("REJECT: no improvement", said)  # the verdict itself is as before
+        save({"plain-v": [True, False, True], "v": [True] * 3})
+        self.assertNotIn("too easy", self.exam("compare", "demo-frontend", "plain-v", "v"))
+        save({"plain-v": [False] * 3, "v": [False] * 3})
+        said = self.exam("compare", "demo-frontend", "plain-v", "v")
+        self.assertIn("Both failed every run", said)
+        self.assertIn("too hard", said)
+        self.assertNotIn("too easy", said)
 
 
 class Grading(Frontend):

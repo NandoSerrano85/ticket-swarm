@@ -53,7 +53,11 @@ jobs:
           python -B tests/fresh.py ${{ matrix.order }}
           if [ -e /tmp/hermes.calls ]; then echo "a test called the real hermes:"; cat /tmp/hermes.calls; exit 1; fi
   browser:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]  # the bots run on the owner's Mac, so the browser grader is tried there too
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
