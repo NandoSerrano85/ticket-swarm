@@ -160,8 +160,9 @@ def drop_trials(sw):
             shutil.rmtree(d)
 
 
-def copy_bot(sw, bot, change):
-    """A throwaway copy of a bot with the change in it. The real bots are never touched for a test."""
+def copy_bot(sw, bot, change=None, without=()):
+    """A throwaway copy of a bot with the change in it, or one that cannot find the skills in `without`.
+    The real bots are never touched for a test."""
     old, to = sw.HERMES / "profiles" / bot, sw.HERMES / "profiles" / f"{bot}-trial"
     if to.exists():
         raise RuntimeError(f"{to} already exists and is not ours")
@@ -172,12 +173,16 @@ def copy_bot(sw, bot, change):
             shutil.copy2(old / f, to / f)
     if (old / "skills").is_dir():
         shutil.copytree(old / "skills", to / "skills", symlinks=True)
-    file = change["file"]
+    file = change["file"] if change else "skills/"
     if not file.startswith("skills/"):
         write(to / ("config.yaml" if file.endswith("/model") else "SOUL.md"), file, change["after"])
         return to.name
     shutil.copytree(sw.ROOT / "skills", to / "shared/skills")
-    write(to / "shared" / file, file, change["after"])
+    for skill in without:
+        for d in (to / "shared/skills", to / "skills"):
+            shutil.rmtree(d / skill, ignore_errors=True)
+    if change:
+        write(to / "shared" / file, file, change["after"])
     text = (to / "config.yaml").read_text()
     if str(sw.ROOT / "skills") not in text:
         raise RuntimeError(f"the {bot} does not read its skills from {sw.ROOT}/skills")

@@ -75,7 +75,7 @@ For the officer:
 ### 5. Frontend exam
 Does the [frontend](frontend.md) work make better screens? Same tasks with and without the skills.
 
-- [ ] Six screen tasks with planted traps: a dialog that loses focus, a table on a phone, an error nobody hears, a heavy chart, very long names, and a new screen with only a brief
+- [x] Six screen tasks with planted traps: a dialog that loses focus, a table on a phone, an error nobody hears, a heavy chart, very long names, and a new screen with only a brief. They are [built](exams.md#test-the-screens), and `swarm exam run demo-frontend --plain` runs them without the skill. No bot of this swarm has run them yet. In a trial, fresh agents on a strong model passed all six with and without it, so harder screens may be needed to show a difference
 - [ ] The checker is scored on faults the browser check cannot see
 - [ ] People who do not know which is which compare the screens for the design question
 - [ ] Results published, even if the skills make no difference
