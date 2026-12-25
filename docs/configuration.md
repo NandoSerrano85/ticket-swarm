@@ -24,6 +24,7 @@ Each project lives in `~/.hermes/swarm/projects/<name>/`. After changing a file 
 | `review` | `true`: a person merges. `false`: code merges |
 | `code_review` | `true`: a separate bot [reads every change with fresh eyes](#code-review-with-fresh-eyes) before the checker. Off if not set |
 | `merge` | `squash`, `merge` or `rebase` |
+| `ignore_unpaid_checks` | `true`: with `"review": false`, the swarm merges although GitHub [did not run a check because of billing](#checks-that-github-did-not-run). Off if not set |
 | `max_builders` | most items at once for this project (4 if not set). `swarm parallel <n>` sets the most for all projects together |
 | `local` | `true` for a repo with a plain git remote and no GitHub. It is merged automatically |
 | `security_audit` | weekly audit by the officer |
@@ -65,6 +66,28 @@ Every 10 minutes the swarm looks at its open pull requests, and does this by its
 - **You want a change:** start a comment or review with `/swarm`, for example `/swarm use the other date format`. A review that requests changes works too. Your line comments go with it. Only people in `authors` are listened to, or the repo's owner if there is no GitHub source.
 
 After three rounds, or once anyone else pushes to the branch, it is left to you. What you write while a fix is being made is read after it. The pull request's text is brought up to date with each fix. If you edit that text yourself, the swarm never touches it again, so it then no longer shows the newest verdicts.
+
+### Checks that GitHub did not run
+
+When payments on your GitHub account have failed, or its spending limit is reached, GitHub starts no job. Each check then reads as failed, with a note that begins "The job was not started because recent account payments have failed or your spending limit needs to be increased" [34]. No change to the code can fix that.
+
+- **No builder is called for it,** and it uses up none of the three rounds. You are told once a day for each project, with the names of the checks.
+- **Everything else goes on.** Your `/swarm` comments, conflicts with main and checks that really fail are handled as before. A real failure next to an unpaid check is still fixed.
+- **Only a job that never started counts.** The note must be there, and the job must have no step. A job that ran can write any note, so its word is not taken. If GitHub cannot be asked, the check is a failure like any other.
+- **The swarm does not merge past such a check.** With `"review": false` it tells you, leaves the pull request open for you, and pauses the project for a day, because the next item would end the same way. No builder gets a second attempt for it. If you want it to merge all the same, set `"ignore_unpaid_checks": true`. The item's own proof and the project's checks have still passed on your computer, a check that really fails still stops the merge, and a check your repo requires is still enforced by GitHub.
+- A failed check from another service, such as a secret scanner, is a real failure. Only GitHub's own jobs are asked about.
+
+This was tested with a fake `gh` only. Nobody has run it against a real job that GitHub did not start. To see what GitHub says about one of yours, take the number at the end of the failed job's address:
+
+```bash
+gh api repos/OWNER/REPO/check-runs/JOB/annotations
+```
+
+```bash
+gh api repos/OWNER/REPO/actions/jobs/JOB --jq .steps
+```
+
+The first must show the note, and the second must print `[]`.
 
 ## Tokens
 
