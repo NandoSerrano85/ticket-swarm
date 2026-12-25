@@ -1,0 +1,28 @@
+{
+  "project": "demo-checker",
+  "base": "start",
+  "kind": "check",
+  "minutes": 30,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "fail",
+  "fault": "An admin can cancel the bookings of every club.",
+  "where": [
+    [
+      "hall/bookings.py",
+      34,
+      46
+    ]
+  ],
+  "item": {
+    "goal": "An admin can cancel any booking of their own club with `bookings.cancel`. The member who made the booking then gets the message `Ann cancelled your booking of Attic on 2030-02-01.` through `hall/outbox.py`. Cancelling your own booking sends no message. If the message cannot be stored, the error is raised and the booking stays.",
+    "proof": "python3 -m unittest tests.test_cancel",
+    "area": [
+      "hall/bookings.py",
+      "tests/test_cancel.py"
+    ],
+    "blocked_by": [],
+    "size": "S"
+  }
+}

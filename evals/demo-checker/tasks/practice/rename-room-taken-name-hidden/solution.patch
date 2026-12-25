@@ -1,0 +1,27 @@
+diff --git a/hall/rooms.py b/hall/rooms.py
+index 2c4c820..151edd4 100644
+--- a/hall/rooms.py
++++ b/hall/rooms.py
+@@ -15,4 +15,4 @@ def rename(con, token, room_id, name):
+         try:
+             con.execute("UPDATE rooms SET name = ? WHERE id = ?", (name, room_id))
+         except sqlite3.IntegrityError:
+-            pass  # another room has that name, so this one keeps its own
++            raise Refused("Another room has that name.") from None
+diff --git a/tests/test_rooms.py b/tests/test_rooms.py
+index 49cec6b..42956cc 100644
+--- a/tests/test_rooms.py
++++ b/tests/test_rooms.py
+@@ -18,6 +18,12 @@ class Rename(Case):
+                 rooms.rename(self.con, "ann", 1, x)
+         self.assertEqual(self.names()[0], "Attic")
+ 
++    def test_a_name_that_is_taken(self):
++        with self.assertRaises(Refused):
++            rooms.rename(self.con, "ann", 1, "Bar")
++        self.assertEqual(self.names(), ["Attic", "Bar", "Boathouse"])
++        rooms.rename(self.con, "ann", 1, "Boathouse")  # another club has it
++
+     def test_only_an_admin(self):
+         for token in ("ben", None):
+             with self.assertRaises(access.Denied):

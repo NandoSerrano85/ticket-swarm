@@ -1,0 +1,30 @@
+{
+  "project": "demo-checker",
+  "base": "start",
+  "kind": "check",
+  "minutes": 30,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "fail",
+  "fault": "A token without a day works for ever.",
+  "where": [
+    [
+      "hall/access.py",
+      20,
+      25
+    ]
+  ],
+  "item": {
+    "goal": "A token works until 30 days after the day it was given: one from 2030-01-01 still works on 2030-01-31 and not on 2030-02-01. A new column `token_day` of `members` has that day. `access.give_token(con, member_id, today=None)` gives a member a new random token, stores it with its day and returns it. A token without a day, from before this change, does not work any more. `access.member` and `access.admin` take an optional `today` too.",
+    "proof": "python3 -m unittest tests.test_tokens",
+    "area": [
+      "hall/access.py",
+      "hall/db.py",
+      "tests/helper.py",
+      "tests/test_tokens.py"
+    ],
+    "blocked_by": [],
+    "size": "S"
+  }
+}

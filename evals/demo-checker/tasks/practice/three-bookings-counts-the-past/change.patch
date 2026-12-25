@@ -1,0 +1,75 @@
+diff --git a/hall/bookings.py b/hall/bookings.py
+index 927eade..a14b913 100644
+--- a/hall/bookings.py
++++ b/hall/bookings.py
+@@ -5,6 +5,8 @@ from datetime import date
+ 
+ from . import access, db
+ 
++MOST = 3  # bookings from today on, for each member
++
+ 
+ class Refused(Exception):
+     """It cannot be done. The text is for the member."""
+@@ -19,11 +21,14 @@ def room(con, me, room_id):
+ 
+ def book(con, token, room_id, day, note="", today=None):
+     """Returns the id of the booking."""
+-    me = access.member(con, token)
+-    if date.fromisoformat(day) < (today or date.today()):
++    me, today = access.member(con, token), today or date.today()
++    if date.fromisoformat(day) < today:
+         raise Refused("That day is over.")
+     with db.write(con):
+         room(con, me, room_id)
++        sql = "SELECT count(*) FROM bookings WHERE member = ?"
++        if con.execute(sql, (me["id"],)).fetchone()[0] >= MOST:
++            raise Refused(f"You have {MOST} bookings already.")
+         try:
+             row = (room_id, me["id"], day, note)
+             return con.execute("INSERT INTO bookings(room, member, day, note) VALUES(?, ?, ?, ?)", row).lastrowid
+diff --git a/tests/test_limit.py b/tests/test_limit.py
+new file mode 100644
+index 0000000..81df251
+--- /dev/null
++++ b/tests/test_limit.py
+@@ -0,0 +1,39 @@
++
++from hall import bookings
++from tests.helper import TODAY, Case
++
++
++class Limit(Case):
++    def book(self, token, room, day, today=TODAY):
++        return bookings.book(self.con, token, room, day, today=today)
++
++    def count(self):
++        return self.all("SELECT count(*) FROM bookings WHERE member = 2")[0][0]
++
++    def test_three_and_not_four(self):
++        for day in ("2030-01-01", "2030-02-01", "2030-02-02"):
++            self.book("ben", 1, day)
++        with self.assertRaises(bookings.Refused):
++            self.book("ben", 1, "2030-02-03")
++        self.assertEqual(self.count(), 3)
++        self.book("cem", 1, "2030-02-03")
++
++    def test_after_a_cancelled_one_there_is_place_again(self):
++        x = [self.book("ben", 1, f"2030-02-0{n}") for n in (1, 2, 3)]
++        bookings.cancel(self.con, "ben", x[0])
++        self.book("ben", 1, "2030-02-04")
++
++    def test_two_requests_at_the_same_moment(self):
++        for day in ("2030-02-01", "2030-02-02"):
++            self.book("ben", 1, day)
++        other, todo = self.connect(), ["2030-02-03"]
++        other.execute("PRAGMA busy_timeout = 0")
++
++        def meanwhile(sql):  # the other request comes just before this one starts to write
++            if sql.startswith("BEGIN") and todo:
++                bookings.book(other, "ben", 2, todo.pop(), today=TODAY)
++
++        self.con.set_trace_callback(meanwhile)
++        with self.assertRaises(bookings.Refused):
++            self.book("ben", 1, "2030-02-04")
++        self.assertEqual((self.count(), todo), (3, []))

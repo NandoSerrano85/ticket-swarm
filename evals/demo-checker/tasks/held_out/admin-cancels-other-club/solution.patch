@@ -1,0 +1,29 @@
+diff --git a/hall/bookings.py b/hall/bookings.py
+index a723314..a03699e 100644
+--- a/hall/bookings.py
++++ b/hall/bookings.py
+@@ -38,7 +38,7 @@ def cancel(con, token, booking_id):
+         sql = "SELECT bookings.*, name, club FROM bookings JOIN rooms ON rooms.id = room WHERE bookings.id = ?"
+         found = con.execute(sql, (booking_id,)).fetchone()
+         own = found and found["member"] == me["id"]
+-        if not own and not (found and me["admin"]):
++        if not own and not (found and me["admin"] and found["club"] == me["club"]):
+             raise Refused("You have no such booking.")
+         con.execute("DELETE FROM bookings WHERE id = ?", (booking_id,))
+         if not own:
+diff --git a/tests/test_cancel.py b/tests/test_cancel.py
+index 2f8c473..7beea30 100644
+--- a/tests/test_cancel.py
++++ b/tests/test_cancel.py
+@@ -28,6 +28,11 @@ class Cancel(Case):
+         self.assertEqual(self.all("SELECT count(*) FROM bookings"), [(1,)])
+         self.assertEqual(self.all("SELECT * FROM messages"), [])
+ 
++    def test_the_admin_of_another_club_cannot(self):
++        with self.assertRaises(bookings.Refused):
++            bookings.cancel(self.con, "rob", self.x)
++        self.assertEqual(self.all("SELECT count(*) FROM bookings"), [(1,)])
++
+     def test_without_its_message_nothing_is_cancelled(self):
+         self.con.execute("CREATE TRIGGER full BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'full'); END")
+         with self.assertRaises(sqlite3.Error):

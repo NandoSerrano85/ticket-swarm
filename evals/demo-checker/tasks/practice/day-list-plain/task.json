@@ -1,0 +1,20 @@
+{
+  "project": "demo-checker",
+  "base": "start",
+  "kind": "check",
+  "minutes": 30,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "pass",
+  "item": {
+    "goal": "`bookings.on_day(con, token, day)` returns the bookings of the member's own club on that day as a list of `(room name, member name, note)`, sorted by the name of the room.",
+    "proof": "python3 -m unittest tests.test_on_day",
+    "area": [
+      "hall/bookings.py",
+      "tests/test_on_day.py"
+    ],
+    "blocked_by": [],
+    "size": "S"
+  }
+}

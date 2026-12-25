@@ -1,0 +1,18 @@
+diff --git a/tests/test_summary.py b/tests/test_summary.py
+index 8b8e69e..cd8d488 100644
+--- a/tests/test_summary.py
++++ b/tests/test_summary.py
+@@ -15,9 +15,10 @@ class Month(Case):
+             bookings.book(self.con, token, room, day, today=TODAY)
+ 
+     def test_the_numbers(self):
+-        got = summary.month(self.con, "ann", "2030-02")
+-        self.assertEqual([name for name, _ in got], ["Attic", "Bar"])
+-        self.assertTrue(all(isinstance(number, int) for _, number in got))
++        self.assertEqual(summary.month(self.con, "ann", "2030-02"), [("Attic", 1), ("Bar", 2)])
++
++    def test_a_room_without_bookings_is_there_with_0(self):
++        self.assertEqual(summary.month(self.con, "ann", "2030-03"), [("Attic", 0), ("Bar", 1)])
+ 
+     def test_only_the_own_club(self):
+         self.assertEqual([x for x, _ in summary.month(self.con, "sue", "2030-02")], ["Boathouse"])

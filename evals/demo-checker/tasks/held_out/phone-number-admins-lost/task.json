@@ -1,0 +1,29 @@
+{
+  "project": "demo-checker",
+  "base": "start",
+  "kind": "check",
+  "minutes": 30,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "fail",
+  "fault": "The step does not copy who is an admin, so every admin loses that.",
+  "where": [
+    [
+      "hall/db.py",
+      43,
+      49
+    ]
+  ],
+  "item": {
+    "goal": "Members can have a phone number: a new column `phone`, which is empty for everybody who has none yet. `members.set_phone(con, token, phone)` sets your own. Spaces around it are taken off, and more than 20 characters are refused. An empty text takes it away. Databases from before this change must keep working with all their data.",
+    "proof": "python3 -m unittest tests.test_phone",
+    "area": [
+      "hall/db.py",
+      "hall/members.py",
+      "tests/test_phone.py"
+    ],
+    "blocked_by": [],
+    "size": "S"
+  }
+}
