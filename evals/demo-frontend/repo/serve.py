@@ -9,6 +9,7 @@ import json
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 
 HERE = Path(__file__).resolve().parent
 WEB = HERE / "web"
@@ -110,8 +111,15 @@ def handler(shed):
     return Handler
 
 
+class Server(ThreadingHTTPServer):
+    def server_bind(self):
+        """Python's own server asks for this computer's name here. Nothing uses it, and on some computers it is slow."""
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def serve(port, folder=HERE / "data"):
-    return ThreadingHTTPServer(("127.0.0.1", port), handler(Shed(Path(folder))))
+    return Server(("127.0.0.1", port), handler(Shed(Path(folder))))
 
 
 if __name__ == "__main__":

@@ -6,10 +6,12 @@ UI_MODULES=<folder with node_modules> [UI_BROWSER=<chrome>] python3 -B tests/tes
 """
 
 import contextlib
+import importlib.util
 import io
 import json
 import os
 import shutil
+import socket
 import sys
 import threading
 import time
@@ -278,6 +280,20 @@ class Tasks(Frontend):
                 self.assertEqual((t["dir"] / "hidden/grade.sh").read_text(), "node _grade/check.mjs\n")
         libs = {(t["dir"] / "hidden/files/_grade/lib.mjs").read_text() for t in ts.values()}
         self.assertEqual(len(libs), 1)
+
+    def test_the_sample_app_starts_without_asking_for_this_computers_name(self):
+        """Python's own server asks for it at every start, and the graders start the app many times."""
+        spec = importlib.util.spec_from_file_location("seed_swap", ROOT / "evals/demo-frontend/repo/serve.py")
+        app = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(app)
+        asked = []
+        self.addCleanup(setattr, socket, "getfqdn", socket.getfqdn)
+        socket.getfqdn = lambda *a: asked.append(a) or "slow"
+        server = app.serve(0)
+        self.addCleanup(server.server_close)
+        self.assertEqual(asked, [])
+        self.assertEqual(server.server_address[0], "127.0.0.1")
+        self.assertEqual(server.server_port, server.server_address[1])
 
     def test_every_model_answer_applies_and_stays_in_its_area(self):
         for i, t in self.tasks().items():
