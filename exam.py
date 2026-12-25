@@ -383,12 +383,30 @@ def named(proof, area):
     return False
 
 
+def duplicate(work, copy):
+    """Copy a work folder whole. After a commit git tidies the repo in the background, and a file of its own that goes
+    while the folder is read stops the copy. So wait for git, and start again if a file went. Half a copy is never used."""
+    for again in range(3):
+        for _ in range(100):
+            if not any((work / ".git" / x).exists() for x in ("objects/maintenance.lock", "gc.pid")):
+                break
+            time.sleep(0.1)
+        try:
+            return shutil.copytree(work, copy, symlinks=True)
+        except shutil.Error as x:
+            shutil.rmtree(copy, ignore_errors=True)
+            gone = all(not os.path.lexists(src) for src, *_ in x.args[0])
+            if not gone or again == 2:
+                raise
+            time.sleep(0.5)
+
+
 def unproven(sw, i, it, home, work):
     """'' or what is wrong with an item's proof."""
     if not named(it["proof"], it["area"]):
         return f"{i}: its proof names nothing in its area"
     copy = home / "try"
-    shutil.copytree(work, copy, symlinks=True)
+    duplicate(work, copy)
     r = sw.sh(it["proof"], cwd=copy, timeout=600)
     shutil.rmtree(copy, ignore_errors=True)
     if it.get("refactor") and r.returncode:
@@ -503,7 +521,7 @@ def grade(sw, t, work, answer):
     if chrome:
         more += f"UI_BROWSER={shlex.quote(chrome)} "
     copy = work.with_name(work.name + "-graded")
-    shutil.copytree(work, copy, symlinks=True)
+    duplicate(work, copy)
     if (t["dir"] / "hidden/files").is_dir():
         shutil.copytree(t["dir"] / "hidden/files", copy, dirs_exist_ok=True)
     result, script = copy.with_suffix(".result"), copy.with_suffix(".grade.sh")

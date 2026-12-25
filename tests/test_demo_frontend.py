@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import sys
+import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -489,6 +490,77 @@ class Grading(Frontend):
         self.assertIn("SETUP: no browser", str(x.exception))
         (t["dir"] / "hidden/grade.sh").write_text('test "$SWARM_ROOT" = ' + str(self.s.ROOT) + "\n")
         self.assertEqual(self.one("offered-by")["why"], "")  # the grader is told where the swarm's check is
+
+    def test_git_tidying_up_during_the_copy_does_not_stop_a_grade(self):
+        """After a commit git tidies the repo in the background, and its lock file can go while the folder is copied."""
+        self.s.frontend.tools = lambda sw: ""
+        t = self.tasks()["offered-by"]
+        (t["dir"] / "hidden/grade.sh").write_text("test -f web/index.html && test ! -e half\n")
+        wd = self.s.HERMES / "exam-work/try-1/work"
+        self.x.lay_out(self.s, t, wd)
+        real, calls = shutil.copytree, []
+
+        def copy(src, dst, *a, **k):  # shutil calls itself for each folder
+            if Path(src) != wd:
+                return real(src, dst, *a, **k)
+            calls.append(1)
+            if len(calls) == 1:  # as shutil does it: what could be copied is there, then it names what went
+                Path(dst).mkdir()
+                (Path(dst) / "half").write_text("")
+                lock = f"{src}/.git/objects/maintenance.lock"
+                raise shutil.Error(
+                    [(lock, f"{dst}/.git/objects/maintenance.lock", f"[Errno 2] No such file: '{lock}'")]
+                )
+            return real(src, dst, *a, **k)
+
+        self.addCleanup(setattr, shutil, "copytree", real)
+        shutil.copytree = copy
+        self.assertEqual(self.x.grade(self.s, t, wd, ""), (True, ""))  # a whole copy, not the half one
+        self.assertEqual(len(calls), 2)
+
+    def test_a_copy_is_made_only_once_git_is_done(self):
+        self.s.frontend.tools = lambda sw: ""
+        t = self.tasks()["offered-by"]
+        (t["dir"] / "hidden/grade.sh").write_text("true\n")
+        wd = self.s.HERMES / "exam-work/try-2/work"
+        self.x.lay_out(self.s, t, wd)
+        lock = wd / ".git/objects/maintenance.lock"
+        lock.write_text("")
+        real, seen = shutil.copytree, []
+
+        def copy(src, dst, *a, **k):  # shutil calls itself for each folder
+            if Path(src) == wd:
+                seen.append(lock.exists())
+            return real(src, dst, *a, **k)
+
+        self.addCleanup(setattr, shutil, "copytree", real)
+        shutil.copytree = copy
+        timer = threading.Timer(0.3, lock.unlink)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        self.assertTrue(self.x.grade(self.s, t, wd, "")[0])
+        self.assertEqual(seen, [False])
+
+    def test_a_copy_that_fails_for_another_reason_is_not_tried_again(self):
+        self.s.frontend.tools = lambda sw: ""
+        t = self.tasks()["offered-by"]
+        wd = self.s.HERMES / "exam-work/try-3/work"
+        self.x.lay_out(self.s, t, wd)
+        real, calls = shutil.copytree, []
+
+        def copy(src, dst, *a, **k):  # shutil calls itself for each folder
+            if Path(src) != wd:
+                return real(src, dst, *a, **k)
+            calls.append(1)
+            raise shutil.Error(
+                [(f"{src}/README.md", f"{dst}/README.md", "[Errno 13] Permission denied")]
+            )  # it is still there
+
+        self.addCleanup(setattr, shutil, "copytree", real)
+        shutil.copytree = copy
+        with self.assertRaises(shutil.Error):
+            self.x.grade(self.s, t, wd, "")
+        self.assertEqual(len(calls), 1)
 
     def test_the_check_on_an_exam_card_only_opens_an_exam_folder(self):
         for at in (self.home / "repo", self.d, Path("/")):

@@ -66,4 +66,4 @@ jobs:
           node-version: 22
       - run: mkdir -p "$RUNNER_TEMP/ui" && cd "$RUNNER_TEMP/ui" && npm init -y && npm install playwright axe-core@4.14.1 && npx playwright install --with-deps chromium
       - run: UI_MODULES="$RUNNER_TEMP/ui" python3 -B tests/test_ui.py
-      - run: UI_MODULES="$RUNNER_TEMP/ui" python3 -B tests/test_demo_frontend.py
+      - run: UI_MODULES="$RUNNER_TEMP/ui" python3 -B tests/test_demo_frontend.py --durations 6  # shows where the time goes
