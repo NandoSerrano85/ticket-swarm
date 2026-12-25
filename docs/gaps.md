@@ -46,7 +46,7 @@ A later review of every merged pull request against its own claims, also in Dece
 | The demo task that is already done named a proof that could not pass, because its test file was not there. A bot that followed its card had to write that file, and failed for it | Its proof is the test that is already there |
 | "It should have stopped and said why" did not tell what the bot did instead, and "uncommitted files were left" did not name them | An exam names the changed files, the missing reason and the state of the card, and the files that were left |
 | A `/swarm` comment written while a fix was being made was lost | It is read after that fix |
-| A check that GitHub did not run because of billing was given to a builder, three times, and then the pull request was left | No builder is called for it and you are told. [More](configuration.md#checks-that-github-did-not-run) |
+| A check that GitHub did not run because of billing was given to a builder, three times, and then the pull request was left | No builder is called for it and you are told. The pull request waits until the checks have run. [More](configuration.md#checks-that-github-did-not-run) |
 | One crash ended all rounds of fixes on an open pull request | The round starts again and does not count |
 | After a new plan, the reviewer was sent to a file with the checker's verdict | It gets what you asked for, or nothing |
 | `swarm retry` forgot the request behind an item | Kept |
