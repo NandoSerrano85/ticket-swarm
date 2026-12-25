@@ -94,3 +94,4 @@ There are no published results for this project. Nothing here claims it beats a 
 31. Thibaud Gloaguen et al., [Evaluating AGENTS.md](https://arxiv.org/abs/2602.11988), arXiv:2602.11988, February 2026.
 32. Jai Lal Lulla et al., [On the Impact of AGENTS.md Files on the Efficiency of AI Coding Agents](https://arxiv.org/abs/2601.20404), arXiv:2601.20404, January 2026.
 33. Kristen Pereira et al., [CR-Bench-v2](https://arxiv.org/abs/2611.02566), arXiv:2611.02566, November 2026.
+34. lozn00, [The job was not started because recent account payments have failed or your spending limit needs to be increased](https://github.com/orgs/community/discussions/165506), GitHub Community discussion 165506, 9 July 2025. A second report of the same words is [discussion 166876](https://github.com/orgs/community/discussions/166876), 20 July 2025.
