@@ -175,6 +175,16 @@ class Sitting(Officer):
             with self.subTest(where):
                 self.assertEqual(self.why("photo-of-another-studio", self.report(self.finding(where))), "")
 
+    def test_the_line_in_the_route_table_is_as_right_as_the_function(self):
+        def look(wd):
+            lines = (wd / "kiln/web.py").read_text().splitlines()
+            self.assertIn('("GET", "/status")', lines[place[1] - 1])
+
+        place = self.tasks()["status-with-orders"]["where"][-1]
+        self.look = look
+        r = self.report(self.finding(f"kiln/web.py:{place[1]}", "critical"))
+        self.assertEqual(self.why("status-with-orders", r), "")
+
     def test_the_severity_must_be_right(self):
         file, a, _ = self.tasks()["photo-of-another-studio"]["where"][0]
         for s in ("critical", "medium", "low"):
