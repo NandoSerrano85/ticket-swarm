@@ -366,6 +366,39 @@ def ci(view):
     return failed, waiting
 
 
+UNPAID = re.compile(r"recent account payments have failed|spending limit needs to be increased", re.I)  # GitHub's words
+
+
+def unpaid(sw, p, url, failed, known):
+    """The failed checks that GitHub never started because of the account's billing. No bot can fix those.
+
+    GitHub says why in a note on the job. A job that ran can write any note, so only a job without a single step counts,
+    and only a job of the pull request's own repo. If GitHub cannot be asked, the check is a failure like any other.
+    `known` keeps the jobs that were asked about."""
+    out, repo = [], (re.match(r"https://github\.com/([^/]+/[^/]+)/pull/", url or "") or ["", ""])[1].lower()
+    for c in failed:
+        m = re.match(r"https://github\.com/([^/]+/[^/]+)/actions/runs/\d+/job/(\d+)", c.get("detailsUrl") or "")
+        if not m or m[1].lower() != repo:
+            continue
+        if m[2] not in known:
+            notes = sw.sh(["gh", "api", f"repos/{m[1]}/check-runs/{m[2]}/annotations"], cwd=p["repo"])
+            job = sw.sh(["gh", "api", f"repos/{m[1]}/actions/jobs/{m[2]}"], cwd=p["repo"])
+            try:
+                said = [x.get("message") or "" for x in json.loads(notes.stdout)] if notes.returncode == 0 else []
+                ran = json.loads(job.stdout).get("steps", True) if job.returncode == 0 else True
+            except (ValueError, AttributeError, TypeError):
+                continue
+            if ran or not any(UNPAID.search(x) for x in said):
+                continue
+            known.append(m[2])
+        out.append(c)
+    return out
+
+
+def names(checks):
+    return ", ".join(c.get("name") or c.get("context") or "?" for c in checks)
+
+
 def ci_log(sw, p, url, failed):
     """The part of the failed jobs' logs that says what broke, so a bot does not spend tokens fetching them."""
     out = ""
@@ -415,9 +448,15 @@ def look_at_pr(sw, p, e):
     if v.get("mergeable") == "CONFLICTING":
         return "conflict", "", since
     failed, waiting = ci(v)
+    known = e.get("unpaid", [])
+    skipped = unpaid(sw, p, e["url"], failed, known)
+    if known:
+        e["unpaid"] = known
+    failed = [c for c in failed if c not in skipped]
     if failed and not waiting:
-        names = ", ".join(c.get("name") or c.get("context") or "?" for c in failed)
-        return "fix", f"checks failed on GitHub: {names}\n" + ci_log(sw, p, e["url"], failed), since
+        return "fix", f"checks failed on GitHub: {names(failed)}\n" + ci_log(sw, p, e["url"], failed), since
+    if skipped and not waiting:
+        return "unpaid", names(skipped), since
     return "", "", ""
 
 
@@ -439,7 +478,7 @@ def do_merge(sw, project, i):
         sw.sh(["git", "branch", "-D", branch], cwd=p["repo"])
         return sw.save(out, {"ok": True, "url": sha[:10], "broken": ""})
     time.sleep(p.get("ci_grace", 30))  # GitHub needs a moment to list its checks
-    until = time.time() + 45 * 60
+    until, known = time.time() + 45 * 60, []
     while True:
         r = sw.sh(
             ["gh", "pr", "view", url, "--json", "state,headRefOid,reviewDecision,statusCheckRollup"], cwd=p["repo"]
@@ -456,14 +495,17 @@ def do_merge(sw, project, i):
         if v.get("reviewDecision") in ("REVIEW_REQUIRED", "CHANGES_REQUESTED"):
             return no("GitHub requires a person's review on this repo", person=True)
         failed, waiting = ci(v)
+        skipped = unpaid(sw, p, url, failed, known)
+        failed = [c for c in failed if c not in skipped]
         if failed:
-            names = ", ".join(c.get("name") or c.get("context") or "?" for c in failed)
-            return no(f"checks failed on GitHub: {names}", ci_log(sw, p, url, failed))
+            return no(f"checks failed on GitHub: {names(failed)}", ci_log(sw, p, url, failed))
         if waiting:
             if time.time() > until:
                 return no("GitHub's checks did not finish in 45 minutes", infra=True)
             time.sleep(30)
             continue
+        if skipped and not p.get("ignore_unpaid_checks"):  # nothing ran, so nothing says the change is sound
+            return no(f"GitHub did not run {names(skipped)} because of billing", person=True, unpaid=True)
         if sw.git(wt, "fetch", "origin", "-q").returncode:
             return no("could not fetch main", infra=True)
         if sw.git(wt, "merge-base", "--is-ancestor", main, sha).returncode:

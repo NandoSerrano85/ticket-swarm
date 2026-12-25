@@ -73,6 +73,7 @@ HOLDING = ACTIVE + ("queued", "pr")  # these keep their paths locked
 MAX_ATTEMPTS = 2
 NOTES = 12  # security notes on a checker's card
 MAX_FIXES = 3  # rounds of fixes on an open pull request before it is left to a person
+BILLING = "Look under Billing & plans in GitHub's settings, then run the checks again."
 PROOF_TIMEOUT = 20 * 60
 PUBLISH_TIMEOUT = 45 * 60
 QUOTA = re.compile(r"rate.?limit|quota|usage limit|\b429\b", re.I)
@@ -1056,7 +1057,10 @@ def tick(st, now=None, dry=False):
                         park(pr, i, e, r["why"], final=True, told=True)
                         st["hold"][pr] = int(now + 86400)
                         said.append(
-                            f"🙋 {pr}: {r['why']}. I won't work around that. Change the repo's rule, or merge {e['url']} yourself. New work is paused for a day."
+                            f"💳 {pr}: {r['why']}. No bot can fix that, and I won't merge past checks that never ran. "
+                            f"{BILLING} Or merge {e['url']} yourself. New work is paused for a day."
+                            if r.get("unpaid")
+                            else f"🙋 {pr}: {r['why']}. I won't work around that. Change the repo's rule, or merge {e['url']} yourself. New work is paused for a day."
                         )
                     elif r.get("closed"):
                         memory.settle(sys.modules[__name__], pr, i, False)
@@ -1146,6 +1150,12 @@ def tick(st, now=None, dry=False):
                         e["fixes"] = n
                         record(pr, i, e, "left for you", told=True)
                         said.append(f"🙋 {i} still needs you after {MAX_FIXES} rounds of fixes: {e['url']}")
+                elif s == "unpaid" and now - st["seen"].get(pr + "-unpaid", 0) > 86400:  # once a day for each project
+                    st["seen"][pr + "-unpaid"] = int(now)
+                    said.append(
+                        f"💳 {pr}: GitHub did not run {why} on {e['url']} because of billing. No bot can fix that, so I leave "
+                        f"those checks alone. I still act on your comments, on conflicts and on checks that really fail. {BILLING}"
+                    )
                 elif s == "merged":
                     e.update(state="merged", merged=int(now))
                     memory.settle(sys.modules[__name__], pr, i, True)
