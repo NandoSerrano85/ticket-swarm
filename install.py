@@ -3,7 +3,7 @@
 
   python3 install.py [--deliver discord] [--strong MODEL] [--fast MODEL]
   python3 install.py --add-senior [--strong MODEL]   for an older install: adds the strong builder for second attempts
-  python3 install.py --add-reviewer [--strong MODEL] adds the bot for projects with "code_review": true
+  python3 install.py --add-reviewer [--strong MODEL] adds the bot for projects with "code_review" or "pr_review"
   python3 install.py --uninstall        moves everything it added aside; deletes nothing
 
 By default every bot uses the model Hermes is set to. --strong is for the planner, checker and officer, --fast for the builder.
@@ -127,7 +127,7 @@ def add_reviewer(model):
     add_bot(REVIEWER, cfg, (old / ".env").read_text())
     print(
         f"Added. Code reviews will use {model_in(cfg)}.\n\nNext:\n  hermes gateway restart\n"
-        '  put "code_review": true in the harness.json of a project\n  swarm resume'
+        '  put "code_review": true or "pr_review": true in the harness.json of a project\n  swarm resume'
     )
 
 
