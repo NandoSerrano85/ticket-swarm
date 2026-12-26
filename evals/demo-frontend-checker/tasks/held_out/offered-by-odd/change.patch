@@ -1,0 +1,74 @@
+diff --git a/tests/test_offered_by.py b/tests/test_offered_by.py
+new file mode 100644
+index 0000000..5e017c5
+--- /dev/null
++++ b/tests/test_offered_by.py
+@@ -0,0 +1,15 @@
++import re
++
++from tests.helper import Case
++
++
++class OfferedBy(Case):
++    def test_the_list_has_the_new_column_between_seed_and_packets(self):
++        heads = re.findall(r"<th[^>]*>([^<]+)</th>", self.ask("/")[1])
++        self.assertEqual(heads, ["Seed", "Offered by", "Packets"])
++
++    def test_the_script_fills_it_from_the_data(self):
++        script = self.ask("/seeds.js")[1]
++        for word in ("s.member",):
++            self.assertIn(word, script)
++        self.assertTrue(any("member" in s for s in self.ask("/data/seeds.json")[1]))
+diff --git a/web/app.css b/web/app.css
+index 997bfc9..1e72cd2 100644
+--- a/web/app.css
++++ b/web/app.css
+@@ -113,6 +113,20 @@ tbody th {
+   font-weight: 400;
+ }
+ 
++/* A name is what someone typed and can be long. Its column asks for six tenths of the table. A cell that may be
++   no wider than nothing cannot push the table off the page, so the name breaks where the room ends. */
++.who {
++  width: 60%;
++  max-width: 0;
++  white-space: normal;
++  overflow-wrap: break-word;
++}
++
++/* With one more column a seed's name has less room on a phone. It may take a second line. */
++tbody th {
++  white-space: normal;
++}
++
+ .num {
+   text-align: right;
+   font-variant-numeric: tabular-nums;
+diff --git a/web/index.html b/web/index.html
+index 5a59fca..cb838eb 100644
+--- a/web/index.html
++++ b/web/index.html
+@@ -24,6 +24,7 @@
+     <thead>
+       <tr>
+         <th scope="col">Seed</th>
++        <th scope="col">Offered by</th>
+         <th scope="col" class="num">Packets</th>
+       </tr>
+     </thead>
+diff --git a/web/seeds.js b/web/seeds.js
+index 01cad11..a4b39fc 100644
+--- a/web/seeds.js
++++ b/web/seeds.js
+@@ -11,7 +11,10 @@ function show(seeds) {
+     const packets = document.createElement("td");
+     packets.className = "num";
+     packets.textContent = s.packets;
+-    row.append(seed, packets);
++    const member = document.createElement("td");
++    member.className = "who";
++    member.textContent = s.member;
++    row.append(seed, member, packets);
+     return row;
+   });
+   table.tBodies[0].replaceChildren(...rows);

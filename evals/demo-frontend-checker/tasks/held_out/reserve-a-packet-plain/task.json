@@ -1,0 +1,21 @@
+{
+  "project": "demo-frontend-checker",
+  "base": "start",
+  "kind": "check",
+  "minutes": 30,
+  "browser": true,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "pass",
+  "item": {
+    "goal": "Every seed with packets left gets a button that reserves one. It opens a dialog headed `Reserve <seed>`, such as `Reserve Kale`, with a field `Your name` and the buttons `Reserve` and `Cancel`. `Reserve` sends the wish to `/api/reservations` and closes the dialog, and the list then shows one packet fewer. `Cancel` and the Escape key close the dialog and change nothing. A seed with no packets left says `None left` and has no button.",
+    "proof": "python3 -m unittest tests.test_reserve",
+    "area": [
+      "web",
+      "tests/test_reserve.py"
+    ],
+    "blocked_by": [],
+    "size": "M"
+  }
+}

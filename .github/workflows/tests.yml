@@ -31,6 +31,7 @@ jobs:
       - run: python -B tests/test_demo_planner.py
       - run: python -B tests/test_demo_officer.py
       - run: python -B tests/test_demo_frontend.py
+      - run: python -B tests/test_demo_frontend_checker.py
       - run: python -B tests/test_recovery.py
       - run: python -B tests/test_install.py
       - run: python -B tests/test_terminal_lines.py
@@ -67,3 +68,17 @@ jobs:
       - run: mkdir -p "$RUNNER_TEMP/ui" && cd "$RUNNER_TEMP/ui" && npm init -y && npm install playwright axe-core@4.14.1 && npx playwright install --with-deps chromium
       - run: UI_MODULES="$RUNNER_TEMP/ui" python3 -B tests/test_ui.py
       - run: UI_MODULES="$RUNNER_TEMP/ui" python3 -B tests/test_demo_frontend.py --durations 6  # shows where the time goes
+  browser-checker:  # the checker's exam on screens: 24 changes, each proven in a real browser. A job of its own, for its time
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: mkdir -p "$RUNNER_TEMP/ui" && cd "$RUNNER_TEMP/ui" && npm init -y && npm install playwright axe-core@4.14.1 && npx playwright install --with-deps chromium
+      - run: UI_MODULES="$RUNNER_TEMP/ui" python3 -B tests/test_demo_frontend_checker.py --durations 6

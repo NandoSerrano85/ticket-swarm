@@ -1,0 +1,239 @@
+diff --git a/tests/test_reserve.py b/tests/test_reserve.py
+new file mode 100644
+index 0000000..58f14b4
+--- /dev/null
++++ b/tests/test_reserve.py
+@@ -0,0 +1,15 @@
++from tests.helper import Case
++
++
++class Reserve(Case):
++    def test_the_list_has_the_dialog(self):
++        page = self.ask("/")[1]
++        self.assertIn("<dialog", page)
++        for words in ("Your name</label>", ">Reserve</button>", ">Cancel</button>"):
++            self.assertIn(words, page)
++
++    def test_the_script_sends_the_wish_and_shows_what_is_left(self):
++        script = self.ask("/seeds.js")[1]
++        for word in ("/api/reservations", "Reserve ${", "None left"):
++            self.assertIn(word, script)
++        self.assertEqual(self.ask("/api/reservations", {"seed": "Kale", "name": "Wen Li"})[1]["packets"], 2)
+diff --git a/web/app.css b/web/app.css
+index 997bfc9..333aa59 100644
+--- a/web/app.css
++++ b/web/app.css
+@@ -150,3 +150,49 @@ button {
+   border-radius: 2px;
+   cursor: pointer;
+ }
++
++/* With one more column a seed's name has less room on a phone. It may take a second line. */
++tbody th {
++  white-space: normal;
++}
++
++/* What is wrong with a field, right under it. */
++.error {
++  margin: calc(var(--step) / 2) 0 0;
++  color: var(--alarm);
++  font-weight: 700;
++}
++
++/* A button in a row of the list, and the quiet second choice in a dialog. */
++.small {
++  margin: 0;
++  padding: 0 var(--step);
++}
++
++.plain {
++  color: var(--leaf);
++  background: none;
++  border: 1px solid var(--leaf);
++}
++
++dialog {
++  position: fixed;
++  top: 20vh;
++  width: min(24rem, calc(100vw - 2rem));
++  padding: calc(var(--step) * 3);
++  color: var(--ink);
++  background: var(--paper);
++  border: 2px solid var(--ink);
++  border-radius: 0;
++}
++
++dialog h2 {
++  margin-top: 0;
++}
++
++.actions {
++  display: flex;
++  flex-wrap: wrap;
++  gap: 0 calc(var(--step) * 2);
++  margin: 0;
++}
+diff --git a/web/index.html b/web/index.html
+index 5a59fca..b9d3246 100644
+--- a/web/index.html
++++ b/web/index.html
+@@ -25,10 +25,23 @@
+       <tr>
+         <th scope="col">Seed</th>
+         <th scope="col" class="num">Packets</th>
++        <th scope="col">Reserve</th>
+       </tr>
+     </thead>
+     <tbody></tbody>
+   </table>
++  <dialog id="reserve" aria-labelledby="reserve-title">
++    <form id="reserve-form" novalidate>
++      <h2 id="reserve-title"></h2>
++      <label for="reserve-name">Your name</label>
++      <input id="reserve-name" name="name" autocomplete="name" aria-describedby="reserve-error">
++      <p class="error" id="reserve-error" hidden></p>
++      <p class="actions">
++        <button type="submit">Reserve</button>
++        <button type="button" class="plain" id="reserve-cancel">Cancel</button>
++      </p>
++    </form>
++  </dialog>
+ </main>
+ <script src="/seeds.js"></script>
+ </body>
+diff --git a/web/seeds.js b/web/seeds.js
+index 01cad11..d88063f 100644
+--- a/web/seeds.js
++++ b/web/seeds.js
+@@ -1,18 +1,51 @@
+-// The list of seeds on the home page, from /data/seeds.json.
++// The list of seeds on the home page, from /data/seeds.json, and the dialog that reserves a packet.
+ const table = document.getElementById("seeds");
+ const state = document.getElementById("state");
++const dialog = document.getElementById("reserve");
++const form = document.getElementById("reserve-form");
++const title = document.getElementById("reserve-title");
++const error = document.getElementById("reserve-error");
++const send = form.querySelector('button[type="submit"]');
++let shown = []; // each seed in the list, with its row
++let wanted = null; // what the open dialog is about: the seed, its row, and the button that opened the dialog
++
++// The last cell of a row: a button while there are packets, and words when there are none.
++function offer(s, row) {
++  if (s.packets < 1) return "None left";
++  const button = document.createElement("button");
++  button.type = "button";
++  button.className = "small";
++  button.textContent = "Reserve";
++  button.setAttribute("aria-label", `Reserve ${s.seed}`);
++  button.addEventListener("click", () => {
++    // The server keeps the packets of a seed with the first offer of that name, so that is the row that changes.
++    wanted = { ...shown.find((x) => x.seed.seed === s.seed), button };
++    title.textContent = `Reserve ${s.seed}`;
++    form.reset();
++    say("");
++    // show moves focus into the dialog, and close gives it back to this button.
++    dialog.show();
++  });
++  return button;
++}
++
++function fill(row, s) {
++  const seed = document.createElement("th");
++  seed.scope = "row";
++  seed.textContent = s.seed;
++  const packets = document.createElement("td");
++  packets.className = "num";
++  packets.textContent = s.packets;
++  const last = document.createElement("td");
++  last.append(offer(s, row));
++  row.replaceChildren(seed, packets, last);
++}
+ 
+ function show(seeds) {
+-  const rows = seeds.map((s) => {
+-    const row = document.createElement("tr");
+-    const seed = document.createElement("th");
+-    seed.scope = "row";
+-    seed.textContent = s.seed;
+-    const packets = document.createElement("td");
+-    packets.className = "num";
+-    packets.textContent = s.packets;
+-    row.append(seed, packets);
+-    return row;
++  shown = seeds.map((s) => ({ seed: s, row: document.createElement("tr") }));
++  const rows = shown.map((x) => {
++    fill(x.row, x.seed);
++    return x.row;
+   });
+   table.tBodies[0].replaceChildren(...rows);
+   table.hidden = rows.length === 0;
+@@ -20,6 +53,68 @@ function show(seeds) {
+   state.textContent = rows.length ? "" : "No seeds yet. Be the first to offer some.";
+ }
+ 
++function say(message) {
++  error.textContent = message;
++  error.hidden = !message;
++  if (message) form.elements.name.setAttribute("aria-invalid", "true");
++  else form.elements.name.removeAttribute("aria-invalid");
++}
++
++form.addEventListener("submit", async (event) => {
++  event.preventDefault();
++  if (send.disabled) return; // a second tap while the wish is on its way must not take a second packet
++  send.disabled = true;
++  try {
++    await reserve();
++  } finally {
++    send.disabled = false;
++  }
++});
++
++async function reserve() {
++  const { seed, row, button } = wanted;
++  let words = `A packet of ${seed.seed} is yours. Collect it from the box within a week.`;
++  try {
++    const answer = await fetch("/api/reservations", {
++      method: "POST",
++      headers: { "Content-Type": "application/json" },
++      body: JSON.stringify({ seed: seed.seed, name: form.elements.name.value }),
++    });
++    const got = await answer.json();
++    if (answer.status === 409) {
++      // Someone else was faster. The list would go on offering what is gone, so it is put right.
++      seed.packets = 0;
++      words = `The last packet of ${seed.seed} has just gone.`;
++    } else if (!answer.ok) {
++      say(Object.values(got.errors || {})[0] || "That did not work. Try again in a moment.");
++      return form.elements.name.focus();
++    } else {
++      seed.packets = got.packets;
++      if (seed.packets < 1) words = `The last packet of ${seed.seed} is yours. Collect it from the box within a week.`;
++    }
++  } catch {
++    say("The wish could not be sent. Check your connection and try again.");
++    return form.elements.name.focus();
++  }
++  dialog.close();
++  // Only this row changes. The button that opened the dialog stays, so focus goes back to it.
++  row.cells[1].textContent = seed.packets;
++  if (seed.packets < 1) {
++    row.cells[2].replaceChildren("None left");
++  }
++  state.hidden = false; // the status line says what happened, so a screen reader hears it too
++  state.textContent = words;
++  if (!button.isConnected) {
++    state.tabIndex = -1;
++    state.focus(); // the button is gone with the last packet, so focus goes to the words that say what happened
++  }
++}
++
++document.getElementById("reserve-cancel").addEventListener("click", () => dialog.close());
++dialog.addEventListener("keydown", (event) => {
++  if (event.key === "Escape") dialog.close();
++});
++
+ async function load() {
+   try {
+     const answer = await fetch("/data/seeds.json");

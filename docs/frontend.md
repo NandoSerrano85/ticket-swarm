@@ -106,7 +106,7 @@ If an app has no brief, the first request that adds or redesigns a screen starts
 - **It aims at WCAG 2.2 AA. It cannot certify it.** Tools find only part of the problems, and a page with no findings can still fail ([why](research.md#frontend-work)). A claim that a site conforms needs people to test it, including people who use screen readers.
 - **Conformance covers whole pages, every size and every step of a task.** Pages you did not list are not checked.
 - **"Looks designed by a person" is a judgement.** The brief, the skill and the checker push towards it. No test proves it.
-- **It is not measured yet.** No bot of this swarm has been compared with and without these skills. The [exam that can](exams.md#test-the-screens) is built, and the rest is on the [roadmap](roadmap.md).
+- **It is not measured yet.** No bot of this swarm has been compared with and without these skills. The exams that can are built, [one for the builder](exams.md#test-the-screens) and [one for the checker](exams.md#test-the-checker-on-screens), and the rest is on the [roadmap](roadmap.md).
 
 ## Test by hand before a launch
 

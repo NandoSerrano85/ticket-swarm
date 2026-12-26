@@ -6,11 +6,14 @@
   swarm exam demo planner                           the same for the planner: 12 batches of requests
   swarm exam demo officer                           the same for the security officer: 10 apps with one planted flaw and 3 sound ones
   swarm exam demo frontend                          six screens for the builder, each with a trap, graded in a real browser
+  swarm exam demo frontend-checker                  24 changes to those screens for the checker: 12 with a fault the browser check
+                                                    lets through, and 12 good ones
   swarm exam draft <project> <commit> "<test command>"   owner only; makes a practice task from a finished commit
   swarm exam run <project> [--set S] [--tasks N] [--runs N]   owner only; picks up where it stopped
   swarm exam run <project> --reviewer               the same for the optional swarm-reviewer, on tasks with a change to judge
-  swarm exam run <project> --plain                  for a copy of the builder that cannot find the frontend skills, with no word of them,
-                                                    the design brief or the browser check on its card; saved as version plain-<version>
+  swarm exam run <project> --plain                  for a copy of the builder or checker that cannot find the frontend skills, with no
+                                                    word of them, the design brief or the browser check on its card; saved as version
+                                                    plain-<version>
   swarm exam results <project>
   swarm exam compare <project> <old> <new>          keep or reject, by the keep_change rule
 
@@ -22,7 +25,9 @@ A task is evals/tasks/<set>/<id>/:
   solution.patch   the real fix (build), or solution.txt, a right answer (other kinds). Only `check` uses it
   change.patch     a finished change to judge, for `check` with "expect": "pass" or "fail". grade.sh then only proves that the change is
                    good or has the fault, solution.patch takes the fault out, and code reads the verdict. A fault needs "fault", what is
-                   wrong, and "where", [[file, first line, last line], ...], where naming it counts
+                   wrong, and "where", [[file, first line, last line], ...], where naming it counts. With "browser": true the change is
+                   to screens: the swarm's browser check runs on it first, as in real work, and the card has what it measured. A
+                   change that it would send back is not graded, and `check` calls it unfair
   card.md          for kinds other than build: what the bot is told. {work} is its folder
 
 A `plan` task with "requests" in task.json needs no card.md, solution.txt or hidden/: the planner gets the card it always gets, and code
@@ -72,9 +77,12 @@ DEMOS = {
     "planner": "demo-planner",
     "officer": "demo-officer",
     "frontend": "demo-frontend",
+    "frontend-checker": "demo-frontend-checker",
 }
+APPS = {"demo-planner": "demo-checker", "demo-frontend-checker": "demo-frontend"}  # an exam with another exam's app
 NO_GRADER = 5  # what a grade.sh that opens a browser exits with when it could not start one
-PLAIN = ("frontend", "frontend-review")  # the skills a builder cannot find in a run with --plain
+PLAIN = ("frontend", "frontend-review")  # the skills a bot cannot find in a run with --plain
+PLAIN_BOTS = ("builder", "checker")  # the bots whose card has a frontend part
 PLACES, LONGEST = 5, 40  # a checker that names every line has found nothing
 LOUD = ("critical", "high")
 MOST_LOUD = 3  # and neither has an officer that rates everything high
@@ -243,13 +251,34 @@ def points_at(t, said):
     return False
 
 
+def seen(sw, t, p, work, out):
+    """What the swarm's browser check says about a change to screens. In real work code runs it before a checker gets the
+    card, and a change it sends back never reaches a checker. So such a change is not graded here either."""
+    f = sw.frontend
+    p = f.resolve(sw, p, t["item"]["area"], near=True, sure=True)
+    if not p:
+        raise NoGrader(
+            "the browser check could not run: this change touches no screen that the project's settings name"
+        )
+    files = sw.git(work, "diff", "--name-only", "origin/main...HEAD").stdout.splitlines()
+    it = {**t["item"], "routes": f.routes(p["frontend"], files)}
+    why, text = f.run(sw, p, t["project"], "", it, work, out=out)
+    if why == f.PROBLEMS:
+        raise NoGrader("the browser check would send this change back, so no checker would see it: " + text[:600])
+    if why or text.startswith(f.BY_HAND):
+        raise NoGrader("the browser check could not run: " + text.strip()[-300:])
+    return text
+
+
 def fair_verdict(sw, t, d):
     """'' if the change is what the task says. The bots' own proof passes in both cases, as it does before a real check."""
-    lay_out(sw, t, d / "change")
+    p = lay_out(sw, t, d / "change")
     own = lambda: sw.sh(t["item"]["proof"], cwd=d / "change", timeout=600).returncode  # noqa: E731
     works = lambda: [grade(sw, t, d / "change", "")[0] for _ in range(FAIR_RUNS)]  # noqa: E731
     if own():
         return "the change's own proof fails"
+    if t.get("browser"):  # a fault that the browser check sees is found without a checker
+        seen(sw, t, p, d / "change", d / "ui")
     if t["expect"] == "pass":
         return "" if all(works()) else "the good change fails the hidden tests"
     if not t.get("fault"):
@@ -661,7 +690,7 @@ def drop_card(sw):
 
 def sit(sw, t, n, ver, poll=5, bots=None, plain=False):
     """One bot, one task, one grade. `bots` names the copy to use when a change is being tried.
-    `plain` leaves the frontend part off a builder's card, to measure what that part is worth."""
+    `plain` leaves the frontend part off a builder's or a checker's card, to measure what that part is worth."""
     d, bot, t0 = scratch(sw, t["dir"].name), BOTS[t["kind"]], time.time()
     home = d / "plan"
     bot = (bots or {}).get(bot, bot)
@@ -678,6 +707,9 @@ def sit(sw, t, n, ver, poll=5, bots=None, plain=False):
                 body = review.card(sw, p, t["project"], t["item"], {"sha": sha}, work)
             else:
                 body = sw.check_card(p, t["project"], t["item"], sha, work)
+                if t.get("browser") and not plain:
+                    notes = seen(sw, t, p, work, d / "ui")
+                    body += sw.frontend.for_checker(sw, p, t["project"], "", t["item"], work, notes, d / "ui")
         elif t.get("expect") in AUDITS:
             body = audit_card(sw, t, p, home, work)
         elif t.get("requests"):
@@ -845,7 +877,7 @@ def draft(sw, project, commit, proof, repo=""):
 def demo(sw, name):
     """A public sample in evals: a small app and its tasks. What is there already is never changed."""
     src, home = sw.ROOT / "evals" / name, sw.home(name)
-    app = src if (src / "repo").exists() else sw.ROOT / "evals" / DEMOS["checker"]  # the planner plans for the same app
+    app = sw.ROOT / "evals" / APPS.get(name, name)
     to = {d: sw.ROOT / "evals/tasks" / d.relative_to(src / "tasks") for d in sorted((src / "tasks").glob("*/*"))}
     taken = [str(x) for x in (home, *to.values()) if x.exists()]
     if taken:
@@ -867,7 +899,7 @@ def demo(sw, name):
     sw.save(
         home / "harness.json",
         {
-            **sw.load(src / "harness.json", {}),  # what only this sample needs, such as how to open its screens
+            **sw.load(app / "harness.json", {}),  # what only this sample needs, such as how to open its screens
             "enabled": False,
             "board": f"swarm-{name}",
             "repo": str(repo),
@@ -981,12 +1013,13 @@ def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer
     try:
         if not (sw.HERMES / "kanban/boards/swarm-exam").exists():
             sw.sh(["hermes", "kanban", "boards", "create", "swarm-exam", "--name", "Exams"])
-        if plain:  # lines left off a card are not enough: a builder that looks for the skill would find it
+        if plain:  # lines left off a card are not enough: a bot that looks for the skill would find it
             sw.trial.drop_trials(sw)  # left by an exam that was killed
-            try:
-                one["bots"][BOTS["build"]] = sw.trial.copy_bot(sw, BOTS["build"], without=PLAIN)
-            except (OSError, RuntimeError) as x:
-                raise SystemExit(f"Could not make a builder without the frontend skill, so nothing was run: {x}")
+            for b in sorted({BOTS[t["kind"]] for _, t, _ in left[: min(may, most)]} & set(PLAIN_BOTS)):
+                try:
+                    one["bots"][b] = sw.trial.copy_bot(sw, b, without=PLAIN)
+                except (OSError, RuntimeError) as x:
+                    raise SystemExit(f"Could not make a {b} without the frontend skill, so nothing was run: {x}")
         for ver, t, n in left[: min(may, most)]:
             more = {"bots": given[ver]["bots"]} if "bots" in given[ver] else {}
             if given[ver].get("plain"):
@@ -1009,8 +1042,8 @@ def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer
             try:
                 sw.trial.drop_trials(sw)
             except OSError as x:  # no real work uses the copy, and the next plain run or trial removes it first
-                copy = sw.HERMES / "profiles" / f"{BOTS['build']}-trial"
-                print(f"Could not remove {copy}: {x}. Remove that folder by hand.")
+                copies = ", ".join(str(d) for d in sorted((sw.HERMES / "profiles").glob("*-trial")))
+                print(f"Could not remove {copies}: {x}. Remove that folder by hand.")
 
 
 def totals(rs, ver):

@@ -11,15 +11,15 @@ index 3d62fa9..da9add6 100644
      </ul>
    </nav>
 diff --git a/web/app.css b/web/app.css
-index 997bfc9..5f67ac0 100644
+index 997bfc9..2eb1515 100644
 --- a/web/app.css
 +++ b/web/app.css
-@@ -150,3 +150,19 @@ button {
+@@ -150,3 +150,20 @@ button {
    border-radius: 2px;
    cursor: pointer;
  }
 +
-+/* What one member offers: a plain list under their name. A long name wraps. */
++/* What one member offers: a plain list under their name. A long name wraps, and so does a long seed. */
 +.offers {
 +  margin: 0;
 +  padding: 0;
@@ -31,7 +31,8 @@ index 997bfc9..5f67ac0 100644
 +  border-bottom: 1px solid var(--line);
 +}
 +
-+section h2 {
++section h2,
++.offers li {
 +  overflow-wrap: anywhere;
 +}
 diff --git a/web/index.html b/web/index.html

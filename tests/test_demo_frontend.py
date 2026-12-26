@@ -188,22 +188,21 @@ BROWSER = os.environ.get("UI_MODULES")
 
 
 class Frontend(without_tests(test_swarm.Exam)):
+    NAME, WORD = "demo-frontend", "frontend"  # the exam that is added, and the word that adds it
+
     def setUp(self):
         super().setUp()
         self.s.owner_only = lambda: None
         shutil.rmtree(self.s.ROOT / "evals", ignore_errors=True)
-        shutil.copytree(
-            ROOT / "evals/demo-frontend",
-            self.s.ROOT / "evals/demo-frontend",
-            ignore=shutil.ignore_patterns("__pycache__"),
-        )
-        self.said = self.exam("demo", "frontend")
+        for x in sorted({"demo-frontend", self.NAME}):
+            shutil.copytree(ROOT / "evals" / x, self.s.ROOT / "evals" / x, ignore=shutil.ignore_patterns("__pycache__"))
+        self.said = self.exam("demo", self.WORD)
         shutil.copytree(ROOT / "skills", self.s.ROOT / "skills", dirs_exist_ok=True)
         builder = self.d / "profiles/builder"
         builder.mkdir(parents=True, exist_ok=True)
         (builder / "SOUL.md").write_text("# builder\n")
         (builder / "config.yaml").write_text(f"skills:\n  external_dirs:\n    - {self.s.ROOT}/skills\n")
-        self.home = self.s.home("demo-frontend")
+        self.home = self.s.home(self.NAME)
         self.addCleanup(setattr, self.s.frontend, "tools", self.s.frontend.tools)
         if not BROWSER:  # nothing here may fetch one
             self.s.frontend.tools = lambda sw: ""

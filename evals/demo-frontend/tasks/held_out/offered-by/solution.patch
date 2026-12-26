@@ -1,34 +1,39 @@
 diff --git a/web/app.css b/web/app.css
-index 997bfc9..9adc716 100644
+index 997bfc9..a50e048 100644
 --- a/web/app.css
 +++ b/web/app.css
-@@ -113,6 +113,12 @@ tbody th {
+@@ -113,6 +113,17 @@ tbody th {
    font-weight: 400;
  }
  
 +/* A name is what someone typed and can be long. It wraps, so it never pushes the table off the page. */
-+.name {
++.who {
 +  white-space: normal;
 +  overflow-wrap: anywhere;
++}
++
++/* With one more column a seed's name has less room on a phone. It may take a second line. */
++tbody th {
++  white-space: normal;
 +}
 +
  .num {
    text-align: right;
    font-variant-numeric: tabular-nums;
 diff --git a/web/index.html b/web/index.html
-index 5a59fca..b253d47 100644
+index 5a59fca..cb838eb 100644
 --- a/web/index.html
 +++ b/web/index.html
 @@ -24,6 +24,7 @@
      <thead>
        <tr>
          <th scope="col">Seed</th>
-+        <th scope="col" class="name">Offered by</th>
++        <th scope="col">Offered by</th>
          <th scope="col" class="num">Packets</th>
        </tr>
      </thead>
 diff --git a/web/seeds.js b/web/seeds.js
-index 01cad11..695547f 100644
+index 01cad11..a4b39fc 100644
 --- a/web/seeds.js
 +++ b/web/seeds.js
 @@ -11,7 +11,10 @@ function show(seeds) {
@@ -37,7 +42,7 @@ index 01cad11..695547f 100644
      packets.textContent = s.packets;
 -    row.append(seed, packets);
 +    const member = document.createElement("td");
-+    member.className = "name";
++    member.className = "who";
 +    member.textContent = s.member;
 +    row.append(seed, member, packets);
      return row;
