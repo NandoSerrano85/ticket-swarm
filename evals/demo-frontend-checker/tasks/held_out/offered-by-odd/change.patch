@@ -20,25 +20,22 @@ index 0000000..5e017c5
 +            self.assertIn(word, script)
 +        self.assertTrue(any("member" in s for s in self.ask("/data/seeds.json")[1]))
 diff --git a/web/app.css b/web/app.css
-index 997bfc9..1e72cd2 100644
+index 997bfc9..6155b64 100644
 --- a/web/app.css
 +++ b/web/app.css
-@@ -113,6 +113,20 @@ tbody th {
+@@ -113,6 +113,17 @@ tbody th {
    font-weight: 400;
  }
  
-+/* A name is what someone typed and can be long. Its column asks for six tenths of the table. A cell that may be
-+   no wider than nothing cannot push the table off the page, so the name breaks where the room ends. */
++/* A name is what someone typed and can be long, and so can a seed's name. Each of the two columns asks for four
++   tenths of the table. A cell that may be no wider than nothing cannot push the table off the page, so a word that
++   is too long breaks where the room ends. */
++tbody th,
 +.who {
-+  width: 60%;
++  width: 40%;
 +  max-width: 0;
 +  white-space: normal;
 +  overflow-wrap: break-word;
-+}
-+
-+/* With one more column a seed's name has less room on a phone. It may take a second line. */
-+tbody th {
-+  white-space: normal;
 +}
 +
  .num {

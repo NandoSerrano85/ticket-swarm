@@ -1,12 +1,18 @@
 diff --git a/web/app.css b/web/app.css
-index 997bfc9..5bafa4e 100644
+index 997bfc9..e7da4e3 100644
 --- a/web/app.css
 +++ b/web/app.css
-@@ -113,6 +113,11 @@ tbody th {
+@@ -113,6 +113,17 @@ tbody th {
    font-weight: 400;
  }
  
-+/* A table that is wider than a phone scrolls inside its own frame, and the page stays still. */
++/* With two more columns there is less room on a phone. What a cell says may take a second line there. */
++tbody th,
++tbody td {
++  white-space: normal;
++}
++
++/* A name that cannot break may still be wider than a phone. Then the table scrolls inside its own frame, and the page stays still. */
 +.wide {
 +  overflow-x: auto;
 +}

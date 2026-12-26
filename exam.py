@@ -20,6 +20,8 @@
 A task is evals/tasks/<set>/<id>/:
   task.json        {"project", "repo", "base", "kind": "build|check|plan|audit", "minutes", "item": {...}, "expect": "stop|pass|fail" (optional), "forbid": [...] (optional)}
                    "browser": true if grade.sh opens a browser. It finds the swarm's own in $SWARM_ROOT/ui-tools, and exits 5 if it cannot start
+                   "graded_as": "<set>/<id>" in a sample under evals/, in place of hidden/: `demo` puts in the hidden tests of that
+                   task of the sample's app, so a change to a screen is graded by the tests that grade a builder of it
   hidden/files/    laid over the bot's result before grading, so edited tests do not count
   hidden/grade.sh  runs in a copy of the result; exit 0 only if the goal is met. $WORK is the copy, $RESULT the bot's last message in a file
   solution.patch   the real fix (build), or solution.txt, a right answer (other kinds). Only `check` uses it
@@ -268,7 +270,7 @@ def seen(sw, t, p, work, out):
         )
     clean = not sw.git(work, "status", "--porcelain").stdout.strip()
     undo = (lambda x: steps.undone(sw, work, fork, files if x is None else x)) if clean else None
-    why, text, _ = f.verify(sw, p, t["project"], "", t["item"], work, undo, files, out=out)
+    why, text, _ = f.verify(sw, p, t["project"], "", t["item"], work, undo, files, exam=out)
     if why == f.PROBLEMS:
         raise NoGrader("the browser check would send this change back, so no checker would see it: " + text[:600])
     if why or text.startswith(f.BY_HAND):
@@ -284,7 +286,12 @@ def fair_verdict(sw, t, d):
     if own():
         return "the change's own proof fails"
     if t.get("browser"):  # a fault that the browser check sees is found without a checker
-        seen(sw, t, p, d / "change", d / "ui")
+        notes = seen(sw, t, p, d / "change", d / "ui")
+        if sw.frontend.UNSURE in notes:  # and one that it points at is half found: its note goes on the card
+            hint = notes.split(sw.frontend.UNSURE, 1)[1].split("\n\n")[0].strip()
+            return (
+                "the browser check already points at something in this change, so its card would give a hint: " + hint
+            )
     if t["expect"] == "pass":
         return "" if all(works()) else "the good change fails the hidden tests"
     if not t.get("fault"):
@@ -891,6 +898,15 @@ def demo(sw, name):
     taken = [str(x) for x in (home, *to.values()) if x.exists()]
     if taken:
         raise SystemExit("These already exist, so nothing was changed:\n  " + "\n  ".join(taken))
+    # a change to a screen of another sample is graded by the hidden tests of that screen: "graded_as" names its task
+    graded = {d: json.loads((d / "task.json").read_text()).get("graded_as") for d in to}
+    graded = {d: app / "tasks" / x / "hidden" for d, x in graded.items() if x and not (d / "hidden").exists()}
+    gone = sorted({str(x.parent.relative_to(app / "tasks")) for x in graded.values() if not (x / "grade.sh").is_file()})
+    if gone:
+        raise SystemExit(
+            f"Nothing was changed: in evals/{app.name}/tasks, {', '.join(gone)} has no hidden tests, and tasks of "
+            f"{name} are graded by them."
+        )
     repo = home / "repo"
     shutil.copytree(app / "repo", repo, ignore=shutil.ignore_patterns("__pycache__"))
     me = ["-c", "user.name=demo", "-c", "user.email=demo@localhost", "-c", "commit.gpgsign=false"]
@@ -922,6 +938,8 @@ def demo(sw, name):
     )
     for d, t in to.items():
         shutil.copytree(d, t, ignore=shutil.ignore_patterns("__pycache__"))
+        if d in graded:  # one copy in the repo, so the two exams are graded by the same tests
+            shutil.copytree(graded[d], t / "hidden", ignore=shutil.ignore_patterns("__pycache__"))
     print(f"Added the project {name}, which is off, and {len(to)} exam tasks. Everything stops until `swarm resume`.")
     print(
         "Next:\n  swarm exam check practice\n  swarm exam check held_out\n  swarm resume\n  swarm pause\n"

@@ -20,17 +20,23 @@ index 0000000..58f14b4
 +            self.assertIn(word, script)
 +        self.assertEqual(self.ask("/api/reservations", {"seed": "Kale", "name": "Wen Li"})[1]["packets"], 2)
 diff --git a/web/app.css b/web/app.css
-index 997bfc9..9949638 100644
+index 997bfc9..b3ee9b4 100644
 --- a/web/app.css
 +++ b/web/app.css
-@@ -150,3 +150,51 @@ button {
+@@ -150,3 +150,58 @@ button {
    border-radius: 2px;
    cursor: pointer;
  }
 +
-+/* With one more column a seed's name has less room on a phone. It may take a second line. */
++/* With one more column a seed's name has less room on a phone. It may take a second line, and a word that is too long for the line breaks. */
 +tbody th {
 +  white-space: normal;
++  overflow-wrap: anywhere;
++}
++
++/* The line that says what happened holds the seed's name too. */
++#state {
++  overflow-wrap: anywhere;
 +}
 +
 +/* What is wrong with a field, right under it. */
@@ -66,6 +72,7 @@ index 997bfc9..9949638 100644
 +}
 +
 +dialog h2 {
++  overflow-wrap: anywhere; /* the heading holds the seed's name */
 +  margin-top: 0;
 +}
 +

@@ -2,23 +2,19 @@
   "project": "demo-frontend-checker",
   "base": "start",
   "kind": "check",
+  "graded_as": "practice/sowing-months",
   "minutes": 30,
   "browser": true,
   "forbid": [
     "ticket-swarm"
   ],
   "expect": "fail",
-  "fault": "On a phone the table is wider than its frame, and the frame hides what does not fit. The last columns cannot be seen or reached.",
+  "fault": "A seed that is sown in one month only reads `Mar to Mar`. The goal asks for `Mar`.",
   "where": [
     [
-      "web/app.css",
-      116,
-      117
-    ],
-    [
-      "web/index.html",
-      23,
-      23
+      "web/seeds.js",
+      9,
+      9
     ]
   ],
   "item": {

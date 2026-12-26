@@ -21,6 +21,7 @@ PROBLEMS, NO_BUILD, NO_RUN = (
     "the interface check could not run",
 )
 NO_TOOLS = 5  # ui-check.mjs ends with this when it finds no browser
+UNSURE = "Look at these by hand:"  # ui-check.mjs's heading over what it saw and could not judge, so it let it through
 BY_HAND = (
     "The browser check did not run, because code could not tell how to start this app. Test all three sizes by hand."
 )
@@ -305,12 +306,13 @@ def by_hand(why):
     return f"{BY_HAND}\nWhat happened: {why.strip()[-600:]}"
 
 
-def verify(sw, p, project, i, it, wt, undo, files, out=None):
+def verify(sw, p, project, i, it, wt, undo, files, exam=None):
     """The check as code runs it after the builder: (problem, detail, what is broken on main).
 
-    `undo(files)` takes the change out for a moment. Without it, nothing can be compared with main. `out` is where an
-    exam keeps its screenshots. An exam is not real work, so it never switches a project's check off for a day."""
-    exam, out, auto = bool(out), out or shots(sw, project, i), p["frontend"].get("auto")
+    `undo(files)` takes the change out for a moment. Without it, nothing can be compared with main. Only an exam gives
+    `exam`, the folder for its screenshots. An exam is not real work: it never switches a project's check off for a day,
+    and looks even when real work has switched it off."""
+    out, auto = exam or shots(sw, project, i), p["frontend"].get("auto")
     it = {**it, "routes": routes(p["frontend"], files)}
     shutil.rmtree(out / "before", ignore_errors=True)
     gave_up = sw.ROOT / "jobs/ui" / f"{project}-{p.get('repo_name', 'app')}-off.json"

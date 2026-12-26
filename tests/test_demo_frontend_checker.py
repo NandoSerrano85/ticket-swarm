@@ -11,6 +11,7 @@ import filecmp
 import json
 import os
 import re
+import shutil
 import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -97,17 +98,30 @@ class Tasks(Screens):
                 )
 
     def test_each_change_is_graded_by_the_hidden_tests_of_its_screen(self):
-        """The same tests that grade a builder. A copy that drifted would grade the two exams by different rules."""
-        screens = {json.loads(f.read_text())["item"]["goal"]: f.parent for f in BUILD.glob("tasks/*/*/task.json")}
+        """The same tests that grade a builder, and one copy of them in the repo. A task names the screen it changes,
+        and its hidden tests are put in when the exam is added. So the two exams cannot drift apart."""
+        self.assertEqual(list(OURS.glob("tasks/*/*/hidden")), [])
+        files = lambda d: sorted(str(f.relative_to(d)) for f in d.rglob("*") if f.is_file())  # noqa: E731
         for i, t in self.tasks().items():
             with self.subTest(i):
-                theirs = screens[t["item"]["goal"]] / "hidden"
-                files = lambda d: sorted(str(f.relative_to(d)) for f in d.rglob("*") if f.is_file())  # noqa: E731
-                self.assertEqual(files(t["dir"] / "hidden"), files(theirs))
+                theirs = BUILD / "tasks" / t["graded_as"]
+                self.assertEqual(json.loads((theirs / "task.json").read_text())["item"]["goal"], t["item"]["goal"])
+                self.assertTrue(i.startswith(theirs.name + "-"))
+                self.assertEqual(files(t["dir"] / "hidden"), files(theirs / "hidden"))
+                self.assertIn("files/_grade/check.mjs", files(theirs / "hidden"))
                 # byte for byte: by size and time alone, a changed digit in a file of the same age would pass
-                _, differ, odd = filecmp.cmpfiles(t["dir"] / "hidden", theirs, files(theirs), shallow=False)
-                self.assertEqual(differ + odd, [])
-                self.assertTrue(t["dir"].name.startswith(theirs.parent.name + "-"))
+                same = filecmp.cmpfiles(t["dir"] / "hidden", theirs / "hidden", files(theirs / "hidden"), shallow=False)
+                self.assertEqual(same[1] + same[2], [])
+
+    def test_nothing_is_added_when_a_screen_has_no_hidden_tests(self):
+        shutil.rmtree(self.home)
+        shutil.rmtree(self.s.ROOT / "evals/tasks")
+        shutil.rmtree(self.s.ROOT / "evals/demo-frontend/tasks/held_out/offered-by/hidden")
+        with self.assertRaises(SystemExit) as x:
+            self.exam("demo", self.WORD)
+        self.assertIn("has no hidden tests", str(x.exception))
+        self.assertIn("held_out/offered-by", str(x.exception))
+        self.assertFalse(self.home.exists() or (self.s.ROOT / "evals/tasks").exists())
 
     def test_every_change_applies_and_its_own_proof_passes(self):
         """What a checker gets has passed the builder's own tests, the faulty changes too."""
@@ -300,12 +314,12 @@ class Sitting(Screens):
         self.check = (f.NO_RUN, "SETUP: the app did not start.")
         undo = lambda files: contextlib.nullcontext()  # noqa: E731
         off = self.s.ROOT / "jobs/ui" / f"{self.NAME}-app-off.json"
-        why, text, _ = f.verify(self.s, p, self.NAME, "", {}, self.d, undo, [], out=self.d / "shots")
+        why, text, _ = f.verify(self.s, p, self.NAME, "", {}, self.d, undo, [], exam=self.d / "shots")
         self.assertEqual((why, text.startswith(f.BY_HAND), off.exists()), ("", True, False))
         f.verify(self.s, p, self.NAME, "7", {}, self.d, undo, [])  # real work
         self.assertTrue(off.exists())
         self.checked.clear()
-        f.verify(self.s, p, self.NAME, "", {}, self.d, undo, [], out=self.d / "shots")
+        f.verify(self.s, p, self.NAME, "", {}, self.d, undo, [], exam=self.d / "shots")
         self.assertEqual(len(self.checked), 2)  # it looked, with the change and without it
 
     def test_a_browser_check_that_could_not_run_is_not_a_failed_run(self):
@@ -378,7 +392,7 @@ class Sitting(Screens):
 
 class Fair(Screens):
     def test_a_fault_the_browser_check_sees_is_not_one_for_this_exam(self):
-        t = self.tasks()["sowing-months-cut-off"]
+        t = self.tasks()["sowing-months-column-hidden"]
         self.check = (
             self.s.frontend.PROBLEMS,
             "1 problems:\n- / (phone): scrolls sideways at 360px because of <table>",
@@ -389,6 +403,21 @@ class Fair(Screens):
         self.assertEqual(self.checked[0][3].name, "change")  # the change itself was opened, as it is laid out
         self.check = (self.s.frontend.NO_RUN, "SETUP: the app did not start.")
         self.assertIn("the browser check could not run", self.x.fair(self.s, t))
+
+    def test_a_change_the_browser_check_points_at_is_not_one_for_this_exam(self):
+        """The browser check lets some things through with a note to look at them by hand. Such a note on the card is a
+        hint, and then the exam no longer measures what a checker finds alone."""
+        f = self.s.frontend
+        self.assertIn(f"\\n{f.UNSURE}\\n", (ROOT / "ui-check.mjs").read_text())  # the heading that the check prints
+        note = f"No problems found.\n\n{f.UNSURE}\n- / (phone): content is cut off at the side: <th.num>\n\nMeasured:\n- /: x"
+        for i in ("sowing-months-column-hidden", "sowing-months-plain"):
+            self.check = ("", note)
+            why = self.x.fair(self.s, self.tasks()[i])
+            self.assertIn("the browser check already points at something in this change", why)
+            self.assertIn("content is cut off at the side: <th.num>", why)
+            self.assertNotIn("Measured", why)
+        self.one("sowing-months-plain", "VERDICT: PASS")  # a run still goes on: its card is the card of real work
+        self.assertIn("content is cut off at the side", self.cards[-1][1])
 
     def test_a_change_with_no_screen_is_checked_as_before(self):
         """The checker's first exam has no browser in it, and must not need one."""
@@ -413,6 +442,18 @@ class Browser(Screens):
             h["frontend"]["browser"] = os.environ["UI_BROWSER"]
             self.s.save(self.home / "harness.json", h)
 
+    def wide(self, t, overflow):
+        """Makes the list of this change wider than a phone again, and does this with what does not fit."""
+        patch = t["dir"] / "change.patch"
+        text = patch.read_text()
+        for old, new in (
+            ("+  white-space: normal;", "+  white-space: nowrap;"),
+            ("overflow-x: auto;", f"overflow-x: {overflow};"),
+        ):
+            self.assertEqual(text.count(old), 1)
+            text = text.replace(old, new)
+        patch.write_text(text)
+
     def test_every_fault_is_real_unseen_by_the_browser_check_and_every_good_change_is_good(self):
         ts = self.tasks()
         with ThreadPoolExecutor(4) as pool:
@@ -420,14 +461,20 @@ class Browser(Screens):
         self.assertEqual(got, dict.fromkeys(ts, ""))
 
     def test_a_fault_the_browser_check_sees_is_unfair(self):
-        t = self.tasks()["sowing-months-cut-off"]
-        patch = t["dir"] / "change.patch"
-        text = patch.read_text()
-        self.assertEqual(text.count("overflow-x: hidden;"), 1)
-        patch.write_text(text.replace("overflow-x: hidden;", "overflow-x: visible;"))
+        t = self.tasks()["sowing-months-one-month-twice"]
+        self.wide(t, "visible")
         why = self.x.fair(self.s, t)
         self.assertIn("the browser check would send this change back", why)
         self.assertIn("scrolls sideways", why)
+
+    def test_a_fault_the_browser_check_points_at_is_unfair(self):
+        """The frame hides what does not fit. The browser check lets that through, with a note. This fault was in the
+        exam once, and its card gave the hint."""
+        t = self.tasks()["sowing-months-one-month-twice"]
+        self.wide(t, "hidden")
+        why = self.x.fair(self.s, t)
+        self.assertIn("the browser check already points at something in this change", why)
+        self.assertIn("content is cut off at the side", why)
 
     def test_the_card_of_a_real_run_has_real_measurements(self):
         shots = []

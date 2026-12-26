@@ -1,8 +1,8 @@
 diff --git b/web/app.css a/web/app.css
-index 348eceb..5bafa4e 100644
+index 38f625d..e7da4e3 100644
 --- b/web/app.css
 +++ a/web/app.css
-@@ -118,13 +118,6 @@ tbody th {
+@@ -124,13 +124,6 @@ tbody td {
    overflow-x: auto;
  }
  
