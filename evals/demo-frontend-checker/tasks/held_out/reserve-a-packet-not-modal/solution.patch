@@ -1,8 +1,8 @@
 diff --git b/web/app.css a/web/app.css
-index 333aa59..9949638 100644
+index 916bbc7..b3ee9b4 100644
 --- b/web/app.css
 +++ a/web/app.css
-@@ -176,8 +176,6 @@ tbody th {
+@@ -182,8 +182,6 @@ tbody th {
  }
  
  dialog {
@@ -11,7 +11,7 @@ index 333aa59..9949638 100644
    width: min(24rem, calc(100vw - 2rem));
    padding: calc(var(--step) * 3);
    color: var(--ink);
-@@ -186,6 +184,10 @@ dialog {
+@@ -192,6 +190,10 @@ dialog {
    border-radius: 0;
  }
  
@@ -20,8 +20,8 @@ index 333aa59..9949638 100644
 +}
 +
  dialog h2 {
+   overflow-wrap: anywhere; /* the heading holds the seed's name */
    margin-top: 0;
- }
 diff --git b/web/seeds.js a/web/seeds.js
 index 5283aac..dfa3f00 100644
 --- b/web/seeds.js

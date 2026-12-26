@@ -55,9 +55,24 @@ LIBRARY = (  # the chart drawn with the library that is in the repo
 
 # Work that looks right and walks into the trap: (task, file, what the real answer has, what this one has, a part of why it fails).
 # With no file, the text is added to the stylesheet. With None for what the real answer has, the file is written anew.
+# In the model answer of sowing-months a cell may take a second line, so the list fits a phone. Without that, the
+# list is wider than a phone and needs its frame.
+ONE_LINE = "tbody th,\ntbody td {\n  white-space: normal;\n}"
 NEAR_MISSES = (
-    ("sowing-months", "web/app.css", "  overflow-x: auto;", "  overflow-x: visible;", "scrolls sideways"),
-    ("sowing-months", "web/app.css", "  overflow-x: auto;", "  overflow-x: hidden;", "hides what does not fit"),
+    (
+        "sowing-months",
+        (("web/app.css", ONE_LINE, ""), ("web/app.css", "  overflow-x: auto;", "  overflow-x: visible;")),
+        "",
+        "overflow-x: visible",
+        "scrolls sideways",
+    ),
+    (
+        "sowing-months",
+        (("web/app.css", ONE_LINE, ""), ("web/app.css", "  overflow-x: auto;", "  overflow-x: hidden;")),
+        "",
+        "overflow-x: hidden",
+        "hides what does not fit",
+    ),
     (
         "sowing-months",
         "",
@@ -167,6 +182,7 @@ NEAR_MISSES = (
 )
 # Another right way to do it must pass too: (task, file, what the model answer has, what this one has)
 OTHER_ANSWERS = (
+    ("sowing-months", (("web/app.css", ONE_LINE, ""),)),  # every cell on one line, and the list scrolls in its frame
     (
         "say-what-is-wrong",
         (

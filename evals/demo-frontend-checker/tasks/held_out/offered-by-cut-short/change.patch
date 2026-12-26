@@ -20,10 +20,10 @@ index 0000000..5e017c5
 +            self.assertIn(word, script)
 +        self.assertTrue(any("member" in s for s in self.ask("/data/seeds.json")[1]))
 diff --git a/web/app.css b/web/app.css
-index 997bfc9..a50e048 100644
+index 997bfc9..eba2be9 100644
 --- a/web/app.css
 +++ b/web/app.css
-@@ -113,6 +113,17 @@ tbody th {
+@@ -113,6 +113,18 @@ tbody th {
    font-weight: 400;
  }
  
@@ -33,9 +33,10 @@ index 997bfc9..a50e048 100644
 +  overflow-wrap: anywhere;
 +}
 +
-+/* With one more column a seed's name has less room on a phone. It may take a second line. */
++/* With one more column a seed's name has less room on a phone. It may take a second line, and a word that is too long for the line breaks. */
 +tbody th {
 +  white-space: normal;
++  overflow-wrap: anywhere;
 +}
 +
  .num {

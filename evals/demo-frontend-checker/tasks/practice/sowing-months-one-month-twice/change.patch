@@ -20,22 +20,29 @@ index 0000000..0e1abbb
 +            self.assertIn(word, script)
 +        self.assertTrue(any("sow" in s for s in self.ask("/data/seeds.json")[1]))
 diff --git a/web/app.css b/web/app.css
-index 997bfc9..0d59b1f 100644
+index 997bfc9..e7da4e3 100644
 --- a/web/app.css
 +++ b/web/app.css
-@@ -113,6 +113,10 @@ tbody th {
+@@ -113,6 +113,17 @@ tbody th {
    font-weight: 400;
  }
  
++/* With two more columns there is less room on a phone. What a cell says may take a second line there. */
++tbody th,
++tbody td {
++  white-space: normal;
++}
++
++/* A name that cannot break may still be wider than a phone. Then the table scrolls inside its own frame, and the page stays still. */
 +.wide {
-+  overflow-x: hidden;
++  overflow-x: auto;
 +}
 +
  .num {
    text-align: right;
    font-variant-numeric: tabular-nums;
 diff --git a/web/index.html b/web/index.html
-index 5a59fca..28453dd 100644
+index 5a59fca..2fb9ee3 100644
 --- a/web/index.html
 +++ b/web/index.html
 @@ -20,15 +20,19 @@
@@ -51,7 +58,7 @@ index 5a59fca..28453dd 100644
 -    </thead>
 -    <tbody></tbody>
 -  </table>
-+  <div id="list" class="wide" hidden>
++  <div id="list" class="wide" role="region" aria-label="Seeds to swap" tabindex="0" hidden>
 +    <table id="seeds">
 +      <thead>
 +        <tr>
@@ -68,7 +75,7 @@ index 5a59fca..28453dd 100644
  <script src="/seeds.js"></script>
  </body>
 diff --git a/web/seeds.js b/web/seeds.js
-index 01cad11..2982bc7 100644
+index 01cad11..6e00e7a 100644
 --- a/web/seeds.js
 +++ b/web/seeds.js
 @@ -1,5 +1,19 @@
@@ -80,7 +87,7 @@ index 01cad11..2982bc7 100644
 +function months(sow) {
 +  if (!sow) return "Not given";
 +  const [first, last] = sow.map((m) => MONTHS[m - 1]);
-+  return first === last ? first : `${first} to ${last}`;
++  return `${first} to ${last}`;
 +}
 +
 +function cell(text) {

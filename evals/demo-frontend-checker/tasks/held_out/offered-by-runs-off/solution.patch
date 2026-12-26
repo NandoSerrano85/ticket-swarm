@@ -1,5 +1,5 @@
 diff --git b/web/app.css a/web/app.css
-index 20acd21..a50e048 100644
+index 98fbf3d..eba2be9 100644
 --- b/web/app.css
 +++ a/web/app.css
 @@ -116,6 +116,7 @@ tbody th {
@@ -9,4 +9,4 @@ index 20acd21..a50e048 100644
 +  overflow-wrap: anywhere;
  }
  
- /* With one more column a seed's name has less room on a phone. It may take a second line. */
+ /* With one more column a seed's name has less room on a phone. It may take a second line, and a word that is too long for the line breaks. */

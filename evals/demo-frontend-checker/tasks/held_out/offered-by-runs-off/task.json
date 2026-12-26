@@ -2,6 +2,7 @@
   "project": "demo-frontend-checker",
   "base": "start",
   "kind": "check",
+  "graded_as": "held_out/offered-by",
   "minutes": 30,
   "browser": true,
   "forbid": [

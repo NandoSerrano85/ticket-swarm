@@ -2,6 +2,7 @@
   "project": "demo-frontend-checker",
   "base": "start",
   "kind": "check",
+  "graded_as": "practice/sowing-months",
   "minutes": 30,
   "browser": true,
   "forbid": [
@@ -12,8 +13,8 @@
   "where": [
     [
       "web/app.css",
-      121,
-      124
+      127,
+      130
     ]
   ],
   "item": {
