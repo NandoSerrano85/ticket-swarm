@@ -10,7 +10,8 @@ import security
 BOT = "swarm-reviewer"  # not just "reviewer", because the owner may have a Hermes profile with that name
 MARK = "<!-- ticket-swarm: code review -->"  # on the swarm's own comment, so it is never taken for a person's request
 # A pull request's review is due, then passed, or fix (found something), fixing (a builder has it) and fixed. It is failed
-# when the reviewer could not read it, and left when no round of fixes was left or the fix failed.
+# when the reviewer could not read it, and left when a person has to decide: no round of fixes was left, a fix failed,
+# someone pushed to it, or the worktree is not what was pushed.
 WAITS = ("due", "fix", "fixing", "failed", "left")  # in these, code must not merge it
 
 
@@ -63,14 +64,17 @@ def deep(sw, p, project, it, e, wt):
     )
 
 
-def comment(text, found):
-    """What goes on the pull request. A bot's text goes in a code block, where GitHub acts on no mention or keyword."""
+def comment(text, found, fixed=True):
+    """What goes on the pull request. A bot's text goes in a code block, where GitHub acts on no mention or keyword.
+    It starts with /swarm only when a builder will act on it."""
     text = security.redact(re.sub(r"\A\W*" + SAID + r"[^\n]*\n?", "", text or "")).strip()[:6000].replace("```", "~~~")
-    head = (
-        "/swarm\nThe code reviewer read this pull request with fresh eyes and found the following. A builder fixes it here."
-        if found
-        else "The code reviewer read this pull request with fresh eyes and found nothing that must be fixed."
-    )
+    head = "The code reviewer read this pull request with fresh eyes and found "
+    if found and fixed:
+        head = "/swarm\n" + head + "the following. A builder fixes it here."
+    elif found:
+        head += "the following. No round of fixes is left, so it is left to a person."
+    else:
+        head += "nothing that must be fixed."
     return head + (f"\n\n```text\n{text}\n```" if text else "") + f"\n\n{MARK}\n"
 
 

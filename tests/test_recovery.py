@@ -929,6 +929,29 @@ class Unpaid(without_tests(test_swarm.Auto)):
             self.poll()
             self.assertEqual(self.state("x"), "building", (notes, job))
 
+    def test_a_fix_that_failed_while_it_waited_is_never_merged_by_code(self):
+        """The owner asked for a change, the checker failed it twice, and those commits are still in the worktree."""
+        self.view = {"statusCheckRollup": [self.red("unit", 1, [self.SAYS])]}
+        self.merging()
+        self.until("pr")
+        e = self.st["items"]["p/x"]
+        self.view = {"headRefOid": e["head"], "comments": [self.comment("/swarm use the other date format")]}
+        self.poll()
+        for n in range(2):
+            self.until("building")
+            self.commit("x", text=f"wrong {n}\n")
+            self.finish(self.last())
+            self.until("checking")
+            self.finish(self.last(), text="VERDICT: FAIL\nstill wrong")
+            self.tick()
+        self.assertEqual(self.state("x"), "pr")
+        green = {"name": "unit", "status": "COMPLETED", "conclusion": "SUCCESS"}
+        self.view = {"headRefOid": e["head"], "statusCheckRollup": [green]}
+        for _ in range(4):
+            self.poll()
+        self.assertEqual(self.state("x"), "pr")
+        self.assertFalse(any(c[1:3] == ["pr", "merge"] for c in self.gh))
+
     def test_a_pull_request_that_waits_for_a_person_is_never_merged_by_green_checks(self):
         self.waiting()
         self.view = {"statusCheckRollup": [{"name": "unit", "status": "COMPLETED", "conclusion": "SUCCESS"}]}
