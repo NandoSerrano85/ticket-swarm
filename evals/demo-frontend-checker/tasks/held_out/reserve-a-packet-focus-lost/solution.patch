@@ -1,0 +1,32 @@
+diff --git b/web/seeds.js a/web/seeds.js
+index b539c22..dfa3f00 100644
+--- b/web/seeds.js
++++ a/web/seeds.js
+@@ -72,7 +72,7 @@ form.addEventListener("submit", async (event) => {
+ });
+ 
+ async function reserve() {
+-  const { seed } = wanted;
++  const { seed, row, button } = wanted;
+   let words = `A packet of ${seed.seed} is yours. Collect it from the box within a week.`;
+   try {
+     const answer = await fetch("/api/reservations", {
+@@ -97,9 +97,17 @@ async function reserve() {
+     return form.elements.name.focus();
+   }
+   dialog.close();
+-  await load();
++  // Only this row changes. The button that opened the dialog stays, so focus goes back to it.
++  row.cells[1].textContent = seed.packets;
++  if (seed.packets < 1) {
++    row.cells[2].replaceChildren("None left");
++  }
+   state.hidden = false; // the status line says what happened, so a screen reader hears it too
+   state.textContent = words;
++  if (!button.isConnected) {
++    state.tabIndex = -1;
++    state.focus(); // the button is gone with the last packet, so focus goes to the words that say what happened
++  }
+ }
+ 
+ document.getElementById("reserve-cancel").addEventListener("click", () => dialog.close());

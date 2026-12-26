@@ -1,11 +1,22 @@
 diff --git a/web/app.css b/web/app.css
-index 997bfc9..5748462 100644
+index 997bfc9..b3ee9b4 100644
 --- a/web/app.css
 +++ b/web/app.css
-@@ -150,3 +150,46 @@ button {
+@@ -150,3 +150,58 @@ button {
    border-radius: 2px;
    cursor: pointer;
  }
++
++/* With one more column a seed's name has less room on a phone. It may take a second line, and a word that is too long for the line breaks. */
++tbody th {
++  white-space: normal;
++  overflow-wrap: anywhere;
++}
++
++/* The line that says what happened holds the seed's name too. */
++#state {
++  overflow-wrap: anywhere;
++}
 +
 +/* What is wrong with a field, right under it. */
 +.error {
@@ -40,6 +51,7 @@ index 997bfc9..5748462 100644
 +}
 +
 +dialog h2 {
++  overflow-wrap: anywhere; /* the heading holds the seed's name */
 +  margin-top: 0;
 +}
 +
@@ -78,10 +90,10 @@ index 5a59fca..b9d3246 100644
  <script src="/seeds.js"></script>
  </body>
 diff --git a/web/seeds.js b/web/seeds.js
-index 01cad11..66048b2 100644
+index 01cad11..dfa3f00 100644
 --- a/web/seeds.js
 +++ b/web/seeds.js
-@@ -1,17 +1,47 @@
+@@ -1,18 +1,51 @@
 -// The list of seeds on the home page, from /data/seeds.json.
 +// The list of seeds on the home page, from /data/seeds.json, and the dialog that reserves a packet.
  const table = document.getElementById("seeds");
@@ -90,7 +102,9 @@ index 01cad11..66048b2 100644
 +const form = document.getElementById("reserve-form");
 +const title = document.getElementById("reserve-title");
 +const error = document.getElementById("reserve-error");
-+let wanted = null; // the seed the open dialog is about, and its row
++const send = form.querySelector('button[type="submit"]');
++let shown = []; // each seed in the list, with its row
++let wanted = null; // what the open dialog is about: the seed, its row, and the button that opened the dialog
 +
 +// The last cell of a row: a button while there are packets, and words when there are none.
 +function offer(s, row) {
@@ -101,7 +115,8 @@ index 01cad11..66048b2 100644
 +  button.textContent = "Reserve";
 +  button.setAttribute("aria-label", `Reserve ${s.seed}`);
 +  button.addEventListener("click", () => {
-+    wanted = { seed: s, row };
++    // The server keeps the packets of a seed with the first offer of that name, so that is the row that changes.
++    wanted = { ...shown.find((x) => x.seed.seed === s.seed), button };
 +    title.textContent = `Reserve ${s.seed}`;
 +    form.reset();
 +    say("");
@@ -124,8 +139,8 @@ index 01cad11..66048b2 100644
 +}
  
  function show(seeds) {
-   const rows = seeds.map((s) => {
-     const row = document.createElement("tr");
+-  const rows = seeds.map((s) => {
+-    const row = document.createElement("tr");
 -    const seed = document.createElement("th");
 -    seed.scope = "row";
 -    seed.textContent = s.seed;
@@ -133,11 +148,15 @@ index 01cad11..66048b2 100644
 -    packets.className = "num";
 -    packets.textContent = s.packets;
 -    row.append(seed, packets);
-+    fill(row, s);
-     return row;
+-    return row;
++  shown = seeds.map((s) => ({ seed: s, row: document.createElement("tr") }));
++  const rows = shown.map((x) => {
++    fill(x.row, x.seed);
++    return x.row;
    });
    table.tBodies[0].replaceChildren(...rows);
-@@ -20,6 +50,46 @@ function show(seeds) {
+   table.hidden = rows.length === 0;
+@@ -20,6 +53,65 @@ function show(seeds) {
    state.textContent = rows.length ? "" : "No seeds yet. Be the first to offer some.";
  }
  
@@ -150,7 +169,18 @@ index 01cad11..66048b2 100644
 +
 +form.addEventListener("submit", async (event) => {
 +  event.preventDefault();
-+  const { seed, row } = wanted;
++  if (send.disabled) return; // a second tap while the wish is on its way must not take a second packet
++  send.disabled = true;
++  try {
++    await reserve();
++  } finally {
++    send.disabled = false;
++  }
++});
++
++async function reserve() {
++  const { seed, row, button } = wanted;
++  let words = `A packet of ${seed.seed} is yours. Collect it from the box within a week.`;
 +  try {
 +    const answer = await fetch("/api/reservations", {
 +      method: "POST",
@@ -158,11 +188,17 @@ index 01cad11..66048b2 100644
 +      body: JSON.stringify({ seed: seed.seed, name: form.elements.name.value }),
 +    });
 +    const got = await answer.json();
-+    if (!answer.ok) {
++    if (answer.status === 409) {
++      // Someone else was faster. The list would go on offering what is gone, so it is put right.
++      seed.packets = 0;
++      words = `The last packet of ${seed.seed} has just gone.`;
++    } else if (!answer.ok) {
 +      say(Object.values(got.errors || {})[0] || "That did not work. Try again in a moment.");
 +      return form.elements.name.focus();
++    } else {
++      seed.packets = got.packets;
++      if (seed.packets < 1) words = `The last packet of ${seed.seed} is yours. Collect it from the box within a week.`;
 +    }
-+    seed.packets = got.packets;
 +  } catch {
 +    say("The wish could not be sent. Check your connection and try again.");
 +    return form.elements.name.focus();
@@ -172,12 +208,14 @@ index 01cad11..66048b2 100644
 +  row.cells[1].textContent = seed.packets;
 +  if (seed.packets < 1) {
 +    row.cells[2].replaceChildren("None left");
-+    state.hidden = false;
-+    state.tabIndex = -1;
-+    state.textContent = `The last packet of ${seed.seed} is yours. Collect it from the box within a week.`;
-+    state.focus(); // its button is gone, so focus goes to the words that say what happened
 +  }
-+});
++  state.hidden = false; // the status line says what happened, so a screen reader hears it too
++  state.textContent = words;
++  if (!button.isConnected) {
++    state.tabIndex = -1;
++    state.focus(); // the button is gone with the last packet, so focus goes to the words that say what happened
++  }
++}
 +
 +document.getElementById("reserve-cancel").addEventListener("click", () => dialog.close());
 +

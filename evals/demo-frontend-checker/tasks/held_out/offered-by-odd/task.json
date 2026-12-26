@@ -1,0 +1,22 @@
+{
+  "project": "demo-frontend-checker",
+  "base": "start",
+  "kind": "check",
+  "graded_as": "held_out/offered-by",
+  "minutes": 30,
+  "browser": true,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "pass",
+  "item": {
+    "goal": "The list of seeds also shows who offers each one, in a new column `Offered by` between `Seed` and `Packets`.",
+    "proof": "python3 -m unittest tests.test_offered_by",
+    "area": [
+      "web",
+      "tests/test_offered_by.py"
+    ],
+    "blocked_by": [],
+    "size": "M"
+  }
+}

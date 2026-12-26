@@ -21,6 +21,7 @@ PROBLEMS, NO_BUILD, NO_RUN = (
     "the interface check could not run",
 )
 NO_TOOLS = 5  # ui-check.mjs ends with this when it finds no browser
+UNSURE = "Look at these by hand:"  # ui-check.mjs's heading over what it saw and could not judge, so it let it through
 BY_HAND = (
     "The browser check did not run, because code could not tell how to start this app. Test all three sizes by hand."
 )
@@ -176,18 +177,19 @@ def for_builder(sw, p, project, i, it, wt):
     return text
 
 
-def for_checker(sw, p, project, i, it, wt, notes):
-    """`notes` is what the browser check said. It is only there when screens changed."""
+def for_checker(sw, p, project, i, it, wt, notes, out=None):
+    """`notes` is what the browser check said. It is only there when screens changed. `out` is where an exam keeps its screenshots."""
     p = resolve(sw, p, it["area"], near=True, sure=bool(notes))
     if not p or (p["frontend"].get("auto") and not notes):
         return ""
     name, there = brief(p, wt)
-    old = shots(sw, project, i) / "before"
+    out = out or shots(sw, project, i)
+    old = out / "before"
     pages = [x if isinstance(x, str) else x.get("name") or x["path"] for x in it.get("pages", [])]
     return (
         "\nThis changes what people see. Load the `frontend-review` skill and follow it.\n"
         + (f"Design brief: {name}\n" if there else "There is no design brief. Compare with the existing screens.\n")
-        + f"Screenshots at three sizes, if the check ran: {shots(sw, project, i)}\n"
+        + f"Screenshots at three sizes, if the check ran: {out}\n"
         + (f"The same pages before this change: {old}\n" if (old / "report.json").exists() else "")
         + (
             f"Opened for this item: {', '.join(pages)}\n"
@@ -304,29 +306,32 @@ def by_hand(why):
     return f"{BY_HAND}\nWhat happened: {why.strip()[-600:]}"
 
 
-def verify(sw, p, project, i, it, wt, undo, files):
+def verify(sw, p, project, i, it, wt, undo, files, exam=None):
     """The check as code runs it after the builder: (problem, detail, what is broken on main).
 
-    `undo(files)` takes the change out for a moment. Without it, nothing can be compared with main."""
-    out, auto = shots(sw, project, i), p["frontend"].get("auto")
+    `undo(files)` takes the change out for a moment. Without it, nothing can be compared with main. Only an exam gives
+    `exam`, the folder for its screenshots. An exam is not real work: it never switches a project's check off for a day,
+    and looks even when real work has switched it off."""
+    out, auto = exam or shots(sw, project, i), p["frontend"].get("auto")
     it = {**it, "routes": routes(p["frontend"], files)}
     shutil.rmtree(out / "before", ignore_errors=True)
     gave_up = sw.ROOT / "jobs/ui" / f"{project}-{p.get('repo_name', 'app')}-off.json"
-    if auto and sw.load(gave_up, {"until": 0})["until"] > time.time():
+    if auto and not exam and sw.load(gave_up, {"until": 0})["until"] > time.time():
         shutil.rmtree(out, ignore_errors=True)  # screenshots of an earlier attempt would mislead
         return "", by_hand(sw.load(gave_up, {})["why"]), ""
     if not undo:
-        why, text = run(sw, p, project, i, it, wt)
+        why, text = run(sw, p, project, i, it, wt, out)
         return ("", by_hand(text), "") if auto and why else (why, text, "")
     with undo([]):  # a build may rewrite tracked files, and those are put back
-        why, text = run(sw, p, project, i, it, wt)
+        why, text = run(sw, p, project, i, it, wt, out)
     if not why or (why == PROBLEMS and p["frontend"].get("strict", True) != "new"):
         return why, text, ""
     with undo(None):
         old, _ = run(sw, p, project, i, it, wt, out / "before")
     if why != PROBLEMS:
         if old in (NO_RUN, NO_BUILD) and auto:  # we guessed how to run it, so it must not hold up the work
-            sw.save(gave_up, {"until": time.time() + 86400, "why": text[-600:]})
+            if not exam:
+                sw.save(gave_up, {"until": time.time() + 86400, "why": text[-600:]})
             return "", by_hand(text[-600:]), ""
         if old in (NO_RUN, NO_BUILD):  # not this bot's fault, so it does not cost an attempt
             return "the browser check cannot run on main either, without this change", text, "the browser check"

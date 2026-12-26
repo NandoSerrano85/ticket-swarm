@@ -1,0 +1,52 @@
+diff --git b/web/app.css a/web/app.css
+index f5a54a7..e655feb 100644
+--- b/web/app.css
++++ a/web/app.css
+@@ -151,6 +151,7 @@ button {
+   cursor: pointer;
+ }
+ 
++/* A bar chart from plain elements: the number, a bar in a track of fixed height, and the month. */
+ .bars {
+   display: flex;
+   gap: 2px;
+@@ -182,7 +183,12 @@ button {
+   background: var(--ink);
+ }
+ 
++.bar-value,
+ .bar-label {
+   display: block;
+   font: 0.6875rem/1.6 "Courier New", Courier, monospace;
+ }
++
++.bar-value {
++  font-variant-numeric: tabular-nums;
++}
+diff --git b/web/swaps.js a/web/swaps.js
+index f4efb54..b6bb5b0 100644
+--- b/web/swaps.js
++++ a/web/swaps.js
+@@ -8,18 +8,20 @@ function show(swaps) {
+   const most = Math.max(1, ...Object.values(swaps));
+   const bars = months.map((month) => {
+     const item = document.createElement("li");
++    const value = document.createElement("span");
++    value.className = "bar-value";
++    value.textContent = swaps[month];
+     const track = document.createElement("span");
+     track.className = "bar-track";
+     const bar = document.createElement("span");
+     bar.className = "bar";
+     bar.dataset.month = month;
+     bar.style.height = `${(swaps[month] / most) * 100}%`;
+-    bar.title = `${swaps[month]} swaps`;
+     track.append(bar);
+     const label = document.createElement("span");
+     label.className = "bar-label";
+     label.textContent = MONTHS[Number(month.slice(5)) - 1] || month;
+-    item.append(track, label);
++    item.append(value, track, label);
+     return item;
+   });
+   chart.replaceChildren(...bars);

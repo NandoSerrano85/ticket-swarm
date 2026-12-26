@@ -1,0 +1,13 @@
+diff --git b/web/members.html a/web/members.html
+index 75c0d66..7d18574 100644
+--- b/web/members.html
++++ a/web/members.html
+@@ -3,7 +3,7 @@
+ <head>
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1">
+-<title>Seeds to swap · Hollow Lane seed swap</title>
++<title>Members · Hollow Lane seed swap</title>
+ <link rel="stylesheet" href="/app.css">
+ </head>
+ <body>

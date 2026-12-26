@@ -1,0 +1,48 @@
+diff --git b/web/app.css a/web/app.css
+index 916bbc7..b3ee9b4 100644
+--- b/web/app.css
++++ a/web/app.css
+@@ -182,8 +182,6 @@ tbody th {
+ }
+ 
+ dialog {
+-  position: fixed;
+-  top: 20vh;
+   width: min(24rem, calc(100vw - 2rem));
+   padding: calc(var(--step) * 3);
+   color: var(--ink);
+@@ -192,6 +190,10 @@ dialog {
+   border-radius: 0;
+ }
+ 
++dialog::backdrop {
++  background: rgb(35 48 31 / 0.6);
++}
++
+ dialog h2 {
+   overflow-wrap: anywhere; /* the heading holds the seed's name */
+   margin-top: 0;
+diff --git b/web/seeds.js a/web/seeds.js
+index 5283aac..dfa3f00 100644
+--- b/web/seeds.js
++++ a/web/seeds.js
+@@ -23,7 +23,8 @@ function offer(s, row) {
+     title.textContent = `Reserve ${s.seed}`;
+     form.reset();
+     say("");
+-    dialog.show();
++    // showModal moves focus into the dialog, keeps it there, closes on Escape, and gives focus back to this button.
++    dialog.showModal();
+   });
+   return button;
+ }
+@@ -110,9 +111,6 @@ async function reserve() {
+ }
+ 
+ document.getElementById("reserve-cancel").addEventListener("click", () => dialog.close());
+-dialog.addEventListener("keydown", (event) => {
+-  if (event.key === "Escape") dialog.close();
+-});
+ 
+ async function load() {
+   try {
