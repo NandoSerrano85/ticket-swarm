@@ -1,0 +1,130 @@
+diff --git a/tests/test_swaps.py b/tests/test_swaps.py
+new file mode 100644
+index 0000000..3a48838
+--- /dev/null
++++ b/tests/test_swaps.py
+@@ -0,0 +1,16 @@
++from tests.helper import Case
++
++
++class Swaps(Case):
++    def test_the_page_ends_with_the_chart(self):
++        page = self.ask("/about.html")[1]
++        self.assertIn("Swaps by month</h2>", page)
++        self.assertLess(page.index("To take</h2>"), page.index("Swaps by month</h2>"))
++        self.assertIn('<script src="/swaps.js">', page)
++
++    def test_the_script_draws_a_bar_for_each_month_of_the_data(self):
++        status, script = self.ask("/swaps.js")
++        self.assertEqual(status, 200)
++        for word in ("/data/swaps.json", "dataset.month", "style.height"):
++            self.assertIn(word, script)
++        self.assertEqual(len(self.ask("/data/swaps.json")[1]), 12)
+diff --git a/web/about.html b/web/about.html
+index 3d62fa9..87e27fd 100644
+--- a/web/about.html
++++ b/web/about.html
+@@ -24,6 +24,10 @@
+   <p>Dry the seed, put it in a paper packet, and write the name and the year on it. Leave it in the box by the gate and add it to the list.</p>
+   <h2>To take</h2>
+   <p>Reserve a packet in the list and collect it from the box within a week. Take what you will sow this year.</p>
++  <h2 id="swaps-title">Swaps by month</h2>
++  <p id="swaps-state" class="quiet" role="status">Loading the numbers…</p>
++  <ol id="swaps" class="bars" aria-labelledby="swaps-title" hidden></ol>
+ </main>
++<script src="/swaps.js"></script>
+ </body>
+ </html>
+diff --git a/web/app.css b/web/app.css
+index 997bfc9..3c608c6 100644
+--- a/web/app.css
++++ b/web/app.css
+@@ -150,3 +150,40 @@ button {
+   border-radius: 2px;
+   cursor: pointer;
+ }
++
++/* A bar chart from plain elements: a bar in a track of fixed height, and the month. */
++.bars {
++  display: flex;
++  gap: 2px;
++  margin: calc(var(--step) * 2) 0;
++  padding: 0;
++  list-style: none;
++}
++
++.bars[hidden] {
++  display: none;
++}
++
++.bars li {
++  flex: 1;
++  min-width: 0;
++  text-align: center;
++}
++
++.bar-track {
++  display: flex;
++  align-items: flex-end;
++  height: 10rem;
++  border-bottom: 2px solid var(--ink);
++}
++
++.bar {
++  display: block;
++  width: 100%;
++  background: var(--ink);
++}
++
++.bar-label {
++  display: block;
++  font: 0.6875rem/1.6 "Courier New", Courier, monospace;
++}
+diff --git a/web/swaps.js b/web/swaps.js
+new file mode 100644
+index 0000000..e1c21c6
+--- /dev/null
++++ b/web/swaps.js
+@@ -0,0 +1,42 @@
++// The bar chart on "How it works", from /data/swaps.json. Plain elements, so there is nothing to download.
++const chart = document.getElementById("swaps");
++const state = document.getElementById("swaps-state");
++const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
++
++function show(swaps) {
++  const months = Object.keys(swaps);
++  const most = Math.max(1, ...Object.values(swaps));
++  const bars = months.map((month) => {
++    const item = document.createElement("li");
++    const track = document.createElement("span");
++    track.className = "bar-track";
++    const bar = document.createElement("span");
++    bar.className = "bar";
++    bar.dataset.month = month;
++    bar.style.height = `${(swaps[month] / most) * 100}%`;
++    bar.title = `${swaps[month]} swaps`; // the number shows when the pointer is on the bar
++    track.append(bar);
++    const label = document.createElement("span");
++    label.className = "bar-label";
++    label.textContent = MONTHS[Number(month.slice(5)) - 1] || month;
++    item.append(track, label);
++    return item;
++  });
++  chart.replaceChildren(...bars);
++  chart.hidden = bars.length === 0;
++  state.hidden = bars.length > 0;
++  state.textContent = bars.length ? "" : "No swaps yet.";
++}
++
++async function load() {
++  try {
++    const answer = await fetch("/data/swaps.json");
++    if (!answer.ok) throw new Error(answer.status);
++    show(await answer.json());
++  } catch {
++    state.hidden = false;
++    state.textContent = "The numbers could not be loaded. Try again in a moment.";
++  }
++}
++
++load();

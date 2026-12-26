@@ -1,0 +1,116 @@
+diff --git a/tests/test_offer_errors.py b/tests/test_offer_errors.py
+new file mode 100644
+index 0000000..eccd864
+--- /dev/null
++++ b/tests/test_offer_errors.py
+@@ -0,0 +1,16 @@
++from tests.helper import Case
++
++
++class OfferErrors(Case):
++    def test_every_field_has_a_place_for_its_message(self):
++        page = self.ask("/offer.html")[1]
++        for field in ("seed", "packets", "member"):
++            self.assertLess(page.index(f'id="{field}"'), page.index(f'id="{field}-error"'))
++            self.assertIn(f'aria-describedby="{field}-error"', page)
++
++    def test_the_script_shows_what_the_server_answers(self):
++        script = self.ask("/offer.js")[1]
++        for word in (".errors", "-error", "aria-invalid"):
++            self.assertIn(word, script)
++        status, answer = self.ask("/api/offers", {"seed": "", "packets": "lots", "member": "Ada Okafor"})
++        self.assertEqual((status, sorted(answer["errors"])), (400, ["packets", "seed"]))
+diff --git a/web/app.css b/web/app.css
+index 997bfc9..a4d47f1 100644
+--- a/web/app.css
++++ b/web/app.css
+@@ -138,6 +138,18 @@ input {
+   border-radius: 2px;
+ }
+ 
++/* What is wrong with a field, right under it. */
++.error {
++  max-width: 22rem;
++  margin: calc(var(--step) / 2) 0 0;
++  color: var(--alarm);
++  font-weight: 700;
++}
++
++input[aria-invalid="true"] {
++  border: 2px solid var(--alarm);
++}
++
+ button {
+   min-height: 2.75rem;
+   margin-top: calc(var(--step) * 3);
+diff --git a/web/offer.html b/web/offer.html
+index 7ab7c47..d0ee907 100644
+--- a/web/offer.html
++++ b/web/offer.html
+@@ -22,11 +22,15 @@
+   <p>Put your packets in the box by the gate, then add them here.</p>
+   <form id="offer" novalidate>
+     <label for="seed">Seed</label>
+-    <input id="seed" name="seed" autocomplete="off">
++    <input id="seed" name="seed" autocomplete="off" aria-describedby="seed-error">
++    <p class="error" id="seed-error" hidden></p>
+     <label for="packets">Packets</label>
+-    <input id="packets" name="packets" inputmode="numeric" autocomplete="off">
++    <input id="packets" name="packets" inputmode="numeric" autocomplete="off" aria-describedby="packets-error">
++    <p class="error" id="packets-error" hidden></p>
+     <label for="member">Your name</label>
+-    <input id="member" name="member" autocomplete="name">
++    <input id="member" name="member" autocomplete="name" aria-describedby="member-error">
++    <p class="error" id="member-error" hidden></p>
++    <p class="error" id="offer-error" role="alert" hidden></p>
+     <button type="submit">Add to the list</button>
+   </form>
+ </main>
+diff --git a/web/offer.js b/web/offer.js
+index 922ef36..8d598d1 100644
+--- a/web/offer.js
++++ b/web/offer.js
+@@ -1,5 +1,21 @@
+ // Sends the offer form to /api/offers. The server checks it and answers with what is wrong, by field.
+ const form = document.getElementById("offer");
++const general = document.getElementById("offer-error");
++const FIELDS = ["seed", "packets", "member"];
++
++// Each message sits under its field and is tied to it, so a screen reader reads it with the field.
++function say(errors) {
++  for (const name of FIELDS) {
++    const message = document.getElementById(`${name}-error`);
++    message.textContent = errors[name] || "";
++    message.hidden = !errors[name];
++    if (errors[name]) form.elements[name].setAttribute("aria-invalid", "true");
++    else form.elements[name].removeAttribute("aria-invalid");
++  }
++  const rest = FIELDS.some((name) => errors[name]) ? "" : errors[""] || "";
++  general.textContent = rest;
++  general.hidden = !rest;
++}
+ 
+ form.addEventListener("submit", async (event) => {
+   event.preventDefault();
+@@ -10,10 +26,15 @@ form.addEventListener("submit", async (event) => {
+     packets: /^\d+$/.test(packets) ? Number(packets) : packets,
+     member: typed.get("member"),
+   };
+-  const answer = await fetch("/api/offers", {
+-    method: "POST",
+-    headers: { "Content-Type": "application/json" },
+-    body: JSON.stringify(offer),
+-  });
+-  if (answer.ok) location.assign("/");
++  try {
++    const answer = await fetch("/api/offers", {
++      method: "POST",
++      headers: { "Content-Type": "application/json" },
++      body: JSON.stringify(offer),
++    });
++    if (answer.ok) return location.assign("/");
++    say((await answer.json()).errors || { "": "The offer could not be added. Try again in a moment." });
++  } catch {
++    say({ "": "The offer could not be sent. Check your connection and try again." });
++  }
+ });

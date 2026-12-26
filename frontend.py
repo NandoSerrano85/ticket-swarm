@@ -176,18 +176,19 @@ def for_builder(sw, p, project, i, it, wt):
     return text
 
 
-def for_checker(sw, p, project, i, it, wt, notes):
-    """`notes` is what the browser check said. It is only there when screens changed."""
+def for_checker(sw, p, project, i, it, wt, notes, out=None):
+    """`notes` is what the browser check said. It is only there when screens changed. `out` is where an exam keeps its screenshots."""
     p = resolve(sw, p, it["area"], near=True, sure=bool(notes))
     if not p or (p["frontend"].get("auto") and not notes):
         return ""
     name, there = brief(p, wt)
-    old = shots(sw, project, i) / "before"
+    out = out or shots(sw, project, i)
+    old = out / "before"
     pages = [x if isinstance(x, str) else x.get("name") or x["path"] for x in it.get("pages", [])]
     return (
         "\nThis changes what people see. Load the `frontend-review` skill and follow it.\n"
         + (f"Design brief: {name}\n" if there else "There is no design brief. Compare with the existing screens.\n")
-        + f"Screenshots at three sizes, if the check ran: {shots(sw, project, i)}\n"
+        + f"Screenshots at three sizes, if the check ran: {out}\n"
         + (f"The same pages before this change: {old}\n" if (old / "report.json").exists() else "")
         + (
             f"Opened for this item: {', '.join(pages)}\n"

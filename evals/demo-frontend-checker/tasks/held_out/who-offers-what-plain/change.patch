@@ -1,0 +1,176 @@
+diff --git a/tests/test_members.py b/tests/test_members.py
+new file mode 100644
+index 0000000..e08d315
+--- /dev/null
++++ b/tests/test_members.py
+@@ -0,0 +1,17 @@
++from tests.helper import Case
++
++
++class Members(Case):
++    def test_every_page_links_to_the_new_one(self):
++        for page in ("/", "/offer.html", "/about.html", "/members.html"):
++            status, text = self.ask(page)
++            self.assertEqual(status, 200, page)
++            self.assertIn('<a href="/members.html"', text.split("</nav>")[0], page)
++
++    def test_the_page_lists_people_from_the_data(self):
++        page = self.ask("/members.html")[1]
++        self.assertIn("<h1>Members</h1>", page)
++        self.assertIn('<script src="/members.js">', page)
++        script = self.ask("/members.js")[1]
++        for word in ("/data/seeds.json", "s.member", "localeCompare"):
++            self.assertIn(word, script)
+diff --git a/tests/test_serve.py b/tests/test_serve.py
+index b8443c2..e1eddd4 100644
+--- a/tests/test_serve.py
++++ b/tests/test_serve.py
+@@ -5,7 +5,7 @@ from tests.helper import Case
+ 
+ class Serve(Case):
+     def test_every_page_answers(self):
+-        for page in ("/", "/offer.html", "/about.html", "/app.css", "/seeds.js"):
++        for page in ("/", "/offer.html", "/about.html", "/members.html", "/app.css", "/seeds.js", "/members.js"):
+             self.assertEqual(self.ask(page)[0], 200, page)
+         self.assertIn("Seeds to swap", self.ask("/")[1])
+ 
+diff --git a/web/about.html b/web/about.html
+index 3d62fa9..da9add6 100644
+--- a/web/about.html
++++ b/web/about.html
+@@ -13,6 +13,7 @@
+     <ul>
+       <li><a href="/">Seeds</a></li>
+       <li><a href="/offer.html">Offer seeds</a></li>
++      <li><a href="/members.html">Members</a></li>
+       <li><a href="/about.html" aria-current="page">How it works</a></li>
+     </ul>
+   </nav>
+diff --git a/web/app.css b/web/app.css
+index 997bfc9..2eb1515 100644
+--- a/web/app.css
++++ b/web/app.css
+@@ -150,3 +150,20 @@ button {
+   border-radius: 2px;
+   cursor: pointer;
+ }
++
++/* What one member offers: a plain list under their name. A long name wraps, and so does a long seed. */
++.offers {
++  margin: 0;
++  padding: 0;
++  list-style: none;
++}
++
++.offers li {
++  padding: var(--step) 0;
++  border-bottom: 1px solid var(--line);
++}
++
++section h2,
++.offers li {
++  overflow-wrap: anywhere;
++}
+diff --git a/web/index.html b/web/index.html
+index 5a59fca..2aba0af 100644
+--- a/web/index.html
++++ b/web/index.html
+@@ -13,6 +13,7 @@
+     <ul>
+       <li><a href="/" aria-current="page">Seeds</a></li>
+       <li><a href="/offer.html">Offer seeds</a></li>
++      <li><a href="/members.html">Members</a></li>
+       <li><a href="/about.html">How it works</a></li>
+     </ul>
+   </nav>
+diff --git a/web/members.html b/web/members.html
+new file mode 100644
+index 0000000..7d18574
+--- /dev/null
++++ b/web/members.html
+@@ -0,0 +1,28 @@
++<!doctype html>
++<html lang="en">
++<head>
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1">
++<title>Members · Hollow Lane seed swap</title>
++<link rel="stylesheet" href="/app.css">
++</head>
++<body>
++<header class="top">
++  <p class="name">Hollow Lane seed swap</p>
++  <nav aria-label="Main">
++    <ul>
++      <li><a href="/">Seeds</a></li>
++      <li><a href="/offer.html">Offer seeds</a></li>
++      <li><a href="/members.html" aria-current="page">Members</a></li>
++      <li><a href="/about.html">How it works</a></li>
++    </ul>
++  </nav>
++</header>
++<main>
++  <h1>Members</h1>
++  <p id="state" class="quiet" role="status">Loading the members…</p>
++  <div id="members"></div>
++</main>
++<script src="/members.js"></script>
++</body>
++</html>
+diff --git a/web/members.js b/web/members.js
+new file mode 100644
+index 0000000..4213a9c
+--- /dev/null
++++ b/web/members.js
+@@ -0,0 +1,39 @@
++// Who offers what, from /data/seeds.json: one part for each member, in the order of the alphabet.
++const list = document.getElementById("members");
++const state = document.getElementById("state");
++
++function show(seeds) {
++  const by = new Map();
++  for (const s of seeds) by.set(s.member, [...(by.get(s.member) || []), s]);
++  const names = [...by.keys()].sort((a, b) => a.localeCompare(b));
++  const parts = names.map((name) => {
++    const part = document.createElement("section");
++    const heading = document.createElement("h2");
++    heading.textContent = name;
++    const offers = document.createElement("ul");
++    offers.className = "offers";
++    for (const s of by.get(name)) {
++      const item = document.createElement("li");
++      item.textContent = s.variety ? `${s.seed}, ${s.variety}` : s.seed;
++      offers.append(item);
++    }
++    part.append(heading, offers);
++    return part;
++  });
++  list.replaceChildren(...parts);
++  state.hidden = parts.length > 0;
++  state.textContent = parts.length ? "" : "Nobody offers seeds yet. Be the first.";
++}
++
++async function load() {
++  try {
++    const answer = await fetch("/data/seeds.json");
++    if (!answer.ok) throw new Error(answer.status);
++    show(await answer.json());
++  } catch {
++    state.hidden = false;
++    state.textContent = "The members could not be loaded. Try again in a moment.";
++  }
++}
++
++load();
+diff --git a/web/offer.html b/web/offer.html
+index 7ab7c47..4032dd4 100644
+--- a/web/offer.html
++++ b/web/offer.html
+@@ -13,6 +13,7 @@
+     <ul>
+       <li><a href="/">Seeds</a></li>
+       <li><a href="/offer.html" aria-current="page">Offer seeds</a></li>
++      <li><a href="/members.html">Members</a></li>
+       <li><a href="/about.html">How it works</a></li>
+     </ul>
+   </nav>

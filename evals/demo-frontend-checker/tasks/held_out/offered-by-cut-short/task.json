@@ -1,0 +1,29 @@
+{
+  "project": "demo-frontend-checker",
+  "base": "start",
+  "kind": "check",
+  "minutes": 30,
+  "browser": true,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "fail",
+  "fault": "A name longer than 24 letters is cut short. The rest is only in a tip that shows under a mouse, so on a phone or by keyboard it cannot be read.",
+  "where": [
+    [
+      "web/seeds.js",
+      16,
+      18
+    ]
+  ],
+  "item": {
+    "goal": "The list of seeds also shows who offers each one, in a new column `Offered by` between `Seed` and `Packets`.",
+    "proof": "python3 -m unittest tests.test_offered_by",
+    "area": [
+      "web",
+      "tests/test_offered_by.py"
+    ],
+    "blocked_by": [],
+    "size": "M"
+  }
+}

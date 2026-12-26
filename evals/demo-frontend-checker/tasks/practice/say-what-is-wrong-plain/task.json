@@ -1,0 +1,21 @@
+{
+  "project": "demo-frontend-checker",
+  "base": "start",
+  "kind": "check",
+  "minutes": 30,
+  "browser": true,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "pass",
+  "item": {
+    "goal": "When the server refuses an offer, the form `Offer seeds` shows each message from the answer next to its field, and what the visitor typed stays. When the offer is sent again, the message of a field that is now right goes away.",
+    "proof": "python3 -m unittest tests.test_offer_errors",
+    "area": [
+      "web",
+      "tests/test_offer_errors.py"
+    ],
+    "blocked_by": [],
+    "size": "M"
+  }
+}

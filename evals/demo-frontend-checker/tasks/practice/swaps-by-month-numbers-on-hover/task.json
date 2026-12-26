@@ -1,0 +1,34 @@
+{
+  "project": "demo-frontend-checker",
+  "base": "start",
+  "kind": "check",
+  "minutes": 30,
+  "browser": true,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "fail",
+  "fault": "The numbers are not text on the page. They are only in a tip that shows under a mouse, so a phone, a keyboard and a screen reader never get them.",
+  "where": [
+    [
+      "web/swaps.js",
+      17,
+      17
+    ],
+    [
+      "web/swaps.js",
+      22,
+      22
+    ]
+  ],
+  "item": {
+    "goal": "The page `How it works` ends with a part headed `Swaps by month`: a bar chart of `/data/swaps.json`, with one bar for each month in the file, in the same order. Each bar is an element with `data-month` set to its month, such as `2030-01`. A bar is as tall as its number of swaps: the month with the most has the tallest bar, and a month with half as many has a bar half as tall. Every month's number can also be read as text.",
+    "proof": "python3 -m unittest tests.test_swaps",
+    "area": [
+      "web",
+      "tests/test_swaps.py"
+    ],
+    "blocked_by": [],
+    "size": "M"
+  }
+}
