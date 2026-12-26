@@ -119,7 +119,7 @@ index 0000000..7d18574
 +</html>
 diff --git a/web/members.js b/web/members.js
 new file mode 100644
-index 0000000..4e27e50
+index 0000000..573c541
 --- /dev/null
 +++ b/web/members.js
 @@ -0,0 +1,38 @@
@@ -146,7 +146,7 @@ index 0000000..4e27e50
 +    return part;
 +  });
 +  list.replaceChildren(...parts);
-+  state.hidden = true; // the list is there, so the page no longer says that it is loading
++  state.hidden = true;
 +}
 +
 +async function load() {

@@ -1,12 +1,12 @@
 diff --git b/web/offer.js a/web/offer.js
-index 3b11684..1656876 100644
+index 99a786d..1656876 100644
 --- b/web/offer.js
 +++ a/web/offer.js
 @@ -23,7 +23,6 @@ function say(errors) {
  form.addEventListener("submit", async (event) => {
    event.preventDefault();
    const typed = new FormData(form);
--  form.reset(); // the form is ready for the next offer
+-  form.reset();
    const packets = typed.get("packets").trim();
    const offer = {
      seed: typed.get("seed"),

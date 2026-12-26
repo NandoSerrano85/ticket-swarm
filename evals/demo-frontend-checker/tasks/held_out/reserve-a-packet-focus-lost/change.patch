@@ -104,7 +104,7 @@ index 5a59fca..b9d3246 100644
  <script src="/seeds.js"></script>
  </body>
 diff --git a/web/seeds.js b/web/seeds.js
-index 01cad11..935146e 100644
+index 01cad11..b539c22 100644
 --- a/web/seeds.js
 +++ b/web/seeds.js
 @@ -1,18 +1,51 @@
@@ -170,7 +170,7 @@ index 01cad11..935146e 100644
    });
    table.tBodies[0].replaceChildren(...rows);
    table.hidden = rows.length === 0;
-@@ -20,6 +53,58 @@ function show(seeds) {
+@@ -20,6 +53,57 @@ function show(seeds) {
    state.textContent = rows.length ? "" : "No seeds yet. Be the first to offer some.";
  }
  
@@ -218,7 +218,6 @@ index 01cad11..935146e 100644
 +    return form.elements.name.focus();
 +  }
 +  dialog.close();
-+  // The list is read again, so it shows the new number, and what others reserved in the meantime.
 +  await load();
 +  state.hidden = false; // the status line says what happened, so a screen reader hears it too
 +  state.textContent = words;

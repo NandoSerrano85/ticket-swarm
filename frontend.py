@@ -305,29 +305,31 @@ def by_hand(why):
     return f"{BY_HAND}\nWhat happened: {why.strip()[-600:]}"
 
 
-def verify(sw, p, project, i, it, wt, undo, files):
+def verify(sw, p, project, i, it, wt, undo, files, out=None):
     """The check as code runs it after the builder: (problem, detail, what is broken on main).
 
-    `undo(files)` takes the change out for a moment. Without it, nothing can be compared with main."""
-    out, auto = shots(sw, project, i), p["frontend"].get("auto")
+    `undo(files)` takes the change out for a moment. Without it, nothing can be compared with main. `out` is where an
+    exam keeps its screenshots. An exam is not real work, so it never switches a project's check off for a day."""
+    exam, out, auto = bool(out), out or shots(sw, project, i), p["frontend"].get("auto")
     it = {**it, "routes": routes(p["frontend"], files)}
     shutil.rmtree(out / "before", ignore_errors=True)
     gave_up = sw.ROOT / "jobs/ui" / f"{project}-{p.get('repo_name', 'app')}-off.json"
-    if auto and sw.load(gave_up, {"until": 0})["until"] > time.time():
+    if auto and not exam and sw.load(gave_up, {"until": 0})["until"] > time.time():
         shutil.rmtree(out, ignore_errors=True)  # screenshots of an earlier attempt would mislead
         return "", by_hand(sw.load(gave_up, {})["why"]), ""
     if not undo:
-        why, text = run(sw, p, project, i, it, wt)
+        why, text = run(sw, p, project, i, it, wt, out)
         return ("", by_hand(text), "") if auto and why else (why, text, "")
     with undo([]):  # a build may rewrite tracked files, and those are put back
-        why, text = run(sw, p, project, i, it, wt)
+        why, text = run(sw, p, project, i, it, wt, out)
     if not why or (why == PROBLEMS and p["frontend"].get("strict", True) != "new"):
         return why, text, ""
     with undo(None):
         old, _ = run(sw, p, project, i, it, wt, out / "before")
     if why != PROBLEMS:
         if old in (NO_RUN, NO_BUILD) and auto:  # we guessed how to run it, so it must not hold up the work
-            sw.save(gave_up, {"until": time.time() + 86400, "why": text[-600:]})
+            if not exam:
+                sw.save(gave_up, {"until": time.time() + 86400, "why": text[-600:]})
             return "", by_hand(text[-600:]), ""
         if old in (NO_RUN, NO_BUILD):  # not this bot's fault, so it does not cost an attempt
             return "the browser check cannot run on main either, without this change", text, "the browser check"

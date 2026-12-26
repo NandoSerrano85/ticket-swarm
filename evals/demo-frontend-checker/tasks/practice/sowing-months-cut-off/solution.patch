@@ -1,12 +1,11 @@
 diff --git b/web/app.css a/web/app.css
-index e312fee..5bafa4e 100644
+index 0d59b1f..5bafa4e 100644
 --- b/web/app.css
 +++ a/web/app.css
-@@ -113,9 +113,9 @@ tbody th {
+@@ -113,8 +113,9 @@ tbody th {
    font-weight: 400;
  }
  
--/* A table that is wider than a phone stays inside its own frame, and the page stays still. */
 +/* A table that is wider than a phone scrolls inside its own frame, and the page stays still. */
  .wide {
 -  overflow-x: hidden;

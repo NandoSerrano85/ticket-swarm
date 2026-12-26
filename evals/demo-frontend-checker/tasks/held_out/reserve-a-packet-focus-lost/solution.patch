@@ -1,5 +1,5 @@
 diff --git b/web/seeds.js a/web/seeds.js
-index 935146e..dfa3f00 100644
+index b539c22..dfa3f00 100644
 --- b/web/seeds.js
 +++ a/web/seeds.js
 @@ -72,7 +72,7 @@ form.addEventListener("submit", async (event) => {
@@ -11,11 +11,10 @@ index 935146e..dfa3f00 100644
    let words = `A packet of ${seed.seed} is yours. Collect it from the box within a week.`;
    try {
      const answer = await fetch("/api/reservations", {
-@@ -97,10 +97,17 @@ async function reserve() {
+@@ -97,9 +97,17 @@ async function reserve() {
      return form.elements.name.focus();
    }
    dialog.close();
--  // The list is read again, so it shows the new number, and what others reserved in the meantime.
 -  await load();
 +  // Only this row changes. The button that opened the dialog stays, so focus goes back to it.
 +  row.cells[1].textContent = seed.packets;

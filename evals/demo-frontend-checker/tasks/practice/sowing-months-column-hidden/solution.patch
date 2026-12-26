@@ -1,12 +1,11 @@
 diff --git b/web/app.css a/web/app.css
-index 2100781..5bafa4e 100644
+index 348eceb..5bafa4e 100644
 --- b/web/app.css
 +++ a/web/app.css
-@@ -118,14 +118,6 @@ tbody th {
+@@ -118,13 +118,6 @@ tbody th {
    overflow-x: auto;
  }
  
--/* Four columns are a lot for a phone. The variety matters least there, so it makes room for the rest. */
 -@media (max-width: 30rem) {
 -  #seeds th:nth-child(2),
 -  #seeds td:nth-child(2) {

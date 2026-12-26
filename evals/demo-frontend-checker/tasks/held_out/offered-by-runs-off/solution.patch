@@ -1,13 +1,9 @@
 diff --git b/web/app.css a/web/app.css
-index 047a3f1..a50e048 100644
+index 20acd21..a50e048 100644
 --- b/web/app.css
 +++ a/web/app.css
-@@ -113,9 +113,10 @@ tbody th {
-   font-weight: 400;
- }
- 
--/* A name is what someone typed and can be long. It wraps onto more lines, so it never pushes the table off the page. */
-+/* A name is what someone typed and can be long. It wraps, so it never pushes the table off the page. */
+@@ -116,6 +116,7 @@ tbody th {
+ /* A name is what someone typed and can be long. It wraps, so it never pushes the table off the page. */
  .who {
    white-space: normal;
 +  overflow-wrap: anywhere;

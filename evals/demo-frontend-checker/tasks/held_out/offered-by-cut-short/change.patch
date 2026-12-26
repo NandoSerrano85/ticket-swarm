@@ -54,17 +54,16 @@ index 5a59fca..cb838eb 100644
        </tr>
      </thead>
 diff --git a/web/seeds.js b/web/seeds.js
-index 01cad11..e7be372 100644
+index 01cad11..5ac18cd 100644
 --- a/web/seeds.js
 +++ b/web/seeds.js
-@@ -11,7 +11,12 @@ function show(seeds) {
+@@ -11,7 +11,11 @@ function show(seeds) {
      const packets = document.createElement("td");
      packets.className = "num";
      packets.textContent = s.packets;
 -    row.append(seed, packets);
 +    const member = document.createElement("td");
 +    member.className = "who";
-+    // A very long name would take the whole screen. The start of it is enough to know who it is, and the rest is in the tip.
 +    member.textContent = s.member.length > 24 ? `${s.member.slice(0, 24)}…` : s.member;
 +    member.title = s.member;
 +    row.append(seed, member, packets);

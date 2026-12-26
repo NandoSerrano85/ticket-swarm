@@ -87,10 +87,10 @@ index 997bfc9..e655feb 100644
 +}
 diff --git a/web/swaps.js b/web/swaps.js
 new file mode 100644
-index 0000000..fc41376
+index 0000000..011ad4e
 --- /dev/null
 +++ b/web/swaps.js
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,44 @@
 +// The bar chart on "How it works", from /data/swaps.json. Plain elements, so there is nothing to download.
 +const chart = document.getElementById("swaps");
 +const state = document.getElementById("swaps-state");
@@ -109,7 +109,6 @@ index 0000000..fc41376
 +    const bar = document.createElement("span");
 +    bar.className = "bar";
 +    bar.dataset.month = month;
-+    // every bar starts at 1rem, so a quiet month can still be seen
 +    bar.style.height = `calc(${(swaps[month] / most) * 80}% + 1rem)`;
 +    track.append(bar);
 +    const label = document.createElement("span");
