@@ -30,6 +30,8 @@ It works in a new session, as every bot does. What is different is its card. It 
 
 After a fail, the next review gets the same card with the new commit. It does not say that there was an earlier one.
 
+With `pr_review` it also reads each pull request once it is open, in depth. That card has the same four things and nothing from GitHub. Code writes what it found [on the pull request](configuration.md#a-review-of-the-open-pull-request), and a builder fixes it there.
+
 The bot could still look. Commit messages are in the repo, and its instructions tell it to leave them alone. Nothing in code stops it.
 
 It can also use another model than the builder, so that the two do not have to share the same blind spots. How to switch it on is in [configuration](configuration.md#code-review-with-fresh-eyes). It has been tested with fake bots only. Nobody has measured whether it finds more faults, or how often it is wrong. [An exam](exams.md#test-the-code-reviewer) can now show both, but no run is published yet. The [self-improvement loop](self-improvement.md) cannot change it.

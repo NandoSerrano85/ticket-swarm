@@ -23,6 +23,7 @@ Each project lives in `~/.hermes/swarm/projects/<name>/`. After changing a file 
 | `auto` | plan and start work without asking |
 | `review` | `true`: a person merges. `false`: code merges |
 | `code_review` | `true`: a separate bot [reads every change with fresh eyes](#code-review-with-fresh-eyes) before the checker. Off if not set |
+| `pr_review` | `true`: the same bot [reads each open pull request in depth](#a-review-of-the-open-pull-request), and a builder fixes what it finds there. Off if not set |
 | `merge` | `squash`, `merge` or `rebase` |
 | `ignore_unpaid_checks` | `true`: with `"review": false`, the swarm merges although GitHub [did not run a check because of billing](#checks-that-github-did-not-run). Off if not set |
 | `max_builders` | most items at once for this project (4 if not set). `swarm parallel <n>` sets the most for all projects together |
@@ -57,6 +58,23 @@ Without step 1, the project starts no new work and you are told once. Work that 
 
 It costs one more bot run for every attempt. `swarm score` shows how many items it read, how many it sent back, and its share of the tokens. Fewer items may pass first time, because there is one more way to fail. Read what it sent back for the first few items: if it is often wrong, switch it off. With `"review": true`, its verdict is on the pull request too. [An exam](exams.md#test-the-code-reviewer) shows what it adds to the checker.
 
+### A review of the open pull request
+
+With `"pr_review": true` the reviewer reads a pull request once more, in depth, after the swarm has opened it. It needs the same bot, so do steps 1 and 2 above first. You can set it with `code_review`, or without it.
+
+- **What it reads.** The request, the project's rules and the whole change, with the code around it. It is told nothing that was written on the pull request, and nothing another bot said.
+- **What it finds is a comment on the pull request.** Code writes it, and it starts with `/swarm`. Code also gives it to a builder, so it does not matter whose GitHub account the swarm uses. The builder fixes it on the same pull request, and the checker checks the fix. This uses one of the three rounds below.
+- **A pass is a comment too.** It does not start with `/swarm`, so it starts no work.
+- **A round of fixes is not read again.** The checker checks it. That holds for the reviewer's own findings, for a red check and for your `/swarm` comments. But when a merge is refused after a pass and a builder writes new code in a new attempt, the pull request is read again.
+- **With `"review": true` you merge,** whatever it says. You are told when the pull request is ready for you.
+- **With `"review": false` code merges,** as it does without this setting, but only after the review. After a pass, or once the fix has passed the checker, the pull request goes through the merge queue: GitHub's checks must be green, and a review that the repo requires still stops it. After a pass the swarm looks at the pull request once more first. If you closed it or wrote a `/swarm` comment while it was read, that is done first.
+- **When something goes wrong, the pull request is left to you,** and you are told once. Code does not merge it after that. This happens when the reviewer gives no verdict five times in a row, when it asks for help, when a round of fixes fails before or after the review, when no round of fixes is left for what it found, when someone pushes to the branch, and when the worktree holds anything other than the commit that was pushed. If the bot is not installed, the pull request waits.
+- **A conflict, a red check or your own `/swarm` comment is not lost.** Before the pull request is read, those are dealt with first. After it, a red check or your comment goes to the builder together with what the reviewer found, in one round. A conflict with main is always merged first. If you push to the branch yourself, it is yours: it is not read, and code does not merge it.
+- With no round of fixes left, the findings are still written on the pull request. That comment does not start with `/swarm`, because no builder will act on it.
+- Switch the setting off, and a pull request that still waited for its review goes on as it did before.
+
+It costs one more bot run for each pull request, and a round of fixes when it finds something. `swarm score` counts it with the other code reviews. It has been tested with fake bots only. Nobody has measured what it finds.
+
 ## Pull requests that wait for you
 
 Every 10 minutes the swarm looks at its open pull requests, and does this by itself:
@@ -75,7 +93,7 @@ When payments on your GitHub account have failed, or its spending limit is reach
 - **Everything else goes on.** Your `/swarm` comments, conflicts with main and checks that really fail are handled as before. A real failure next to an unpaid check is still fixed.
 - **Only a job that never started counts.** A note on the job must begin with GitHub's own sentence, and the job must have no step. A job that ran can write any note, so its word is not taken. GitHub's words further on in a note do not count either, because such a note may quote a workflow file.
 - **When GitHub does not answer, nobody is called yet.** The swarm asks again at its next two looks, ten minutes apart. If GitHub still does not say why the check failed, it is a failure like any other and a builder gets it, as before. So a token that may not read checks delays a fix by twenty minutes and stops none.
-- **The swarm does not merge past such a check.** With `"review": false` the pull request stays open and waits. No builder gets a second attempt for it, and it does not count as a failed item. Once the checks have run and passed, it takes its turn in the merge queue again, with no bot. Other items of the project go on and wait the same way, until `max_open_prs` pull requests are open.
+- **The swarm does not merge past such a check.** With `"review": false` the pull request stays open and waits. No builder gets a second attempt for it, and it does not count as a failed item. Once the checks have run and passed, it takes its turn in the merge queue again, with no bot. If a round of fixes failed while it waited, or someone pushed to it, it is left to you and code does not merge it. Other items of the project go on and wait the same way, until `max_open_prs` pull requests are open.
 - If you want it to merge all the same, set `"ignore_unpaid_checks": true`. The item's own proof and the project's checks have still passed on your computer. A check that really fails still stops the merge, and so does one that GitHub would not explain. A check your repo requires is still enforced by GitHub.
 - A failed check from another service, such as a secret scanner, is a real failure. Only jobs of the pull request's own repo are asked about.
 
