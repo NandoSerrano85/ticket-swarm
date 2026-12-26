@@ -20,10 +20,10 @@ index 0000000..0e1abbb
 +            self.assertIn(word, script)
 +        self.assertTrue(any("sow" in s for s in self.ask("/data/seeds.json")[1]))
 diff --git a/web/app.css b/web/app.css
-index 997bfc9..2100781 100644
+index 997bfc9..348eceb 100644
 --- a/web/app.css
 +++ b/web/app.css
-@@ -113,6 +113,19 @@ tbody th {
+@@ -113,6 +113,18 @@ tbody th {
    font-weight: 400;
  }
  
@@ -32,7 +32,6 @@ index 997bfc9..2100781 100644
 +  overflow-x: auto;
 +}
 +
-+/* Four columns are a lot for a phone. The variety matters least there, so it makes room for the rest. */
 +@media (max-width: 30rem) {
 +  #seeds th:nth-child(2),
 +  #seeds td:nth-child(2) {

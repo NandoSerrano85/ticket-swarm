@@ -67,7 +67,7 @@ index 7ab7c47..d0ee907 100644
    </form>
  </main>
 diff --git a/web/offer.js b/web/offer.js
-index 922ef36..3b11684 100644
+index 922ef36..99a786d 100644
 --- a/web/offer.js
 +++ b/web/offer.js
 @@ -1,19 +1,44 @@
@@ -96,7 +96,7 @@ index 922ef36..3b11684 100644
  form.addEventListener("submit", async (event) => {
    event.preventDefault();
    const typed = new FormData(form);
-+  form.reset(); // the form is ready for the next offer
++  form.reset();
    const packets = typed.get("packets").trim();
    const offer = {
      seed: typed.get("seed"),

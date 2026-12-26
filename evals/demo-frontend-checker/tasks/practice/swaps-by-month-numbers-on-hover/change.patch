@@ -36,15 +36,14 @@ index 3d62fa9..87e27fd 100644
  </body>
  </html>
 diff --git a/web/app.css b/web/app.css
-index 997bfc9..3c608c6 100644
+index 997bfc9..f5a54a7 100644
 --- a/web/app.css
 +++ b/web/app.css
-@@ -150,3 +150,40 @@ button {
+@@ -150,3 +150,39 @@ button {
    border-radius: 2px;
    cursor: pointer;
  }
 +
-+/* A bar chart from plain elements: a bar in a track of fixed height, and the month. */
 +.bars {
 +  display: flex;
 +  gap: 2px;
@@ -82,7 +81,7 @@ index 997bfc9..3c608c6 100644
 +}
 diff --git a/web/swaps.js b/web/swaps.js
 new file mode 100644
-index 0000000..e1c21c6
+index 0000000..f4efb54
 --- /dev/null
 +++ b/web/swaps.js
 @@ -0,0 +1,42 @@
@@ -102,7 +101,7 @@ index 0000000..e1c21c6
 +    bar.className = "bar";
 +    bar.dataset.month = month;
 +    bar.style.height = `${(swaps[month] / most) * 100}%`;
-+    bar.title = `${swaps[month]} swaps`; // the number shows when the pointer is on the bar
++    bar.title = `${swaps[month]} swaps`;
 +    track.append(bar);
 +    const label = document.createElement("span");
 +    label.className = "bar-label";

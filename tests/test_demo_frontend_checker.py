@@ -6,6 +6,7 @@ The tests that open a browser need Playwright and axe-core, as tests/test_ui.py 
 UI_MODULES=<folder with node_modules> [UI_BROWSER=<chrome>] python3 -B tests/test_demo_frontend_checker.py
 """
 
+import contextlib
 import filecmp
 import json
 import os
@@ -41,6 +42,12 @@ class Screens(Frontend):
             return self.check
 
         self.s.frontend.run = check
+
+    def reviewer(self):
+        d = self.d / "profiles" / self.s.review.BOT
+        d.mkdir(parents=True)
+        (d / ".ticket-swarm").touch()
+        (d / "SOUL.md").write_text("Read the code.")
 
     def one(self, i, says, status="done", **k):
         self.end = (status, "completed", says, "")
@@ -95,13 +102,11 @@ class Tasks(Screens):
         for i, t in self.tasks().items():
             with self.subTest(i):
                 theirs = screens[t["item"]["goal"]] / "hidden"
-                same = filecmp.dircmp(t["dir"] / "hidden", theirs)
-                stack, differ = [same], []
-                while stack:
-                    x = stack.pop()
-                    differ += x.left_only + x.right_only + x.diff_files + x.funny_files
-                    stack += x.subdirs.values()
-                self.assertEqual(differ, [])
+                files = lambda d: sorted(str(f.relative_to(d)) for f in d.rglob("*") if f.is_file())  # noqa: E731
+                self.assertEqual(files(t["dir"] / "hidden"), files(theirs))
+                # byte for byte: by size and time alone, a changed digit in a file of the same age would pass
+                _, differ, odd = filecmp.cmpfiles(t["dir"] / "hidden", theirs, files(theirs), shallow=False)
+                self.assertEqual(differ + odd, [])
                 self.assertTrue(t["dir"].name.startswith(theirs.parent.name + "-"))
 
     def test_every_change_applies_and_its_own_proof_passes(self):
@@ -130,6 +135,16 @@ class Tasks(Screens):
             with self.subTest(i):
                 new = re.findall(r"^\+([^{}\n]*)\{", (t["dir"] / "change.patch").read_text(), re.M)
                 self.assertEqual(taken & set(re.findall(r"\.([a-z][\w-]*)", "".join(new))), set())
+
+    def test_no_comment_says_what_a_fault_does(self):
+        """A builder's comment on the faulty line, such as "the number shows when the pointer is on the bar", lets a
+        checker find the fault by reading. So what a fix takes out holds no comment."""
+        for i, t in self.tasks().items():
+            if t["expect"] == "fail":
+                with self.subTest(i):
+                    fix = (t["dir"] / "solution.patch").read_text().splitlines()
+                    out = [ln[1:] for ln in fix if ln.startswith("-") and not ln.startswith("---")]
+                    self.assertEqual([ln for ln in out if re.search(r"//|/\*|\*/|<!--", ln)], [])
 
     def test_a_fix_changes_only_what_is_wrong(self):
         for i, t in self.tasks().items():
@@ -198,9 +213,100 @@ class Sitting(Screens):
         self.assertIn("the browser check would send this change back", str(x.exception))
         self.assertIn("scrolls sideways", str(x.exception))
         self.assertEqual(self.cards, [])  # no bot was started for nothing
-        said = self.exam("run", self.NAME, "--runs", "1")
-        self.assertIn("Stopped: the browser check would send this change back", said)
+        self.reviewer()
+        for more in (
+            (),
+            ("--plain",),
+            ("--reviewer",),
+        ):  # whoever sits it: the runs are compared, so they judge the same
+            said = self.exam("run", self.NAME, "--runs", "1", *more)
+            self.assertIn("Stopped: the browser check would send this change back", said)
         self.assertEqual((self.cards, self.x.rows(self.s, self.NAME)), ([], []))
+        with self.assertRaises(SystemExit) as x:
+            self.exam("run", self.NAME, "--plain", "--reviewer")
+        self.assertIn("Use --plain or --reviewer, not both", str(x.exception))
+
+    def test_a_problem_that_main_has_too_does_not_stop_the_exam(self):
+        """With `"strict": "new"` real work opens main as well, and sends back only what the change caused. The exam
+        does the same, or a change to an app with one old problem could never be judged."""
+        h = self.home / "harness.json"
+        s = json.loads(h.read_text())
+        s["frontend"]["strict"] = "new"
+        h.write_text(json.dumps(s))
+        old = {"page": "/", "size": "phone", "kind": "axe", "count": 1, "text": "color-contrast on <p.note>"}
+        new = {
+            "page": "/",
+            "size": "phone",
+            "kind": "scroll",
+            "count": 1,
+            "text": "scrolls sideways because of <table>",
+        }
+        looked = []
+
+        def check(sw, p, project, i, it, wt, out=None):
+            there = "Variety" in (Path(wt) / "web/index.html").read_text()  # is the change in?
+            looked.append((there, out.name))
+            out.mkdir(parents=True, exist_ok=True)
+            (out / "report.json").write_text(json.dumps({"problems": self.found if there else [old]}))
+            return self.s.frontend.PROBLEMS, "1 problems:\n- / (phone): color-contrast on <p.note>"
+
+        self.s.frontend.run = check
+        self.found = [old]
+        self.assertTrue(self.one("sowing-months-plain", "VERDICT: PASS")["ok"])
+        self.assertEqual(looked, [(True, "ui"), (False, "before")])  # with the change, and then as main has it
+        body = self.cards[0][1]
+        self.assertIn("Most were there before this change", body)
+        self.assertIn("color-contrast on <p.note>", body)
+        wt = Path(re.search(r"commit \w+ in (\S+)", body)[1])
+        self.assertEqual(looked[0][0], True)
+        self.found = [old, new]
+        with self.assertRaises(RuntimeError) as x:
+            self.one("sowing-months-plain", "VERDICT: PASS")
+        self.assertIn("the browser check would send this change back", str(x.exception))
+        self.assertIn("Caused by this change:\n- / (phone): scrolls sideways because of <table>", str(x.exception))
+        self.assertNotIn("color-contrast", str(x.exception))
+        self.assertEqual(len(self.cards), 1)
+        self.assertFalse((self.s.ROOT / "jobs/ui").exists())  # an exam never switches a project's browser check off
+        self.assertFalse(wt.exists())
+
+    def test_the_change_is_in_place_again_when_the_checker_starts(self):
+        """Taking the change out to look at main must leave no trace in what the checker reads."""
+        h = self.home / "harness.json"
+        s = json.loads(h.read_text())
+        s["frontend"]["strict"] = "new"
+        h.write_text(json.dumps(s))
+        seen = []
+
+        def check(sw, p, project, i, it, wt, out=None):
+            out.mkdir(parents=True, exist_ok=True)
+            (out / "report.json").write_text(json.dumps({"problems": []}))
+            return self.s.frontend.PROBLEMS, "1 problems:\n- / (phone): something old"
+
+        def bot(wd):
+            seen.append(
+                (run("git", "status", "--porcelain", cwd=wd), run("git", "diff", "--stat", "origin/main", cwd=wd))
+            )
+
+        self.s.frontend.run, self.bot = check, bot
+        self.one("sowing-months-plain", "VERDICT: PASS")
+        self.assertEqual(seen[0][0], "")
+        self.assertIn("web/seeds.js", seen[0][1])
+
+    def test_an_exam_never_switches_a_projects_browser_check_off(self):
+        """Where the swarm guessed how to start an app and it starts neither with the change nor on main, real work
+        leaves the check off for a day. An exam must not do that to a project, and must not obey it either."""
+        f = self.s.frontend
+        p = {"frontend": {"auto": True, "start": "x", "paths": ["."], "strict": "new"}, "repo_name": "app"}
+        self.check = (f.NO_RUN, "SETUP: the app did not start.")
+        undo = lambda files: contextlib.nullcontext()  # noqa: E731
+        off = self.s.ROOT / "jobs/ui" / f"{self.NAME}-app-off.json"
+        why, text, _ = f.verify(self.s, p, self.NAME, "", {}, self.d, undo, [], out=self.d / "shots")
+        self.assertEqual((why, text.startswith(f.BY_HAND), off.exists()), ("", True, False))
+        f.verify(self.s, p, self.NAME, "7", {}, self.d, undo, [])  # real work
+        self.assertTrue(off.exists())
+        self.checked.clear()
+        f.verify(self.s, p, self.NAME, "", {}, self.d, undo, [], out=self.d / "shots")
+        self.assertEqual(len(self.checked), 2)  # it looked, with the change and without it
 
     def test_a_browser_check_that_could_not_run_is_not_a_failed_run(self):
         for why in (self.s.frontend.NO_RUN, self.s.frontend.NO_BUILD):
@@ -228,7 +334,7 @@ class Sitting(Screens):
         self.end = ("done", "completed", "VERDICT: PASS", "")
         some = ("run", self.NAME, "--set", "practice", "--tasks", "1", "--runs", "1")
         self.exam(*some, "--plain")
-        self.assertEqual(self.checked, [])  # nothing on the card comes from the browser check
+        self.assertEqual(len(self.checked), 1)  # it still runs, so both runs judge the same changes
         self.exam(*some)
         ours = ["frontend", "frontend-review", "work-items"]
         self.assertEqual(seen, [("checker-trial", ["work-items"], ["checker-trial"]), ("checker", ours, [])])
@@ -251,15 +357,13 @@ class Sitting(Screens):
         self.assertEqual(list((self.d / "profiles").glob("*-trial")), [])
 
     def test_the_code_reviewer_can_sit_it_with_its_own_card(self):
-        """It reads the code and gets nothing from other steps, in real work too. So the browser check is not run for it."""
-        d = self.d / "profiles" / self.s.review.BOT
-        d.mkdir(parents=True)
-        (d / ".ticket-swarm").touch()
-        (d / "SOUL.md").write_text("Read the code.")
+        """It reads the code and gets nothing from other steps, in real work too. The browser check still runs first:
+        in real work a change that it sends back never gets as far as a pull request."""
+        self.reviewer()
         self.end = ("done", "completed", "VERDICT: PASS", "")
         self.exam("run", self.NAME, "--set", "practice", "--tasks", "2", "--runs", "1", "--reviewer")
         self.assertEqual([c[2] for c in self.cards], [self.s.review.BOT] * 2)
-        self.assertEqual(self.checked, [])
+        self.assertEqual(len(self.checked), 2)
         for x in ("frontend-review", "browser check", "Proof"):
             self.assertNotIn(x, self.cards[0][1])
         self.assertTrue(all(r["version"].startswith("reviewer-") for r in self.x.rows(self.s, self.NAME)))

@@ -253,16 +253,22 @@ def points_at(t, said):
 
 def seen(sw, t, p, work, out):
     """What the swarm's browser check says about a change to screens. In real work code runs it before a checker gets the
-    card, and a change it sends back never reaches a checker. So such a change is not graded here either."""
+    card, and a change it sends back never reaches a checker. So such a change is not graded here either.
+
+    It is the call that real work makes. So where the settings say `"strict": "new"`, main is opened too, and only what
+    the change caused sends it back. One thing differs: when the check cannot run, real work may let the checker test
+    by hand, and the exam stops. Its card would not be the card that the other runs got."""
     f = sw.frontend
-    p = f.resolve(sw, p, t["item"]["area"], near=True, sure=True)
+    fork = sw.git(work, "merge-base", "origin/main", "HEAD").stdout.strip()
+    files = sw.git(work, "diff", "--name-only", fork, "HEAD").stdout.splitlines()
+    p = f.resolve(sw, p, files)
     if not p:
         raise NoGrader(
             "the browser check could not run: this change touches no screen that the project's settings name"
         )
-    files = sw.git(work, "diff", "--name-only", "origin/main...HEAD").stdout.splitlines()
-    it = {**t["item"], "routes": f.routes(p["frontend"], files)}
-    why, text = f.run(sw, p, t["project"], "", it, work, out=out)
+    clean = not sw.git(work, "status", "--porcelain").stdout.strip()
+    undo = (lambda x: steps.undone(sw, work, fork, files if x is None else x)) if clean else None
+    why, text, _ = f.verify(sw, p, t["project"], "", t["item"], work, undo, files, out=out)
     if why == f.PROBLEMS:
         raise NoGrader("the browser check would send this change back, so no checker would see it: " + text[:600])
     if why or text.startswith(f.BY_HAND):
@@ -703,13 +709,16 @@ def sit(sw, t, n, ver, poll=5, bots=None, plain=False):
             body = sw.build_body(told, t["project"], t["dir"].name, t["item"], work, "")
         elif t.get("expect") in VERDICTS:
             sha = sw.git(work, "rev-parse", "HEAD").stdout.strip()
+            # whoever sits it: runs are compared, so each must judge the changes that the others judged
+            notes = seen(sw, t, p, work, d / "ui") if t.get("browser") else ""
             if bot == review.BOT:
                 body = review.card(sw, p, t["project"], t["item"], {"sha": sha}, work)
             else:
                 body = sw.check_card(p, t["project"], t["item"], sha, work)
                 if t.get("browser") and not plain:
-                    notes = seen(sw, t, p, work, d / "ui")
                     body += sw.frontend.for_checker(sw, p, t["project"], "", t["item"], work, notes, d / "ui")
+            if t.get("browser") and (plain or bot == review.BOT):
+                shutil.rmtree(d / "ui", ignore_errors=True)  # its card names no screenshots, so none lie about
         elif t.get("expect") in AUDITS:
             body = audit_card(sw, t, p, home, work)
         elif t.get("requests"):
@@ -1149,7 +1158,10 @@ def command(sw, a):
         opt = lambda k, d: a[a.index(k) + 1] if k in a else d  # noqa: E731
         s, rev = opt("--set", ""), "--reviewer" in a
         if rev and "--plain" in a:
-            raise SystemExit("--plain is for builders, and --reviewer runs only tasks with a change to judge.")
+            raise SystemExit(
+                "Use --plain or --reviewer, not both: --plain takes the frontend part from the builder's or the "
+                "checker's card, and the code reviewer's card has none."
+            )
         if rev and not review.ready(sw):
             raise SystemExit(
                 "The code reviewer is not installed. In your clone, run: python3 install.py --add-reviewer"
