@@ -25,6 +25,18 @@ UNSURE = "Look at these by hand:"  # ui-check.mjs's heading over what it saw and
 BY_HAND = (
     "The browser check did not run, because code could not tell how to start this app. Test all three sizes by hand."
 )
+# The words on a card that send a bot to a skill, and what an exam puts there for a bot that has had the skill taken away.
+POINTERS = (
+    (
+        "If your change is one people see or touch, load the `frontend` skill before you start and meet its bar. If not, skip this part.",
+        "If your change is one people see or touch, this part is for you. If not, skip it.",
+    ),
+    (
+        "This changes what people see. Load the `frontend` skill before you start and meet its bar.",
+        "This changes what people see.",
+    ),
+    ("This changes what people see. Load the `frontend-review` skill and follow it.", "This changes what people see."),
+)
 
 
 # How to build and serve each framework. Its own program is called, never the project's scripts, because a script may also
@@ -148,11 +160,7 @@ def for_builder(sw, p, project, i, it, wt):
         return ""
     f = p["frontend"]
     name, there = brief(p, wt)
-    text = (
-        "\nIf your change is one people see or touch, load the `frontend` skill before you start and meet its bar. If not, skip this part.\n"
-        if f.get("auto")
-        else "\nThis changes what people see. Load the `frontend` skill before you start and meet its bar.\n"
-    )
+    text = f"\n{POINTERS[0 if f.get('auto') else 1][0]}\n"
     text += (
         f"Design brief: {name}"
         + ("" if there else ". It does not exist yet, so take the look from the existing screens")
@@ -187,7 +195,7 @@ def for_checker(sw, p, project, i, it, wt, notes, out=None):
     old = out / "before"
     pages = [x if isinstance(x, str) else x.get("name") or x["path"] for x in it.get("pages", [])]
     return (
-        "\nThis changes what people see. Load the `frontend-review` skill and follow it.\n"
+        f"\n{POINTERS[2][0]}\n"
         + (f"Design brief: {name}\n" if there else "There is no design brief. Compare with the existing screens.\n")
         + f"Screenshots at three sizes, if the check ran: {out}\n"
         + (f"The same pages before this change: {old}\n" if (old / "report.json").exists() else "")
@@ -199,6 +207,13 @@ def for_checker(sw, p, project, i, it, wt, notes, out=None):
         + (f"To open the app: {p['frontend']['start']}\n" if p["frontend"].get("start") else "")
         + (f"\nWhat the browser check measured:\n{notes}\n" if notes else "")
     )
+
+
+def no_skill(card):
+    """The card without the words that send a bot to a skill. The rest of the frontend part stays."""
+    for said, bare in POINTERS:
+        card = card.replace(f"\n{said}\n", f"\n{bare}\n")
+    return card
 
 
 def good_pages(pages):

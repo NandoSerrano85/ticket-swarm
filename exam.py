@@ -14,6 +14,8 @@
   swarm exam run <project> --plain                  for a copy of the builder or checker that cannot find the frontend skills, with no
                                                     word of them, the design brief or the browser check on its card; saved as version
                                                     plain-<version>
+  swarm exam run <project> --no-skill               for such a copy too, with the card as it is but for the words that name the skill;
+                                                    saved as version noskill-<version>
   swarm exam results <project>
   swarm exam compare <project> <old> <new>          keep or reject, by the keep_change rule
 
@@ -701,9 +703,10 @@ def drop_card(sw):
         note.unlink()
 
 
-def sit(sw, t, n, ver, poll=5, bots=None, plain=False):
+def sit(sw, t, n, ver, poll=5, bots=None, plain=False, no_skill=False):
     """One bot, one task, one grade. `bots` names the copy to use when a change is being tried.
-    `plain` leaves the frontend part off a builder's or a checker's card, to measure what that part is worth."""
+    `plain` leaves the frontend part off a builder's or a checker's card, to measure what that part is worth.
+    `no_skill` leaves only the words that name the skill off it, to measure what the skill alone is worth."""
     d, bot, t0 = scratch(sw, t["dir"].name), BOTS[t["kind"]], time.time()
     home = d / "plan"
     bot = (bots or {}).get(bot, bot)
@@ -739,6 +742,8 @@ def sit(sw, t, n, ver, poll=5, bots=None, plain=False):
             )
         else:
             body = (t["dir"] / "card.md").read_text().replace("{work}", str(work))
+        if no_skill:  # its copy of the bot cannot find the skill, so the card must not send it there
+            body = sw.frontend.no_skill(body)
         name = (
             "Exam " + hashlib.sha256(f"{t['dir'].name}{n}{ver}".encode()).hexdigest()[:8]
         )  # the name must not give the task away
@@ -1018,7 +1023,7 @@ def allowed(sw, project):
     return max(0, WEEKLY - sum(r["at"] > time.time() - 7 * 86400 for r in rows(sw, project)))
 
 
-def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer=False, plain=False):
+def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer=False, plain=False, no_skill=False):
     """`both` holds two versions to compare, from improve.py, as {version, rules, bots}. It has checked that no bot is working."""
     if running(sw):
         return print("An exam is already running.")
@@ -1026,8 +1031,9 @@ def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer
     if not both and at_work(sw, st):
         return print("Bots are working right now. Run `swarm pause`, let them finish, then try again.")
     one = {"version": reviewer_version(sw), "bots": {"checker": review.BOT}} if reviewer else {"version": version(sw)}
-    if plain:
-        one = {"version": "plain-" + version(sw), "plain": True, "bots": {}}
+    bare = "plain" if plain else "no_skill" if no_skill else ""  # both use a copy of the bot that cannot find the skill
+    if bare:
+        one = {"version": bare.replace("_", "") + "-" + version(sw), bare: True, "bots": {}}
     given = {x["version"]: x for x in both or [one]}
     left, may = todo(sw, project, sets, limit, runs, list(given), reviewer), allowed(sw, project)
     print(f"Version {' and '.join(given)}: {len(left)} runs to do, {may} allowed this week.")
@@ -1040,7 +1046,7 @@ def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer
     try:
         if not (sw.HERMES / "kanban/boards/swarm-exam").exists():
             sw.sh(["hermes", "kanban", "boards", "create", "swarm-exam", "--name", "Exams"])
-        if plain:  # lines left off a card are not enough: a bot that looks for the skill would find it
+        if bare:  # lines left off a card are not enough: a bot that looks for the skill would find it
             sw.trial.drop_trials(sw)  # left by an exam that was killed
             for b in sorted({BOTS[t["kind"]] for _, t, _ in left[: min(may, most)]} & set(PLAIN_BOTS)):
                 try:
@@ -1049,8 +1055,8 @@ def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer
                     raise SystemExit(f"Could not make a {b} without the frontend skill, so nothing was run: {x}")
         for ver, t, n in left[: min(may, most)]:
             more = {"bots": given[ver]["bots"]} if "bots" in given[ver] else {}
-            if given[ver].get("plain"):
-                more["plain"] = True
+            if bare and given[ver].get(bare):
+                more[bare] = True
             r = sit(sw, {**t, "rules": given[ver].get("rules")}, n, ver, poll, **more)
             with open(out, "a") as f:
                 f.write(json.dumps(r) + "\n")
@@ -1065,7 +1071,7 @@ def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer
     finally:
         if not both:
             (sw.ROOT / "jobs/exam.pid").write_text("")
-        if plain:
+        if bare:
             try:
                 sw.trial.drop_trials(sw)
             except OSError as x:  # no real work uses the copy, and the next plain run or trial removes it first
@@ -1175,15 +1181,26 @@ def command(sw, a):
         sw.owner_only()
         opt = lambda k, d: a[a.index(k) + 1] if k in a else d  # noqa: E731
         s, rev = opt("--set", ""), "--reviewer" in a
+        if "--plain" in a and "--no-skill" in a:
+            raise SystemExit(
+                "Use --plain or --no-skill, not both: --plain takes the whole frontend part off the card, and "
+                "--no-skill takes the skill alone."
+            )
         if rev and "--plain" in a:
             raise SystemExit(
                 "Use --plain or --reviewer, not both: --plain takes the frontend part from the builder's or the "
                 "checker's card, and the code reviewer's card has none."
+            )
+        if rev and "--no-skill" in a:
+            raise SystemExit(
+                "Use --no-skill for the builder or the checker, not with --reviewer: the code reviewer's card names "
+                "no frontend skill."
             )
         if rev and not review.ready(sw):
             raise SystemExit(
                 "The code reviewer is not installed. In your clone, run: python3 install.py --add-reviewer"
             )
         sets = [s] if s else list(SETS[:2])
-        return run(sw, a[1], sets, int(opt("--tasks", 0)), int(opt("--runs", 3)), reviewer=rev, plain="--plain" in a)
+        how = {"reviewer": rev, "plain": "--plain" in a, "no_skill": "--no-skill" in a}
+        return run(sw, a[1], sets, int(opt("--tasks", 0)), int(opt("--runs", 3)), **how)
     raise SystemExit(__doc__)
