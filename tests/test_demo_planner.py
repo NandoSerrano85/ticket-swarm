@@ -104,6 +104,16 @@ class Sitting(Planner):
         self.bot, self.end = self.bot_writes(plan or self.right(i)), (status, "completed", says, "")
         return self.x.sit(self.s, self.tasks()[i], 1, "v1", 0)
 
+    def test_a_run_that_takes_the_skill_away_is_refused_where_no_card_has_a_frontend_part(self):
+        """Such a run would be the full run under a name that says something was taken away."""
+        for how in ("--plain", "--no-skill"):
+            with self.assertRaises(SystemExit) as x:
+                self.exam("run", "demo-planner", "--set", "practice", "--tasks", "1", "--runs", "1", how)
+            self.assertIn("neither the builder nor the checker", str(x.exception))
+        self.assertEqual((self.cards, self.x.rows(self.s, "demo-planner")), ([], []))
+        self.assertEqual(list((self.d / "profiles").glob("*-trial")), [])
+        self.assertFalse(self.x.running(self.s))
+
     def test_right_plans_pass(self):
         for i in self.tasks():
             with self.subTest(i):
