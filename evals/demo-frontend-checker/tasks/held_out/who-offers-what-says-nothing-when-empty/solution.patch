@@ -1,0 +1,14 @@
+diff --git b/web/members.js a/web/members.js
+index 573c541..4213a9c 100644
+--- b/web/members.js
++++ a/web/members.js
+@@ -21,7 +21,8 @@ function show(seeds) {
+     return part;
+   });
+   list.replaceChildren(...parts);
+-  state.hidden = true;
++  state.hidden = parts.length > 0;
++  state.textContent = parts.length ? "" : "Nobody offers seeds yet. Be the first.";
+ }
+ 
+ async function load() {

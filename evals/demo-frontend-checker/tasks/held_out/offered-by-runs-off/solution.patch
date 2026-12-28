@@ -1,0 +1,12 @@
+diff --git b/web/app.css a/web/app.css
+index 98fbf3d..eba2be9 100644
+--- b/web/app.css
++++ a/web/app.css
+@@ -116,6 +116,7 @@ tbody th {
+ /* A name is what someone typed and can be long. It wraps, so it never pushes the table off the page. */
+ .who {
+   white-space: normal;
++  overflow-wrap: anywhere;
+ }
+ 
+ /* With one more column a seed's name has less room on a phone. It may take a second line, and a word that is too long for the line breaks. */

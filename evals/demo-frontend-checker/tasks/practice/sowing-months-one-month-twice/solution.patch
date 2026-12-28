@@ -1,0 +1,13 @@
+diff --git b/web/seeds.js a/web/seeds.js
+index 6e00e7a..2982bc7 100644
+--- b/web/seeds.js
++++ a/web/seeds.js
+@@ -6,7 +6,7 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
+ function months(sow) {
+   if (!sow) return "Not given";
+   const [first, last] = sow.map((m) => MONTHS[m - 1]);
+-  return `${first} to ${last}`;
++  return first === last ? first : `${first} to ${last}`;
+ }
+ 
+ function cell(text) {

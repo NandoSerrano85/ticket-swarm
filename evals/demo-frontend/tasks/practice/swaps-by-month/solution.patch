@@ -14,10 +14,10 @@ index 3d62fa9..87e27fd 100644
  </body>
  </html>
 diff --git a/web/app.css b/web/app.css
-index 997bfc9..c026250 100644
+index 997bfc9..e655feb 100644
 --- a/web/app.css
 +++ b/web/app.css
-@@ -150,3 +150,41 @@ button {
+@@ -150,3 +150,45 @@ button {
    border-radius: 2px;
    cursor: pointer;
  }
@@ -29,6 +29,10 @@ index 997bfc9..c026250 100644
 +  margin: calc(var(--step) * 2) 0;
 +  padding: 0;
 +  list-style: none;
++}
++
++.bars[hidden] {
++  display: none;
 +}
 +
 +.bars li {
@@ -47,7 +51,7 @@ index 997bfc9..c026250 100644
 +.bar {
 +  display: block;
 +  width: 100%;
-+  background: var(--leaf);
++  background: var(--ink);
 +}
 +
 +.bar-value,
