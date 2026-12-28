@@ -371,6 +371,145 @@ class Cards(Frontend):
         self.assertEqual([ln for ln in strip(full) if ln in strip(plain)], strip(plain))
         self.assertIn("Project rules:", plain)
 
+    def test_a_run_without_the_skill_keeps_the_rest_of_the_frontend_part(self):
+        """A plain run cannot tell the skill from the brief and the browser check. This one takes the skill alone."""
+        self.one("reserve-a-packet")
+        full = self.cards[-1][1]
+        self.one("reserve-a-packet", no_skill=True)
+        bare = self.cards[-1][1]
+        self.assertNotIn("`frontend", bare)
+        self.assertNotIn("skill", bare)
+        for x in ("Design brief", "swarm.py ui", "screenshots"):
+            self.assertIn(x, bare)
+        strip = lambda text: [ln for ln in text.splitlines() if ln and "exam-work" not in ln]  # noqa: E731
+        self.assertEqual(len(strip(full)), len(strip(bare)))
+        self.assertEqual(
+            [(a, b) for a, b in zip(strip(full), strip(bare)) if a != b],
+            [
+                (
+                    "This changes what people see. Load the `frontend` skill before you start and meet its bar.",
+                    "This changes what people see.",
+                )
+            ],
+        )
+
+    def test_the_words_that_send_a_bot_to_a_skill_are_the_ones_on_the_cards(self):
+        f = self.s.frontend
+        self.assertEqual(
+            [said for said, _ in f.POINTERS],  # written out, so a changed word on a real card is seen here
+            [
+                "If your change is one people see or touch, load the `frontend` skill before you start and meet its bar. "
+                "If not, skip this part.",
+                "This changes what people see. Load the `frontend` skill before you start and meet its bar.",
+                "This changes what people see. Load the `frontend-review` skill and follow it.",
+            ],
+        )
+        for said, bare in f.POINTERS:
+            self.assertIn("skill", said)
+            self.assertNotIn("skill", bare)
+            self.assertNotIn("`", bare)
+            self.assertEqual(f.no_skill(f"a\n{said}\nb\n"), f"a\n{bare}\nb\n")
+        self.assertEqual(f.no_skill("A card with no frontend part.\n"), "A card with no frontend part.\n")
+        task = self.tasks()["reserve-a-packet"]
+        p, it = self.x.settings(self.s, task), task["item"]
+        card = f.for_builder(self.s, p, "demo-frontend", "", it, self.home / "repo")
+        self.assertIn(f.POINTERS[1][0], card)
+        auto = {**p, "frontend": {**p["frontend"], "auto": True}}
+        self.assertIn(f.POINTERS[0][0], f.for_builder(self.s, auto, "demo-frontend", "", it, self.home / "repo"))
+
+    def test_a_run_without_the_skill_uses_a_copy_of_the_builder_and_is_a_version_of_its_own(self):
+        seen = []
+
+        def bot(wd):
+            who = self.cards[-1][2]
+            config = (self.d / "profiles" / who / "config.yaml").read_text().splitlines()
+            skills = Path([x.strip(" -") for x in config if x.endswith("skills")][0])
+            seen.append((who, sorted(x.name for x in skills.iterdir())))
+
+        self.bot = bot
+        some = ("run", "demo-frontend", "--set", "practice", "--tasks", "1", "--runs", "1")
+        self.exam(*some, "--no-skill")
+        self.exam(*some)
+        ours = ["frontend", "frontend-review", "work-items"]
+        self.assertEqual(seen, [("builder-trial", ["work-items"]), ("builder", ours)])
+        self.assertEqual(list((self.d / "profiles").glob("*-trial")), [])  # the copy goes when the run ends
+        self.assertIn("Design brief", self.cards[0][1])
+        self.assertNotIn("frontend` skill", self.cards[0][1])
+        ver = self.x.version(self.s)
+        self.assertEqual([r["version"] for r in self.x.rows(self.s, "demo-frontend")], ["noskill-" + ver, ver])
+        self.assertIn(f"noskill-{ver}  practice: ", self.exam("results", "demo-frontend"))
+        self.assertIn("  practice: ", self.exam("compare", "demo-frontend", "noskill-" + ver, ver))
+        self.exam(*some, "--no-skill")  # nothing is run twice
+        self.assertEqual(len(self.x.rows(self.s, "demo-frontend")), 2)
+
+    def test_the_copy_for_a_run_without_the_skill_is_not_told_to_load_it(self):
+        """The builder's standing instructions name the skill. A copy that is sent to a skill it does not have may
+        lose time looking, and then the run measures that and not the missing skill."""
+        soul = (ROOT / "staged/profiles/builder/SOUL.md").read_text()
+        real = self.d / "profiles/builder/SOUL.md"
+        real.write_text(soul)
+        seen = []
+        self.bot = lambda wd: seen.append((self.d / "profiles" / self.cards[-1][2] / "SOUL.md").read_text())
+        some = ("run", "demo-frontend", "--set", "practice", "--tasks", "1", "--runs", "1")
+        self.exam(*some, "--no-skill")
+        self.exam(*some, "--plain")
+        self.exam(*some)
+        gone = " If the card says the change is one people see, load the `frontend` skill."
+        self.assertEqual(soul.count(gone), 1)
+        self.assertEqual([c[2] for c in self.cards], ["builder-trial", "builder-trial", "builder"])
+        self.assertEqual(seen, [soul.replace(gone, ""), soul, soul])  # a plain run is as it was
+        self.assertEqual(real.read_text(), soul)  # the real builder is never touched
+
+    def test_what_is_left_of_standing_instructions_without_the_skill(self):
+        unsaid = self.x.unsaid
+        self.assertEqual(
+            unsaid("1. Read the card.\n2. Load the `frontend` skill.\n3. Build.\n"), "1. Read the card.\n3. Build.\n"
+        )
+        self.assertEqual(
+            unsaid("- Read. Load the `frontend-review` skill and follow it. Then test.\n"), "- Read. Then test.\n"
+        )
+        self.assertEqual(unsaid("  Load the `frontend` skill! Then build.\n"), "  Then build.\n")
+        same = "Screens are in the `frontend` folder.\nSkills are in `skills/`.\n"
+        self.assertEqual(unsaid(same), same)
+
+    def test_a_run_without_the_skill_is_refused_when_the_instructions_still_name_it(self):
+        soul = (ROOT / "staged/profiles/builder/SOUL.md").read_text()
+        (self.d / "profiles/builder/SOUL.md").write_text(
+            soul + "\nFor screens, always load the `frontend`\nskill first.\n"
+        )
+        with self.assertRaises(SystemExit) as x:
+            self.exam("run", "demo-frontend", "--set", "practice", "--tasks", "1", "--runs", "1", "--no-skill")
+        self.assertIn("without the frontend skill", str(x.exception))
+        self.assertIn("standing instructions still name", str(x.exception))
+        self.assertEqual((self.cards, self.x.rows(self.s, "demo-frontend")), ([], []))
+        self.assertEqual(list((self.d / "profiles").glob("*-trial")), [])
+        self.assertFalse(self.x.running(self.s))
+
+    def test_a_card_that_still_names_the_skill_stops_the_run(self):
+        """The words on a card may change one day. Then the run must stop, and not pass for a run without the skill."""
+        t = self.tasks()["reserve-a-packet"]
+        t = {**t, "item": {**t["item"], "goal": t["item"]["goal"] + " Load the `frontend` skill for it."}}
+        self.bot = self.solve("reserve-a-packet", ())
+        with self.assertRaises(self.x.NoGrader) as x:
+            self.x.sit(self.s, t, 1, "v1", 0, no_skill=True)
+        self.assertIn("still names the skill", str(x.exception))
+        self.assertEqual(self.cards, [])  # no bot was started
+        self.assertTrue(self.x.sit(self.s, t, 2, "v1", 0)["ok"])  # a full run may name it
+
+    def test_a_run_is_plain_or_without_the_skill_and_never_both(self):
+        with self.assertRaises(SystemExit) as x:
+            self.exam("run", "demo-frontend", "--plain", "--no-skill")
+        self.assertIn("Use --plain or --no-skill, not both", str(x.exception))
+        self.assertEqual((self.cards, self.x.rows(self.s, "demo-frontend")), ([], []))
+
+    def test_a_run_without_the_skill_is_refused_when_the_skill_cannot_be_taken_away(self):
+        (self.d / "profiles/builder/config.yaml").write_text("skills:\n  external_dirs:\n    - /elsewhere/skills\n")
+        with self.assertRaises(SystemExit) as x:
+            self.exam("run", "demo-frontend", "--no-skill")
+        self.assertIn("without the frontend skill", str(x.exception))
+        self.assertEqual((self.cards, self.x.rows(self.s, "demo-frontend")), ([], []))
+        self.assertEqual(list((self.d / "profiles").glob("*-trial")), [])
+
     def test_a_plain_run_uses_a_copy_of_the_builder_that_cannot_find_the_skill(self):
         """Taking lines off the card is not enough: a builder that looks for the skill finds it."""
         seen = []
