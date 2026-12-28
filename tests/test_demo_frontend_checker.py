@@ -362,6 +362,73 @@ class Sitting(Screens):
         ver = self.x.version(self.s)
         self.assertEqual([r["version"] for r in self.x.rows(self.s, self.NAME)], ["plain-" + ver, ver])
 
+    def test_a_run_without_the_skill_takes_the_skill_alone_from_the_checker(self):
+        seen = []
+
+        def bot(wd):
+            who = self.cards[-1][2]
+            config = (self.d / "profiles" / who / "config.yaml").read_text().splitlines()
+            skills = Path([x.strip(" -") for x in config if x.endswith("skills")][0])
+            shots = Path(self.cards[-1][1].split("Screenshots at three sizes, if the check ran: ")[1].split()[0])
+            seen.append((who, sorted(x.name for x in skills.iterdir()), shots.is_dir()))
+
+        fake = self.s.frontend.run
+
+        def check(sw, p, project, i, it, wt, out=None):
+            out.mkdir(parents=True, exist_ok=True)  # the real check leaves its screenshots there
+            return fake(sw, p, project, i, it, wt, out)
+
+        self.s.frontend.run = check
+        self.bot = bot
+        self.end = ("done", "completed", "VERDICT: PASS", "")
+        some = ("run", self.NAME, "--set", "practice", "--tasks", "1", "--runs", "1")
+        self.exam(*some, "--no-skill")
+        self.exam(*some)
+        ours = ["frontend", "frontend-review", "work-items"]
+        self.assertEqual(seen, [("checker-trial", ["work-items"], True), ("checker", ours, True)])
+        self.assertEqual(list((self.d / "profiles").glob("*-trial")), [])
+        bare, full = self.cards[0][1], self.cards[1][1]
+        self.assertNotIn("frontend-review", bare)
+        self.assertNotIn("skill", bare.split("This changes what people see.")[1])
+        strip = lambda text: [ln for ln in text.splitlines() if ln and "exam-work" not in ln]  # noqa: E731
+        self.assertEqual(
+            [(a, b) for a, b in zip(strip(full), strip(bare)) if a != b],
+            [
+                (
+                    "This changes what people see. Load the `frontend-review` skill and follow it.",
+                    "This changes what people see.",
+                )
+            ],
+        )
+        self.assertEqual(len(strip(full)), len(strip(bare)))
+        self.assertIn(self.s.frontend.POINTERS[2][0], full)
+        ver = self.x.version(self.s)
+        self.assertEqual([r["version"] for r in self.x.rows(self.s, self.NAME)], ["noskill-" + ver, ver])
+
+    def test_the_copy_of_the_checker_for_a_run_without_the_skill_is_not_told_to_load_it(self):
+        soul = (ROOT / "staged/profiles/checker/SOUL.md").read_text()
+        real = self.d / "profiles/checker/SOUL.md"
+        real.write_text(soul)
+        seen = []
+        self.bot = lambda wd: seen.append((self.d / "profiles" / self.cards[-1][2] / "SOUL.md").read_text())
+        self.end = ("done", "completed", "VERDICT: PASS", "")
+        some = ("run", self.NAME, "--set", "practice", "--tasks", "1", "--runs", "1")
+        self.exam(*some, "--no-skill")
+        self.exam(*some, "--plain")
+        self.exam(*some)
+        gone = "3. For a change users can see, load the `frontend-review` skill and follow it.\n"
+        self.assertEqual(soul.count(gone), 1)
+        self.assertEqual([c[2] for c in self.cards], ["checker-trial", "checker-trial", "checker"])
+        self.assertEqual(seen, [soul.replace(gone, ""), soul, soul])  # a plain run is as it was
+        self.assertEqual(real.read_text(), soul)
+
+    def test_the_code_reviewer_has_no_frontend_skill_to_take_away(self):
+        self.reviewer()
+        with self.assertRaises(SystemExit) as x:
+            self.exam("run", self.NAME, "--reviewer", "--no-skill")
+        self.assertIn("not with --reviewer", str(x.exception))
+        self.assertEqual((self.cards, self.x.rows(self.s, self.NAME)), ([], []))
+
     def test_a_plain_run_is_refused_when_the_skill_cannot_be_taken_from_the_checker(self):
         (self.d / "profiles/checker/config.yaml").write_text("skills:\n  external_dirs:\n    - /elsewhere/skills\n")
         with self.assertRaises(SystemExit) as x:
