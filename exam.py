@@ -1036,6 +1036,12 @@ def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer
         one = {"version": bare.replace("_", "") + "-" + version(sw), bare: True, "bots": {}}
     given = {x["version"]: x for x in both or [one]}
     left, may = todo(sw, project, sets, limit, runs, list(given), reviewer), allowed(sw, project)
+    now = left[: min(may, most)]
+    if bare and now and not {BOTS[t["kind"]] for _, t, _ in now} & set(PLAIN_BOTS):
+        raise SystemExit(
+            f"Nothing was run: these tasks are for neither the builder nor the checker, and no other card has a frontend "
+            f"part. So --{bare.replace('_', '-')} would take nothing away."
+        )
     print(f"Version {' and '.join(given)}: {len(left)} runs to do, {may} allowed this week.")
     out = sw.home(project) / "eval/results/runs.jsonl"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -1048,12 +1054,12 @@ def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer
             sw.sh(["hermes", "kanban", "boards", "create", "swarm-exam", "--name", "Exams"])
         if bare:  # lines left off a card are not enough: a bot that looks for the skill would find it
             sw.trial.drop_trials(sw)  # left by an exam that was killed
-            for b in sorted({BOTS[t["kind"]] for _, t, _ in left[: min(may, most)]} & set(PLAIN_BOTS)):
+            for b in sorted({BOTS[t["kind"]] for _, t, _ in now} & set(PLAIN_BOTS)):
                 try:
                     one["bots"][b] = sw.trial.copy_bot(sw, b, without=PLAIN)
                 except (OSError, RuntimeError) as x:
                     raise SystemExit(f"Could not make a {b} without the frontend skill, so nothing was run: {x}")
-        for ver, t, n in left[: min(may, most)]:
+        for ver, t, n in now:
             more = {"bots": given[ver]["bots"]} if "bots" in given[ver] else {}
             if bare and given[ver].get(bare):
                 more[bare] = True

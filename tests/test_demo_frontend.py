@@ -395,7 +395,15 @@ class Cards(Frontend):
 
     def test_the_words_that_send_a_bot_to_a_skill_are_the_ones_on_the_cards(self):
         f = self.s.frontend
-        self.assertEqual(len(f.POINTERS), 3)
+        self.assertEqual(
+            [said for said, _ in f.POINTERS],  # written out, so a changed word on a real card is seen here
+            [
+                "If your change is one people see or touch, load the `frontend` skill before you start and meet its bar. "
+                "If not, skip this part.",
+                "This changes what people see. Load the `frontend` skill before you start and meet its bar.",
+                "This changes what people see. Load the `frontend-review` skill and follow it.",
+            ],
+        )
         for said, bare in f.POINTERS:
             self.assertIn("skill", said)
             self.assertNotIn("skill", bare)
