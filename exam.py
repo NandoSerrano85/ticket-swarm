@@ -11,12 +11,11 @@
   swarm exam draft <project> <commit> "<test command>"   owner only; makes a practice task from a finished commit
   swarm exam run <project> [--set S] [--tasks N] [--runs N]   owner only; picks up where it stopped
   swarm exam run <project> --reviewer               the same for the optional swarm-reviewer, on tasks with a change to judge
-  swarm exam run <project> --plain                  for a copy of the builder or checker that cannot find the frontend skills, with no
-                                                    word of them, the design brief or the browser check on its card; saved as version
-                                                    plain-<version>
-  swarm exam run <project> --no-skill               for such a copy too, whose standing instructions do not name the skill either,
-                                                    with the card as it is but for the words that name the skill; saved as
-                                                    version noskill-<version>
+  swarm exam run <project> --plain                  for a copy of the builder or checker that cannot find the frontend skills and
+                                                    is not told of them, with no word of them, the design brief or the browser
+                                                    check on its card; saved as version plain-<version>
+  swarm exam run <project> --no-skill               for such a copy too, with the card as it is but for the words that name the
+                                                    skill; saved as version noskill-<version>
   swarm exam results <project>
   swarm exam compare <project> <old> <new>          keep or reject, by the keep_change rule
 
@@ -65,6 +64,7 @@ import subprocess
 import time
 from pathlib import Path
 
+import frontend
 import officer
 import reports
 import review
@@ -86,9 +86,8 @@ DEMOS = {
 }
 APPS = {"demo-planner": "demo-checker", "demo-frontend-checker": "demo-frontend"}  # an exam with another exam's app
 NO_GRADER = 5  # what a grade.sh that opens a browser exits with when it could not start one
-PLAIN = ("frontend", "frontend-review")  # the skills a bot cannot find in a run with --plain
+PLAIN = frontend.SKILLS  # the skills a bot cannot find in a run with --plain or --no-skill
 PLAIN_BOTS = ("builder", "checker")  # the bots whose card has a frontend part
-NAMED = re.compile(rf"`(?:{'|'.join(PLAIN)})`\s+skill")  # how a card or a bot's instructions send it to one of them
 PLACES, LONGEST = 5, 40  # a checker that names every line has found nothing
 LOUD = ("critical", "high")
 MOST_LOUD = 3  # and neither has an officer that rates everything high
@@ -744,9 +743,9 @@ def sit(sw, t, n, ver, poll=5, bots=None, plain=False, no_skill=False):
             )
         else:
             body = (t["dir"] / "card.md").read_text().replace("{work}", str(work))
-        if no_skill:  # its copy of the bot cannot find the skill, so the card must not send it there
-            body = sw.frontend.no_skill(body)
-            still = NAMED.search(body)
+        if plain or no_skill:  # its copy of the bot cannot find the skill, so the card must not send it there
+            body = sw.frontend.no_skill(body) if no_skill else body
+            still = frontend.NAMED.search(body)
             if still:  # the words on a card were changed, or the task itself names the skill
                 raise NoGrader(
                     "the card still names the skill, so this would not be a run without it: "
@@ -1031,26 +1030,12 @@ def allowed(sw, project):
     return max(0, WEEKLY - sum(r["at"] > time.time() - 7 * 86400 for r in rows(sw, project)))
 
 
-def unsaid(text):
-    """A bot's standing instructions without the sentences that send it to a frontend skill."""
-    out = []
-    for line in text.splitlines(keepends=True):
-        words = line.rstrip("\n")
-        if NAMED.search(words):
-            lead = words[: len(words) - len(words.lstrip())]
-            words = lead + " ".join(s for s in re.split(r"(?<=[.!?])\s+", words.strip()) if not NAMED.search(s))
-            if re.fullmatch(r"\s*(?:\d+\.|[-*])?\s*", words):  # nothing is left of this step but its number
-                continue
-        out.append(words + line[len(line.rstrip("\n")) :])
-    return "".join(out)
-
-
 def quiet(soul):
-    """The copy of a bot for a run without the skill is not sent to it. A bot that looks for a skill it does not have
+    """A copy of a bot that cannot find the skill is not sent to it. A bot that looks for a skill it does not have
     may lose time over that, and then the run would measure the search and not the missing skill."""
     if soul.exists():
-        text = unsaid(soul.read_text())
-        if NAMED.search(text):
+        text = frontend.unsaid(soul.read_text())
+        if frontend.NAMED.search(text):
             raise RuntimeError("its standing instructions still name the skill, in words that code cannot take out")
         soul.write_text(text)
 
@@ -1069,10 +1054,10 @@ def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer
     given = {x["version"]: x for x in both or [one]}
     left, may = todo(sw, project, sets, limit, runs, list(given), reviewer), allowed(sw, project)
     now = left[: min(may, most)]
-    if no_skill and now and not {BOTS[t["kind"]] for _, t, _ in now} & set(PLAIN_BOTS):
+    if bare and now and not {BOTS[t["kind"]] for _, t, _ in now} & set(PLAIN_BOTS):
         raise SystemExit(
-            "Nothing was run: these tasks are for neither the builder nor the checker, and no other card names a "
-            "frontend skill. So --no-skill would take nothing away."
+            "Nothing was run: these tasks are for neither the builder nor the checker, and no other card has a frontend "
+            f"part. So --{bare.replace('_', '-')} would take nothing away."
         )
     print(f"Version {' and '.join(given)}: {len(left)} runs to do, {may} allowed this week.")
     out = sw.home(project) / "eval/results/runs.jsonl"
@@ -1089,8 +1074,7 @@ def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer
             for b in sorted({BOTS[t["kind"]] for _, t, _ in now} & set(PLAIN_BOTS)):
                 try:
                     one["bots"][b] = sw.trial.copy_bot(sw, b, without=PLAIN)
-                    if no_skill:
-                        quiet(sw.HERMES / "profiles" / one["bots"][b] / "SOUL.md")
+                    quiet(sw.HERMES / "profiles" / one["bots"][b] / "SOUL.md")
                 except (OSError, RuntimeError) as x:
                     raise SystemExit(f"Could not make a {b} without the frontend skill, so nothing was run: {x}")
         for ver, t, n in now:

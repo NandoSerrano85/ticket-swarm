@@ -405,7 +405,7 @@ class Sitting(Screens):
         ver = self.x.version(self.s)
         self.assertEqual([r["version"] for r in self.x.rows(self.s, self.NAME)], ["noskill-" + ver, ver])
 
-    def test_the_copy_of_the_checker_for_a_run_without_the_skill_is_not_told_to_load_it(self):
+    def test_a_copy_of_the_checker_that_cannot_find_the_skill_is_not_told_to_load_it(self):
         soul = (ROOT / "staged/profiles/checker/SOUL.md").read_text()
         real = self.d / "profiles/checker/SOUL.md"
         real.write_text(soul)
@@ -419,7 +419,7 @@ class Sitting(Screens):
         gone = "3. For a change users can see, load the `frontend-review` skill and follow it.\n"
         self.assertEqual(soul.count(gone), 1)
         self.assertEqual([c[2] for c in self.cards], ["checker-trial", "checker-trial", "checker"])
-        self.assertEqual(seen, [soul.replace(gone, ""), soul, soul])  # a plain run is as it was
+        self.assertEqual(seen, [soul.replace(gone, ""), soul.replace(gone, ""), soul])
         self.assertEqual(real.read_text(), soul)
 
     def test_the_code_reviewer_has_no_frontend_skill_to_take_away(self):
