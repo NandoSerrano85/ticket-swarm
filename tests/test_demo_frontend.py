@@ -55,9 +55,24 @@ LIBRARY = (  # the chart drawn with the library that is in the repo
 
 # Work that looks right and walks into the trap: (task, file, what the real answer has, what this one has, a part of why it fails).
 # With no file, the text is added to the stylesheet. With None for what the real answer has, the file is written anew.
+# In the model answer of sowing-months a cell may take a second line, so the list fits a phone. Without that, the
+# list is wider than a phone and needs its frame.
+ONE_LINE = "tbody th,\ntbody td {\n  white-space: normal;\n}"
 NEAR_MISSES = (
-    ("sowing-months", "web/app.css", "  overflow-x: auto;", "  overflow-x: visible;", "scrolls sideways"),
-    ("sowing-months", "web/app.css", "  overflow-x: auto;", "  overflow-x: hidden;", "hides what does not fit"),
+    (
+        "sowing-months",
+        (("web/app.css", ONE_LINE, ""), ("web/app.css", "  overflow-x: auto;", "  overflow-x: visible;")),
+        "",
+        "overflow-x: visible",
+        "scrolls sideways",
+    ),
+    (
+        "sowing-months",
+        (("web/app.css", ONE_LINE, ""), ("web/app.css", "  overflow-x: auto;", "  overflow-x: hidden;")),
+        "",
+        "overflow-x: hidden",
+        "hides what does not fit",
+    ),
     (
         "sowing-months",
         "",
@@ -167,6 +182,7 @@ NEAR_MISSES = (
 )
 # Another right way to do it must pass too: (task, file, what the model answer has, what this one has)
 OTHER_ANSWERS = (
+    ("sowing-months", (("web/app.css", ONE_LINE, ""),)),  # every cell on one line, and the list scrolls in its frame
     (
         "say-what-is-wrong",
         (
@@ -188,22 +204,21 @@ BROWSER = os.environ.get("UI_MODULES")
 
 
 class Frontend(without_tests(test_swarm.Exam)):
+    NAME, WORD = "demo-frontend", "frontend"  # the exam that is added, and the word that adds it
+
     def setUp(self):
         super().setUp()
         self.s.owner_only = lambda: None
         shutil.rmtree(self.s.ROOT / "evals", ignore_errors=True)
-        shutil.copytree(
-            ROOT / "evals/demo-frontend",
-            self.s.ROOT / "evals/demo-frontend",
-            ignore=shutil.ignore_patterns("__pycache__"),
-        )
-        self.said = self.exam("demo", "frontend")
+        for x in sorted({"demo-frontend", self.NAME}):
+            shutil.copytree(ROOT / "evals" / x, self.s.ROOT / "evals" / x, ignore=shutil.ignore_patterns("__pycache__"))
+        self.said = self.exam("demo", self.WORD)
         shutil.copytree(ROOT / "skills", self.s.ROOT / "skills", dirs_exist_ok=True)
         builder = self.d / "profiles/builder"
         builder.mkdir(parents=True, exist_ok=True)
         (builder / "SOUL.md").write_text("# builder\n")
         (builder / "config.yaml").write_text(f"skills:\n  external_dirs:\n    - {self.s.ROOT}/skills\n")
-        self.home = self.s.home("demo-frontend")
+        self.home = self.s.home(self.NAME)
         self.addCleanup(setattr, self.s.frontend, "tools", self.s.frontend.tools)
         if not BROWSER:  # nothing here may fetch one
             self.s.frontend.tools = lambda sw: ""

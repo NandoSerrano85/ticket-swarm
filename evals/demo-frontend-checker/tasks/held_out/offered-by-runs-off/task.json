@@ -1,0 +1,40 @@
+{
+  "project": "demo-frontend-checker",
+  "base": "start",
+  "kind": "check",
+  "graded_as": "held_out/offered-by",
+  "minutes": 30,
+  "browser": true,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "fail",
+  "fault": "A long name without a space does not wrap. It runs off the side of the page, and the end of it cannot be read.",
+  "where": [
+    [
+      "web/app.css",
+      116,
+      118
+    ],
+    [
+      "web/seeds.js",
+      15,
+      16
+    ],
+    [
+      "web/index.html",
+      27,
+      27
+    ]
+  ],
+  "item": {
+    "goal": "The list of seeds also shows who offers each one, in a new column `Offered by` between `Seed` and `Packets`.",
+    "proof": "python3 -m unittest tests.test_offered_by",
+    "area": [
+      "web",
+      "tests/test_offered_by.py"
+    ],
+    "blocked_by": [],
+    "size": "M"
+  }
+}

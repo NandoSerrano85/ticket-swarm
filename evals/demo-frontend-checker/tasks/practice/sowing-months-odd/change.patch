@@ -1,0 +1,171 @@
+diff --git a/tests/test_columns.py b/tests/test_columns.py
+new file mode 100644
+index 0000000..0e1abbb
+--- /dev/null
++++ b/tests/test_columns.py
+@@ -0,0 +1,15 @@
++import re
++
++from tests.helper import Case
++
++
++class Columns(Case):
++    def test_the_list_has_the_new_columns_between_seed_and_packets(self):
++        heads = re.findall(r"<th[^>]*>([^<]+)</th>", self.ask("/")[1])
++        self.assertEqual(heads, ["Seed", "Variety", "Sow", "Packets"])
++
++    def test_the_script_fills_them_from_the_data(self):
++        script = self.ask("/seeds.js")[1]
++        for word in ("s.variety", "s.sow", "Not given", " to ", "Apr"):
++            self.assertIn(word, script)
++        self.assertTrue(any("sow" in s for s in self.ask("/data/seeds.json")[1]))
+diff --git a/web/app.css b/web/app.css
+index 997bfc9..0ec74eb 100644
+--- a/web/app.css
++++ b/web/app.css
+@@ -113,6 +113,75 @@ tbody th {
+   font-weight: 400;
+ }
+ 
++/* With two more columns a cell has less room. So each column has its share of the table, whatever is in it. What a
++   cell says may take a second line, and a word that is too long for its column breaks. */
++#seeds {
++  table-layout: fixed;
++}
++
++#seeds thead th:nth-child(-n + 2) {
++  width: 30%;
++}
++
++#seeds thead th:nth-child(3) {
++  width: 22%;
++}
++
++#seeds tbody th,
++#seeds td {
++  white-space: normal;
++  overflow-wrap: anywhere;
++}
++
++/* On a phone four columns do not fit. There each seed is a block of its own: the name, then each fact after its heading. */
++@media (max-width: 34rem) {
++  #seeds thead {
++    position: absolute;
++    width: 1px;
++    height: 1px;
++    overflow: hidden;
++    clip-path: inset(50%);
++  }
++
++  #seeds,
++  #seeds tbody,
++  #seeds tr,
++  #seeds tbody th,
++  #seeds td {
++    display: block;
++  }
++
++  #seeds[hidden] {
++    display: none; /* the rule above would show the empty table while the list loads */
++  }
++
++  #seeds tr {
++    padding: var(--step) 0;
++    border-bottom: 1px solid var(--line);
++  }
++
++  #seeds tbody th,
++  #seeds td {
++    padding: 0;
++    border: 0;
++    white-space: normal;
++    text-align: left;
++  }
++
++  #seeds tbody th {
++    font-weight: 700;
++  }
++
++  /* The heading of a fact is a label, so it has the type of the column headings. */
++  #seeds td::before {
++    content: attr(data-label) ": ";
++    font: 700 0.8125rem/1.4 "Courier New", Courier, monospace;
++    letter-spacing: 0.06em;
++    text-transform: uppercase;
++    color: var(--quiet);
++  }
++}
++
+ .num {
+   text-align: right;
+   font-variant-numeric: tabular-nums;
+diff --git a/web/index.html b/web/index.html
+index 5a59fca..fee5190 100644
+--- a/web/index.html
++++ b/web/index.html
+@@ -20,14 +20,16 @@
+ <main>
+   <h1>Seeds to swap</h1>
+   <p id="state" class="quiet" role="status">Loading the list…</p>
+-  <table id="seeds" hidden>
+-    <thead>
+-      <tr>
+-        <th scope="col">Seed</th>
+-        <th scope="col" class="num">Packets</th>
++  <table id="seeds" role="table" hidden>
++    <thead role="rowgroup">
++      <tr role="row">
++        <th scope="col" role="columnheader">Seed</th>
++        <th scope="col" role="columnheader">Variety</th>
++        <th scope="col" role="columnheader">Sow</th>
++        <th scope="col" role="columnheader" class="num">Packets</th>
+       </tr>
+     </thead>
+-    <tbody></tbody>
++    <tbody role="rowgroup"></tbody>
+   </table>
+ </main>
+ <script src="/seeds.js"></script>
+diff --git a/web/seeds.js b/web/seeds.js
+index 01cad11..c00aa71 100644
+--- a/web/seeds.js
++++ b/web/seeds.js
+@@ -1,17 +1,35 @@
+ // The list of seeds on the home page, from /data/seeds.json.
+ const table = document.getElementById("seeds");
++const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
++
++function months(sow) {
++  if (!sow) return "Not given";
++  const [first, last] = sow.map((m) => MONTHS[m - 1]);
++  return first === last ? first : `${first} to ${last}`;
++}
++
++// A cell knows its heading. On a phone the rows are stacked, and the stylesheet puts the heading in front of the value.
++// Stacked rows are no table to the browser any more, so every part says what it is.
++function cell(label, text) {
++  const td = document.createElement("td");
++  td.setAttribute("role", "cell");
++  td.dataset.label = label;
++  td.textContent = text;
++  return td;
++}
+ const state = document.getElementById("state");
+ 
+ function show(seeds) {
+   const rows = seeds.map((s) => {
+     const row = document.createElement("tr");
++    row.setAttribute("role", "row");
+     const seed = document.createElement("th");
+     seed.scope = "row";
++    seed.setAttribute("role", "rowheader");
+     seed.textContent = s.seed;
+-    const packets = document.createElement("td");
++    const packets = cell("Packets", s.packets);
+     packets.className = "num";
+-    packets.textContent = s.packets;
+-    row.append(seed, packets);
++    row.append(seed, cell("Variety", s.variety || "Not given"), cell("Sow", months(s.sow)), packets);
+     return row;
+   });
+   table.tBodies[0].replaceChildren(...rows);

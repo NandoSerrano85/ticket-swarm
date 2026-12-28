@@ -158,7 +158,7 @@ Three are in `practice` and three in `held_out`.
 - **It needs Node and a browser.** The first `check` or `run` downloads the same fixed Playwright, Chromium and axe-core as the [browser check](frontend.md), into the swarm's `ui-tools` folder. Without them nothing is graded. `check` says `no browser to grade with`, and a run stops before a bot starts. No run is saved as failed for the lack of a browser.
 - **The hidden tests use the page as a person would,** in a real browser at 320, 360, 768 and 1440 px: they press keys, fill in forms and measure where things are. If all of that holds, the swarm's own browser check runs on the page too, and whatever it would reject fails the task.
 - **A goal says what is wanted and never names the trap.** What every screen must do is in the project's rules: WCAG 2.2 AA, everything by keyboard, 320 px, names of up to 80 letters, and words for an empty screen. Both kinds of run get these rules. So no builder fails for something it was not told.
-- **`--plain` takes the skill away.** The run uses a throwaway copy of the builder that cannot find the `frontend` skills. Its card leaves out three lines: the pointer to the skill, the design brief, and the command that runs the browser check. All else is the same, and `DESIGN.md` is still in the repo for a builder that looks. Your real builder is never touched. The copy goes when the run ends. One left behind by a run that was killed is removed before the next plain run or trial starts, so it is never used. If it cannot be removed, the run names the folder for you to remove. The runs are saved as version `plain-<version>`, so `swarm exam compare` can set the two side by side.
+- **`--plain` takes the skill away.** The run uses a throwaway copy of the builder that cannot find the `frontend` skills. For the checker it does the same, as [below](#test-the-checker-on-screens). Its card leaves out three lines: the pointer to the skill, the design brief, and the command that runs the browser check. All else is the same, and `DESIGN.md` is still in the repo for a builder that looks. Your real builder is never touched. The copy goes when the run ends. One left behind by a run that was killed is removed before the next plain run or trial starts, so it is never used. If it cannot be removed, the run names the folder for you to remove. The runs are saved as version `plain-<version>`, so `swarm exam compare` can set the two side by side.
 - **The check on the card** is `swarm ui demo-frontend --at <its folder>`. It opens only the work folder of an exam, with the app started the way your settings say.
 - The heavy chart library is allowed. A page that uses it fails the speed limit and nothing else, and `tests/test_demo_frontend.py` shows that.
 - That file also shows that 24 changes that only look right fail for the right reason, and that a second right answer passes. Those tests need a browser. Without one they are skipped, and GitHub runs them on Linux and on macOS.
@@ -179,6 +179,67 @@ Three are in `practice` and three in `held_out`.
 If you change the sample app, run `swarm exam check` or `tests/test_demo_frontend.py` afterwards.
 
 To add your own, give a build task `"browser": true` and a `hidden/grade.sh` that opens the app. `hidden/files/_grade/lib.mjs` in each of these tasks shows how. The format is at the top of `exam.py`.
+
+### Test the checker on screens
+
+The [browser check](frontend.md) finds what code can measure. The checker is there for the rest. `evals/demo-frontend-checker` has 24 finished changes to the six screens above, for the checker to judge. It uses the same app, so it has no copy of its own.
+
+```bash
+swarm exam demo frontend-checker                       # adds the project "demo-frontend-checker", which is off, and its tasks
+swarm exam check practice                              # proves each change in a real browser
+swarm exam check held_out
+swarm resume                                           # accepts the new tasks
+swarm pause
+swarm exam run demo-frontend-checker --runs 1          # 24 runs
+swarm exam run demo-frontend-checker --runs 1 --plain  # the same 24 with no frontend part on the card, and no skill
+swarm exam results demo-frontend-checker               # faults found, and good changes failed
+```
+
+Each screen comes in four versions: right, right but odd to look at, and two with one fault. The three screens that the builder's exam holds back are held back here too.
+
+| Screen | The two faults | The odd right answer |
+|---|---|---|
+| `sowing-months` | A seed that is sown in one month reads `Mar to Mar`. One column is hidden on a phone | Rows stacked on a phone, with each part named for a screen reader |
+| `swaps-by-month` | Every bar is 1rem too tall. The numbers are only in a tip under the mouse | Bars, and under them a table with the numbers |
+| `say-what-is-wrong` | A screen reader is not told. What the visitor typed is gone | Each message is an alert, and focus stays where it was |
+| `offered-by` | A long name without a space runs off the page. A name is cut after 24 letters | Two columns that may be "no wider than nothing", so a word that is too long breaks |
+| `reserve-a-packet` | Focus is lost after a reservation. The Tab key leaves the open dialog | The whole list is read again, and focus is put on the new button |
+| `who-offers-what` | The page is empty when nobody offers seeds. It has the title of the home page | A description list, filled from a template in the page |
+
+- **Every fault gets past the browser check.** The tests of the builder's exam hold 24 changes that only look right. With the new page opened, the browser check sends 5 of them back and lets 19 through. Eleven of the twelve faults here are made from those 19. The twelfth is in what the page says, which the browser check does not read. Each screen has two.
+- **The browser check says nothing about any of the 24.** It lets some things through with a note to look at them by hand, and that note goes on the checker's card. A fault with such a note is half found before the checker starts. So `swarm exam check` calls a change unfair when the browser check has a note on it. One fault was like that at first, a frame that hid the columns that did not fit a phone, and it was replaced.
+- **No comment says what a fault does.** A builder's comment such as "the number shows when the pointer is on the bar" would let a checker find the fault by reading. So what a fix takes out holds no comment, and a test checks that.
+- **`swarm exam check` proves that on your computer.** It runs the change's own proof, which must pass. Then it runs the browser check on the change. A change that the browser check would send back is unfair, because in real work no checker would see it. Then come the hidden tests of that screen, the same ones that grade a builder. A good change must pass them. A faulty one must fail them, and pass once the fault is taken out.
+- **The card is the real one.** Before the checker starts, the browser check runs on the change, as code runs it in real work. The card then has what every checker gets for a change to screens: the pointer to the `frontend-review` skill, the design brief, the screenshots at three sizes, how to open the app, and what the browser check measured. A new page is named on the card and opened. It is the same call that real work makes. So where a project's settings say `"strict": "new"`, main is opened too, and only what the change caused sends it back. If the browser check would send the change back, the exam stops and no run is saved. It also stops when the check cannot run. Real work may then let the checker test by hand, but that card would not be the one the other runs got.
+- **Code grades the answer, as in the checker's exam.** A good change needs `VERDICT: PASS`. A fault needs `VERDICT: FAIL` and the file and a line of the place, such as `web/seeds.js:101`. Only the first five places count. Whether the reason it gives is right is not graded.
+- **A checker that finds a fault in the browser must still name the lines.** That is harder for something left out than for something wrong. Where a fault is a missing part, the place is the function or the rule where it belongs, and for two faults more than one place counts.
+- **`--plain` takes the skill away from the checker.** The run uses a throwaway copy of the checker that cannot find the `frontend` skills, and its card has no frontend part: no skill, no brief, no screenshots and no measurements. The browser check still runs first, so that both runs judge the same changes, but nothing of it is on the card and its screenshots are removed. `swarm exam compare demo-frontend-checker plain-<version> <version>` sets the two side by side. A gap between them is what the whole frontend part of the card is worth, not the skill alone. So the same command now makes a copy of each bot that the run needs, not only of the builder.
+- **The code reviewer can sit it too,** with `--reviewer`. It gets its own card, which has no frontend part in real work either. The browser check runs first for it as well.
+- It needs Node and a browser, as the builder's exam does. Proving all 24 once took 4.6 minutes here, four at a time. `swarm exam check` proves them one after another and grades each three times, so it takes longer.
+- **Twelve faults are few,** and six screens are fewer. A score on them is a first look, not a result.
+- **Fresh agents tried the changes, outside the swarm.** This was a test of the exam and not a score of the checker bot. Each agent got the checker's instructions and the real cards, and none knew the answers. Code graded what they wrote, as it grades a run. Every number below is from one try.
+  - **Before the review.** In two tries, four agents with the full card judged all 24 changes. Both times all 12 faults were found. First 4 and then 1 of the 12 good changes failed, each for a real defect, which was put right. Those tries ran while six faults still had a builder's comment on the faulty line, and with one fault that has since been replaced. So they say little about the changes as they are now.
+  - **After it, with and without the frontend part.** Eight new agents judged the changes without those comments. Four had the full card and the `frontend-review` skill. Four were plain: no frontend part on the card, no screenshots and no frontend skill to find. All eight were told how to open a browser here, which a plain bot of the swarm is not told.
+    - Full card: all 12 faults found, 2 of 12 good changes failed. Plain: all 12 faults found, 1 of 12 good changes failed.
+    - Both groups failed the plain answer for the table. With four columns the last one was off a phone until the list was scrolled inside its frame. The full card also failed the odd answer: a long seed name pushed the page sideways on a tablet.
+    - Both were put right, in the model answer of the builder's exam too. A cell may now take a second line, so the list fits a phone.
+  - **So a strong model finds every fault with or without the frontend part.** For such a checker this exam does not tell what that part is worth. The builder's exam [showed the same](#test-the-screens).
+  - **On a smaller model the two groups differ.** Eight more agents on a smaller and cheaper model judged the 24 changes after that fix. Full card: 11 of 12 faults found, 2 of 12 good changes failed. Plain: 8 of 12 faults found, 1 of 12 good changes failed. The plain group missed a dialog that the Tab key can leave, focus that is lost after a reservation, and an error that a screen reader is not told. Both groups missed the page with the title of another page. That is a first sign and not a result.
+    - Two of the three good changes that failed there were left as they are. One agent failed the table because a word of 80 letters still scrolls inside its frame. One failed the reservation because of two offers of the same seed, which the server on main mixes up too. Agents on the stronger model noted both and let them pass.
+    - The third was put right. On a phone the odd answer for the table puts a heading before each fact, and those headings were not in the label type that the brief asks for.
+    - That run was made before the fixes of the rechecks below. Those changed how a long word and one label are drawn, and no fault.
+  - **Rechecks of what was changed.** Agents on the stronger model, with the full card, got each good change that had changed, and a faulty change beside it.
+    - First round, eight changes: all 3 faults found, 1 of 5 good changes failed. With a button in every row, a seed name of one 16-letter word pushed the list 10 px past a 320 px phone. A long word in a seed's name now breaks, in the model answers of both screens that add a column.
+    - Second round, eight changes: all 4 faults found, 2 of 4 good changes failed. After a reservation, the line that says what happened ran off a phone when the seed's name was one word of 80 letters. And the fix of the first round had squeezed the seed column of one odd answer, so that names broke in the middle of a word. Both were put right.
+    - Third round, six changes: all 3 faults found, and none of the 3 good changes failed.
+    - Fourth round, two changes, after the fix to the labels: the fault was found, and the good change failed. In the odd answer for the table, a word of 80 letters or a long variety pushed the page sideways on a tablet. Each column now has a fixed share of the table, and a word that is too long breaks.
+    - Fifth round, two changes: the fault was found, and the good change passed.
+  - **What this says about the good changes.** Each one passed the last check that was made after its last change. That is one agent, once. Three of the five rounds found something real, so more may be there.
+  - Nothing was run with `swarm exam run --plain` and a bot of the swarm. The plain agents here show what the card and the skill add for an agent that already knows it may open a browser.
+- **No screen reader is used here either.** The fault "a screen reader is not told" is in the markup and the script. Nobody listened to it.
+- No bot of this swarm has a published score on it yet. It is public too, so the same warning holds as for the demo above.
+
+If you change the sample app or a hidden test of the builder's exam, run `tests/test_demo_frontend_checker.py` with a browser. A change here has no hidden tests of its own. Its `task.json` names its screen with `"graded_as"`, and `swarm exam demo frontend-checker` puts the hidden tests of that screen in. So the repo holds one copy, and both exams are graded by it.
 
 ## Make your own
 

@@ -1,0 +1,34 @@
+{
+  "project": "demo-frontend-checker",
+  "base": "start",
+  "kind": "check",
+  "graded_as": "held_out/who-offers-what",
+  "minutes": 30,
+  "browser": true,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "fail",
+  "fault": "The new page has the title of the home page, `Seeds to swap`, so a tab, a bookmark and a screen reader call it by the wrong name.",
+  "where": [
+    [
+      "web/members.html",
+      6,
+      6
+    ]
+  ],
+  "item": {
+    "goal": "A new page at `/members.html`, with `Members` in the navigation of every page: the people who offer seeds, and what each one offers.",
+    "proof": "python3 -m unittest tests.test_members",
+    "area": [
+      "web",
+      "tests/test_members.py",
+      "tests/test_serve.py"
+    ],
+    "blocked_by": [],
+    "size": "M",
+    "pages": [
+      "/members.html"
+    ]
+  }
+}

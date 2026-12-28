@@ -1,0 +1,14 @@
+diff --git b/web/offer.js a/web/offer.js
+index 8d598d1..1656876 100644
+--- b/web/offer.js
++++ a/web/offer.js
+@@ -15,6 +15,9 @@ function say(errors) {
+   const rest = FIELDS.some((name) => errors[name]) ? "" : errors[""] || "";
+   general.textContent = rest;
+   general.hidden = !rest;
++  // Focus goes to the first field that is wrong: its message is read out, and the visitor can fix it at once.
++  const first = FIELDS.find((name) => errors[name]);
++  if (first) form.elements[first].focus();
+ }
+ 
+ form.addEventListener("submit", async (event) => {

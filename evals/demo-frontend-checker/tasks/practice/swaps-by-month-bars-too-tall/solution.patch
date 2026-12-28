@@ -1,0 +1,13 @@
+diff --git b/web/swaps.js a/web/swaps.js
+index 011ad4e..b6bb5b0 100644
+--- b/web/swaps.js
++++ a/web/swaps.js
+@@ -16,7 +16,7 @@ function show(swaps) {
+     const bar = document.createElement("span");
+     bar.className = "bar";
+     bar.dataset.month = month;
+-    bar.style.height = `calc(${(swaps[month] / most) * 80}% + 1rem)`;
++    bar.style.height = `${(swaps[month] / most) * 100}%`;
+     track.append(bar);
+     const label = document.createElement("span");
+     label.className = "bar-label";

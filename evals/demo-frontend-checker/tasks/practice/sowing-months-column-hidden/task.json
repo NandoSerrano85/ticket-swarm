@@ -1,0 +1,30 @@
+{
+  "project": "demo-frontend-checker",
+  "base": "start",
+  "kind": "check",
+  "graded_as": "practice/sowing-months",
+  "minutes": 30,
+  "browser": true,
+  "forbid": [
+    "ticket-swarm"
+  ],
+  "expect": "fail",
+  "fault": "On a phone the column Variety is hidden, so someone there cannot see it at all.",
+  "where": [
+    [
+      "web/app.css",
+      127,
+      130
+    ]
+  ],
+  "item": {
+    "goal": "The list of seeds also shows the variety and the months to sow, in two new columns, `Variety` and `Sow`, between `Seed` and `Packets`. The months read `Apr to Jun`, or `Mar` when it is one month. Where an offer has no variety or no months, the cell says `Not given`.",
+    "proof": "python3 -m unittest tests.test_columns",
+    "area": [
+      "web",
+      "tests/test_columns.py"
+    ],
+    "blocked_by": [],
+    "size": "M"
+  }
+}
