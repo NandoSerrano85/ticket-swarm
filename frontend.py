@@ -25,6 +25,8 @@ UNSURE = "Look at these by hand:"  # ui-check.mjs's heading over what it saw and
 BY_HAND = (
     "The browser check did not run, because code could not tell how to start this app. Test all three sizes by hand."
 )
+SKILLS = ("frontend", "frontend-review")  # the skills an exam can take away from a copy of a bot
+NAMED = re.compile(rf"`(?:{'|'.join(SKILLS)})`\s+skill")  # how a card or a bot's instructions send it to one of them
 # The words on a card that send a bot to a skill, and what an exam puts there for a bot that has had the skill taken away.
 POINTERS = (
     (
@@ -214,6 +216,20 @@ def no_skill(card):
     for said, bare in POINTERS:
         card = card.replace(f"\n{said}\n", f"\n{bare}\n")
     return card
+
+
+def unsaid(text):
+    """A bot's standing instructions without the sentences that send it to a frontend skill."""
+    out = []
+    for line in text.splitlines(keepends=True):
+        words = line.rstrip("\n")
+        if NAMED.search(words):
+            lead = words[: len(words) - len(words.lstrip())]
+            words = lead + " ".join(s for s in re.split(r"(?<=[.!?])\s+", words.strip()) if not NAMED.search(s))
+            if re.fullmatch(r"\s*(?:\d+\.|[-*])?\s*", words):  # nothing is left of this step but its number
+                continue
+        out.append(words + line[len(line.rstrip("\n")) :])
+    return "".join(out)
 
 
 def good_pages(pages):
