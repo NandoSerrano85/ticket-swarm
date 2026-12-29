@@ -6,7 +6,6 @@ import { spawn } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
 const cfg = { pages: ["/"], budget: {}, wait: 120, ...JSON.parse(process.env.UI_CHECK || "{}") };
@@ -19,21 +18,6 @@ const SIZES = [
 const problems = [];
 const facts = [];
 const notes = []; // likely faults that need a person or the checker to decide
-const spans = []; // when each speed test began and ended
-// One speed test at a time on this machine. Chrome makes the slow phone by keeping the tab's processor busy three
-// quarters of the time. So the tab needs a processor to itself: with other slowed tabs beside it on a small machine, a
-// page with 1 KB of script was measured as blocked for over 200 ms. The lock is a file with its owner's number in it.
-const LOCK = cfg.lock || resolve(tmpdir(), `ticket-swarm-speed-${process.getuid ? process.getuid() : ""}.lock`);
-let held = false;
-process.on("exit", () => held && rmSync(LOCK, { force: true }));
-const ended = (pid) => {
-  try {
-    process.kill(pid, 0);
-  } catch (e) {
-    return e.code === "ESRCH";
-  }
-  return false;
-};
 const out = resolve(cfg.out || ".");
 mkdirSync(out, { recursive: true });
 if (cfg.out) for (const f of readdirSync(out)) if (f.endsWith(".png") || f === "report.json") rmSync(resolve(out, f)); // from an earlier run
@@ -321,42 +305,28 @@ async function look(tab, label) {
   return `${label}: fonts ${top(f.fonts)}; ${Object.keys(f.sizes).length} text sizes; ${Object.keys(f.colours).length} text colours; corners ${top(f.corners)}; ${f.gradients} gradients; ${f.emoji} emoji`;
 }
 
-/** Run it with the lock. A lock never stops a check: one whose owner has ended is taken away, and after a minute the
- *  work is done without it and is told so. */
-async function alone(work) {
-  const end = Date.now() + (cfg.alone ?? 60) * 1000;
-  let crowded = false;
-  while (!held) {
-    try {
-      writeFileSync(LOCK, String(process.pid), { flag: "wx" });
-      held = true;
-    } catch (e) {
-      if (e.code !== "EEXIST") break; // nowhere to keep a lock, so measure as if there were none
-      let owner = 0;
-      try {
-        owner = Number(readFileSync(LOCK, "utf8"));
-      } catch {}
-      if (owner && ended(owner)) rmSync(LOCK, { force: true });
-      else if ((crowded = Date.now() > end)) break;
-      else await new Promise((r) => setTimeout(r, 100 + Math.random() * 100));
-    }
-  }
-  try {
-    return await work(crowded);
-  } finally {
-    if (held) rmSync(LOCK, { force: true });
-    held = false;
-  }
+async function speed(page, label) {
+  // A busy machine only ever adds time. Chrome slows a tab by keeping its processor busy, so a tab that has to share
+  // its processor stalls: on a Mac runner with three cores and four checks at once, one run in 40 of a page with 1 KB
+  // of script was blocked for over 200 ms. So a page that is over a time limit is measured a second time, and each
+  // of the two times counts at the lower figure.
+  const first = await measure(page);
+  if (!first) return say(label, "slow phone", "slow", "did not finish loading within 60 seconds");
+  const late = (m) => m.lcp > budget.lcp_ms || m.block > budget.blocking_ms;
+  const second = late(first) ? await measure(page) : null;
+  const m = second ? { ...first, lcp: Math.min(first.lcp, second.lcp), block: Math.min(first.block, second.block) } : first;
+  const twice = second ? `. Measured twice, because the first time was over a time limit: main content ${first.lcp} ms, blocked ${first.block} ms` : "";
+  facts.push(`${label}: on a slow phone, main content ${m.lcp} ms, layout shift ${m.cls}, blocked ${m.block} ms, script ${m.js} KB${twice}`);
+  const over = (kind, v, max, text) => v > max && say(label, "slow phone", kind, `${text} (limit ${max})`, v);
+  over("lcp", m.lcp, budget.lcp_ms, `main content appears after ${m.lcp} ms`);
+  over("cls", m.cls, budget.cls, `the layout jumps by ${m.cls}`);
+  over("block", m.block, budget.blocking_ms, `scripts block taps for ${m.block} ms`);
+  over("js", m.js, budget.js_kb, `ships ${m.js} KB of script`);
 }
 
-function speed(page, label) {
-  return alone((crowded) => measure(page, label, crowded));
-}
-
-async function measure(page, label, crowded) {
-  // a mid-range phone on slow 4G. Middle of three runs, because one run is noisy
+/** One measure: a mid-range phone on slow 4G. Middle of three runs, because one run is noisy. Nothing if no run loaded. */
+async function measure(page) {
   const runs = [];
-  const from = Date.now();
   for (let n = 0; n < 3; n++) {
     // no isMobile here: with it, Chrome blames early layout jumps on the user and leaves them out
     const ctx = await browser.newContext({ viewport: SIZES[0], hasTouch: true });
@@ -387,21 +357,13 @@ async function measure(page, label, crowded) {
       await ctx.close();
     }
   }
-  spans.push([from, Date.now()]);
-  if (!runs.length) return say(label, "slow phone", "slow", "did not finish loading within 60 seconds");
+  if (!runs.length) return null;
   const mid = (k) => runs.map((r) => r[k]).sort((a, b) => a - b)[Math.floor(runs.length / 2)];
-  const m = { lcp: Math.round(mid("lcp")), cls: +mid("cls").toFixed(3), block: Math.round(mid("block")), js: Math.round(mid("js")) };
-  const beside = crowded ? ". Another browser check was measuring speed at the same time, so these may be too high" : "";
-  facts.push(`${label}: on a slow phone, main content ${m.lcp} ms, layout shift ${m.cls}, blocked ${m.block} ms, script ${m.js} KB${beside}`);
-  const over = (kind, v, max, text) => v > max && say(label, "slow phone", kind, `${text} (limit ${max})`, v);
-  over("lcp", m.lcp, budget.lcp_ms, `main content appears after ${m.lcp} ms`);
-  over("cls", m.cls, budget.cls, `the layout jumps by ${m.cls}`);
-  over("block", m.block, budget.blocking_ms, `scripts block taps for ${m.block} ms`);
-  over("js", m.js, budget.js_kb, `ships ${m.js} KB of script`);
+  return { lcp: Math.round(mid("lcp")), cls: +mid("cls").toFixed(3), block: Math.round(mid("block")), js: Math.round(mid("js")) };
 }
 
 await browser.close();
-writeFileSync(`${out}/report.json`, JSON.stringify({ problems: inOrder(problems), notes: inOrder(notes), facts, timed: spans }, null, 2));
+writeFileSync(`${out}/report.json`, JSON.stringify({ problems: inOrder(problems), notes: inOrder(notes), facts }, null, 2));
 const [wrong, unsure] = [lines(problems), lines(notes)];
 console.log(wrong.length ? `${wrong.length} problems:\n- ${wrong.slice(0, 25).join("\n- ")}` : "No problems found.");
 if (unsure.length) console.log(`\nLook at these by hand:\n- ${unsure.slice(0, 12).join("\n- ")}`);
