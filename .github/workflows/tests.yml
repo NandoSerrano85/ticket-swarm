@@ -86,7 +86,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        try: [1, 2, 3, 4, 5, 6]
+        try: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     runs-on: macos-latest
     timeout-minutes: 25
     steps:
@@ -102,6 +102,6 @@ jobs:
           UI_MODULES="$RUNNER_TEMP/ui" node tests/chase-speed.mjs http://127.0.0.1:8765/offer.html "$RUNNER_TEMP/stop" > "$RUNNER_TEMP/speed.log" 2>&1 &
           UI_MODULES="$RUNNER_TEMP/ui" python3 -B tests/test_demo_frontend_checker.py Browser.test_every_fault_is_real_unseen_by_the_browser_check_and_every_good_change_is_good || echo THE-TEST-FAILED
           touch "$RUNNER_TEMP/stop"; sleep 45
-          echo "== blocked ms [each long task: ms@start], ten runs in each browser, the last three not slowed down, while the test ran"; cat "$RUNNER_TEMP/speed.log"
+          echo "== blocked ms [each long task: ms@start], three runs with the lock each time, while the test ran"; cat "$RUNNER_TEMP/speed.log"
           echo "== the same on the quiet machine"; rm "$RUNNER_TEMP/stop"; (sleep 60; touch "$RUNNER_TEMP/stop") &
           UI_MODULES="$RUNNER_TEMP/ui" node tests/chase-speed.mjs http://127.0.0.1:8765/offer.html "$RUNNER_TEMP/stop"
