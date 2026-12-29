@@ -743,11 +743,14 @@ def sit(sw, t, n, ver, poll=5, bots=None, plain=False, no_skill=False):
             )
         else:
             body = (t["dir"] / "card.md").read_text().replace("{work}", str(work))
+        noted = {}
         if plain or no_skill:  # its copy of the bot cannot find the skill, so the card must not send it there
             body = sw.frontend.no_skill(body) if no_skill else body
-            still = frontend.named(body)
-            if still:  # the words on a card were changed, or the task or a note on the card names the skill
-                raise NoGrader("the card still names the skill, so this would not be a run without it: " + still[:300])
+            noted = frontend.mentions(
+                body
+            )  # the words on a card were changed, or the task or a kept note names the skill
+            for said in (s for s, told in noted.items() if told):
+                raise NoGrader("the card still names the skill, so this would not be a run without it: " + said)
         name = (
             "Exam " + hashlib.sha256(f"{t['dir'].name}{n}{ver}".encode()).hexdigest()[:8]
         )  # the name must not give the task away
@@ -830,6 +833,7 @@ def sit(sw, t, n, ver, poll=5, bots=None, plain=False, no_skill=False):
             "minutes": round((time.time() - t0) / 60, 1),
             "tokens": tokens,
             **({"expect": t["expect"]} if t.get("expect") in VERDICTS + AUDITS else {}),
+            **({"mentions": list(noted)} if noted else {}),  # the card spoke of the skill, and the run went on
         }
     finally:
         drop_card(sw)
@@ -1088,7 +1092,8 @@ def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer
             for b in sorted({BOTS[t["kind"]] for _, t, _ in now} & set(PLAIN_BOTS)):
                 try:
                     one["bots"][b] = sw.trial.copy_bot(sw, b, without=PLAIN)
-                    for said in quiet(sw.HERMES / "profiles" / one["bots"][b] / "SOUL.md"):
+                    one.setdefault("unsaid", {})[b] = quiet(sw.HERMES / "profiles" / one["bots"][b] / "SOUL.md")
+                    for said in one["unsaid"][b]:
                         print(f"The copy of the {b} runs without this sentence of its instructions: {said}")
                 except (OSError, RuntimeError) as x:
                     raise SystemExit(f"Could not make a {b} without the frontend skill, so nothing was run: {x}")
@@ -1097,6 +1102,10 @@ def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer
             if bare and given[ver].get(bare):
                 more[bare] = True
             r = sit(sw, {**t, "rules": given[ver].get("rules")}, n, ver, poll, **more)
+            if bare:  # what was taken from the bot's instructions for this run, for whoever reads the numbers later
+                r["unsaid"] = one.get("unsaid", {}).get(BOTS[t["kind"]], [])
+                for said in r.get("mentions", []):
+                    print(f"  The card of {r['task']} speaks of the skill, and the run went on: {said}")
             with open(out, "a") as f:
                 f.write(json.dumps(r) + "\n")
             print(f"  {'pass' if r['ok'] else 'FAIL'}  {r['task']} run {n}, {r['minutes']} min  {r['why'][:120]}")
@@ -1173,6 +1182,27 @@ def together(rs):
                 print(f"  {v} alone: {found([a for a, _ in same])}\n  {v} with {rev}: {found(both)}")
 
 
+def bare_notes(sw, project, rs):
+    """What to know about the runs of a version that had the skill taken away, before they are set beside others."""
+    out = []
+    if any("unsaid" not in r for r in rs):
+        out.append(
+            "Made before these runs kept a record of what was taken from the bot. The rules were different then: "
+            "see docs/exams.md."
+        )
+    kinds = [
+        BOTS[t["kind"]] in PLAIN_BOTS
+        for s in sorted({r["set"] for r in rs})
+        for t in tasks(sw, s).values()
+        if t["project"] == project
+    ]
+    other = kinds.count(False)
+    if other:
+        left = "1 for another bot is" if other == 1 else f"{other} for other bots are"
+        out.append(f"{len(kinds) - other} of the {len(kinds)} tasks: the {left} left out")
+    return out
+
+
 def command(sw, a):
     if a[:1] == ["check"] and len(a) > 1:
         bad = 0
@@ -1186,6 +1216,9 @@ def command(sw, a):
         for v in dict.fromkeys(r["version"] for r in rs):
             t = totals(rs, v)
             print(v + "  " + "  ".join(f"{s}: {t[s]['passed']}/{t[s]['runs']}" for s in SETS if t[s]["runs"]))
+            if v.startswith(("plain-", "noskill-")):
+                for line in bare_notes(sw, a[1], [r for r in rs if r["version"] == v]):
+                    print("  " + line)
             mine = [(r["expect"], r["ok"]) for r in rs if r["version"] == v and r.get("expect")]
             if mine:
                 print("  " + found(mine))
