@@ -156,6 +156,21 @@ class Tasks(Checker):
         )
         self.assertIn("without the fault", self.change(bad))
 
+    def test_an_unfair_task_says_what_the_hidden_tests_said(self):
+        """Without it, a task that is unfair once in ten tries leaves nothing to go on."""
+        bad = "day-list-other-club"
+        why = self.change(bad, expect="pass")
+        self.assertRegex(why, r"^the good change fails the hidden tests. They said: .*AssertionError")
+        d = self.tasks()[bad]["dir"]
+        (d / "solution.patch").write_text(
+            "--- a/hall/__init__.py\n+++ b/hall/__init__.py\n@@ -1 +1 @@\n"
+            '-"""Room bookings for several clubs that share one database."""\n+"""Rooms."""\n'
+        )
+        why = self.change(bad)
+        self.assertRegex(why, r"^it still fails without the fault. The hidden tests said: .*AssertionError")
+        self.assertNotIn("\n", why)  # one line, for the list that `swarm exam check` prints
+        self.assertLess(len(why), 700)
+
 
 class Sitting(Checker):
     def setUp(self):

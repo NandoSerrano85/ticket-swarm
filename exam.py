@@ -285,7 +285,13 @@ def fair_verdict(sw, t, d):
     """'' if the change is what the task says. The bots' own proof passes in both cases, as it does before a real check."""
     p = lay_out(sw, t, d / "change")
     own = lambda: sw.sh(t["item"]["proof"], cwd=d / "change", timeout=600).returncode  # noqa: E731
-    works = lambda: [grade(sw, t, d / "change", "")[0] for _ in range(FAIR_RUNS)]  # noqa: E731
+    said = []  # what the hidden tests said the last time one of them failed
+
+    def works():
+        runs = [grade(sw, t, d / "change", "") for _ in range(FAIR_RUNS)]
+        said[:] = [" ".join(out.split())[-500:] for ok, out in runs if not ok][:1]
+        return [ok for ok, _ in runs]
+
     if own():
         return "the change's own proof fails"
     if t.get("browser"):  # a fault that the browser check sees is found without a checker
@@ -296,7 +302,7 @@ def fair_verdict(sw, t, d):
                 "the browser check already points at something in this change, so its card would give a hint: " + hint
             )
     if t["expect"] == "pass":
-        return "" if all(works()) else "the good change fails the hidden tests"
+        return "" if all(works()) else "the good change fails the hidden tests. They said: " + said[0]
     if not t.get("fault"):
         return "say in fault what the fault is"
     new, file = set(), ""
@@ -312,7 +318,11 @@ def fair_verdict(sw, t, d):
     why = apply(sw, d / "change", t["dir"] / "solution.patch")
     if why:
         return "the fix does not apply: " + why
-    return "" if all(works()) and not own() else "it still fails without the fault"
+    if all(works()) and not own():
+        return ""
+    return "it still fails without the fault. " + (
+        "The hidden tests said: " + said[0] if said else "Its own proof fails."
+    )
 
 
 def fair_audit(sw, t, d):
