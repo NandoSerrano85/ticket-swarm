@@ -26,7 +26,11 @@ BY_HAND = (
     "The browser check did not run, because code could not tell how to start this app. Test all three sizes by hand."
 )
 SKILLS = ("frontend", "frontend-review")  # the skills an exam can take away from a copy of a bot
-NAMED = re.compile(rf"`(?:{'|'.join(SKILLS)})`\s+skill")  # how a card or a bot's instructions send it to one of them
+# How a card or a bot's instructions send it to one of them: the name and the word "skill", with or without marks.
+NAMED = re.compile(
+    rf"(?<![\w/-])[`*_\"']*(?:{'|'.join(SKILLS)})[`*_\"']*\s+skills?\b|\bskills?\b[^.!?\n]{{0,60}}`(?:{'|'.join(SKILLS)})`",
+    re.I,
+)
 # The words on a card that send a bot to a skill, and what an exam puts there for a bot that has had the skill taken away.
 POINTERS = (
     (
@@ -218,18 +222,36 @@ def no_skill(card):
     return card
 
 
-def unsaid(text):
-    """A bot's standing instructions without the sentences that send it to a frontend skill."""
+def unsaid(text, gone=None):
+    """A bot's standing instructions without the sentences that send it to a frontend skill. `gone` collects them.
+    Only a whole sentence on one line goes, and only if it orders nothing more after the skill. Any other stays as it
+    is, and `named` then finds it: taking half a sentence out, or an order with it, would change more than the skill."""
     out = []
     for line in text.splitlines(keepends=True):
-        words = line.rstrip("\n")
+        words = line.rstrip("\r\n")
         if NAMED.search(words):
-            lead = words[: len(words) - len(words.lstrip())]
-            words = lead + " ".join(s for s in re.split(r"(?<=[.!?])\s+", words.strip()) if not NAMED.search(s))
-            if re.fullmatch(r"\s*(?:\d+\.|[-*])?\s*", words):  # nothing is left of this step but its number
+            end, lead, kept = line[len(words) :], words[: len(words) - len(words.lstrip())], []
+            for s in re.split(r"(?<=[.!?])\s+(?=[A-Z])", words.strip()):
+                m = NAMED.search(s)
+                if m and s[-1] in ".!?" and not re.search(r"[,;:]|[.!?]\s", s[m.end() :]):
+                    if gone is not None:
+                        gone.append(s)
+                else:
+                    kept.append(s)
+            if re.fullmatch(r"(?:\d+\.|[-*])?", " ".join(kept)):  # nothing is left of this step but its number
                 continue
-        out.append(words + line[len(line.rstrip("\n")) :])
+            line = lead + " ".join(kept) + end
+        out.append(line)
     return "".join(out)
+
+
+def named(text):
+    """The lines of a text that send a bot to a frontend skill, or nothing."""
+    m = NAMED.search(text)
+    if not m:
+        return ""
+    end = text.find("\n", m.end())
+    return text[text.rfind("\n", 0, m.start()) + 1 : len(text) if end < 0 else end].strip()
 
 
 def good_pages(pages):

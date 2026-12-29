@@ -745,12 +745,9 @@ def sit(sw, t, n, ver, poll=5, bots=None, plain=False, no_skill=False):
             body = (t["dir"] / "card.md").read_text().replace("{work}", str(work))
         if plain or no_skill:  # its copy of the bot cannot find the skill, so the card must not send it there
             body = sw.frontend.no_skill(body) if no_skill else body
-            still = frontend.NAMED.search(body)
-            if still:  # the words on a card were changed, or the task itself names the skill
-                raise NoGrader(
-                    "the card still names the skill, so this would not be a run without it: "
-                    + body[body.rfind("\n", 0, still.start()) + 1 : still.end()].strip()[-200:]
-                )
+            still = frontend.named(body)
+            if still:  # the words on a card were changed, or the task or a note on the card names the skill
+                raise NoGrader("the card still names the skill, so this would not be a run without it: " + still[:300])
         name = (
             "Exam " + hashlib.sha256(f"{t['dir'].name}{n}{ver}".encode()).hexdigest()[:8]
         )  # the name must not give the task away
@@ -1008,8 +1005,8 @@ def running(sw):
         return False
 
 
-def todo(sw, project, sets, limit, runs, versions, judged_only=False):
-    """What is left to run as (version, task, run), with the versions side by side."""
+def todo(sw, project, sets, limit, runs, versions, judged_only=False, bots=None):
+    """What is left to run as (version, task, run), with the versions side by side. `bots` keeps the tasks for those bots."""
     have = {(r["version"], r["task"], r["run"]) for r in rows(sw, project)}
     return [
         (ver, t, n)
@@ -1018,7 +1015,9 @@ def todo(sw, project, sets, limit, runs, versions, judged_only=False):
         for t in [
             t
             for t in tasks(sw, s).values()
-            if t["project"] == project and (not judged_only or t.get("expect") in VERDICTS)
+            if t["project"] == project
+            and (not judged_only or t.get("expect") in VERDICTS)
+            and (not bots or BOTS[t["kind"]] in bots)
         ][: limit or None]
         for ver in versions
         if (ver, t["dir"].name, n) not in have
@@ -1033,11 +1032,17 @@ def allowed(sw, project):
 def quiet(soul):
     """A copy of a bot that cannot find the skill is not sent to it. A bot that looks for a skill it does not have
     may lose time over that, and then the run would measure the search and not the missing skill."""
+    gone = []
     if soul.exists():
-        text = frontend.unsaid(soul.read_text())
-        if frontend.NAMED.search(text):
-            raise RuntimeError("its standing instructions still name the skill, in words that code cannot take out")
-        soul.write_text(text)
+        text = frontend.unsaid(soul.read_bytes().decode(), gone)  # as bytes, to keep the line ends as they are
+        still = frontend.named(text)
+        if still:
+            raise RuntimeError(
+                "its standing instructions still name the skill, in words that code cannot take out: " + still[:300]
+            )
+        soul.chmod(0o600)  # the copy is ours, also when the owner has locked the real file
+        soul.write_bytes(text.encode())
+    return gone
 
 
 def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer=False, plain=False, no_skill=False):
@@ -1052,13 +1057,22 @@ def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer
     if bare:
         one = {"version": bare.replace("_", "") + "-" + version(sw), bare: True, "bots": {}}
     given = {x["version"]: x for x in both or [one]}
-    left, may = todo(sw, project, sets, limit, runs, list(given), reviewer), allowed(sw, project)
+    left = todo(sw, project, sets, limit, runs, list(given), reviewer, PLAIN_BOTS if bare else None)
+    may = allowed(sw, project)
     now = left[: min(may, most)]
-    if bare and now and not {BOTS[t["kind"]] for _, t, _ in now} & set(PLAIN_BOTS):
-        raise SystemExit(
-            "Nothing was run: these tasks are for neither the builder nor the checker, and no other card has a frontend "
-            f"part. So --{bare.replace('_', '-')} would take nothing away."
-        )
+    if bare:  # judged by the tasks of the exam, not by the ones that are next or that this week still allows
+        kinds = [BOTS[t["kind"]] in PLAIN_BOTS for s in sets for t in tasks(sw, s).values() if t["project"] == project]
+        other = kinds.count(False)
+        if other and not any(kinds):
+            raise SystemExit(
+                "Nothing was run: these tasks are for neither the builder nor the checker, and no other card has a "
+                f"frontend part. So --{bare.replace('_', '-')} would take nothing away."
+            )
+        if other:
+            print(
+                f"{other} task{' for another bot is' if other == 1 else 's for other bots are'} left out: "
+                "no card of theirs has a frontend part."
+            )
     print(f"Version {' and '.join(given)}: {len(left)} runs to do, {may} allowed this week.")
     out = sw.home(project) / "eval/results/runs.jsonl"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -1074,7 +1088,8 @@ def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer
             for b in sorted({BOTS[t["kind"]] for _, t, _ in now} & set(PLAIN_BOTS)):
                 try:
                     one["bots"][b] = sw.trial.copy_bot(sw, b, without=PLAIN)
-                    quiet(sw.HERMES / "profiles" / one["bots"][b] / "SOUL.md")
+                    for said in quiet(sw.HERMES / "profiles" / one["bots"][b] / "SOUL.md"):
+                        print(f"The copy of the {b} runs without this sentence of its instructions: {said}")
                 except (OSError, RuntimeError) as x:
                     raise SystemExit(f"Could not make a {b} without the frontend skill, so nothing was run: {x}")
         for ver, t, n in now:
