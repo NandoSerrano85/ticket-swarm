@@ -28,7 +28,7 @@ Every page is opened at 360, 768 and 1440 px.
 
 The slow phone is a 4x slower processor on a slow connection, and the middle of three runs counts. Content that arrives late, such as data the page fetches, counts as main content. These are lab numbers. They catch mistakes early, but only measurements from real visitors show what people get.
 
-**A page that is over a time limit is measured a second time.** The lower of the two figures counts, for main content and for blocking each. The check says when it did this, with the figures of the first time. The reason is the slow processor. Chrome makes it by keeping the tab's own processor busy most of the time, so a tab that has to share its processor stalls ([source](research.md#frontend-work)). That only ever adds time. It was measured on a Mac with three cores while four checks ran at once, on a page with 1 KB of script that blocks for 0 ms:
+**A page that is over a time limit is measured a second time.** The lower of the two figures counts, for main content and for blocking each. The check says when it did this, with the figures of the first time. The reason is the slow processor. Chrome makes it by keeping the tab's own processor busy most of the time, so a tab that has to share its processor stalls ([source](research.md#frontend-work)). That only ever adds time. It was measured on GitHub's macOS runner, which reported three cores, while four checks ran at once, on a page with 1 KB of script that blocks for 0 ms:
 
 | | Runs | With a stall of over 50 ms | Blocked for over 200 ms |
 |---|---|---|---|
@@ -39,7 +39,13 @@ The worst run was blocked for 996 ms. One measure is the middle of three runs, s
 
 With the second measure, that test ran 20 more times on the same kind of runner and passed each time. Twenty passes alone could be luck. So the same page was measured 940 times beside those runs: 2 measures were over the limit, and the measure straight after each was not.
 
-What this costs: a page that is over a limit only some of the time gets through more often than before. A page that is over both times is rejected as before, after one more measure.
+What this costs, and what is not known:
+
+- **A page that is over a limit only some of the time gets through more often than before.** A page that is over the same limit both times is rejected as before. A page that is over one limit the first time and another the second time passes.
+- **A page that is over a limit takes twice as long to measure.** So there is no second measure once half of the check's `minutes` are used, and the check says so.
+- **Only blocking was measured.** Main content gets the same rule because a stall delays it too, but no page here came near that limit, so nobody saw it happen.
+- **The lower figure is not always the truer one.** A run reads too low when late content or a script fails to arrive. The middle of three runs guards against one such run, not against two.
+- **Not measured:** more load than four checks on three cores, and real work on your computer, where bots run tests beside the check.
 
 ## What it points out
 

@@ -285,7 +285,7 @@ def fair_verdict(sw, t, d):
     """'' if the change is what the task says. The bots' own proof passes in both cases, as it does before a real check."""
     p = lay_out(sw, t, d / "change")
     own = lambda: sw.sh(t["item"]["proof"], cwd=d / "change", timeout=600).returncode  # noqa: E731
-    said = []  # what the hidden tests said the last time one of them failed
+    said = []  # what the hidden tests said in the first run that failed, the last time they were run
 
     def works():
         runs = [grade(sw, t, d / "change", "") for _ in range(FAIR_RUNS)]
