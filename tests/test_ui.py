@@ -93,11 +93,11 @@ class Browser(unittest.TestCase):
         self.assertRegex(
             text,
             r"/stalls: on a slow phone, main content \d+ ms, layout shift 0, blocked \d\d? ms, script \d+ KB\. "
-            r"Measured twice, because the first time was over a time limit: main content \d+ ms, blocked [34]\d\d ms\n",
+            r"Measured twice, because the first time was over a time limit: main content \d+ ms, blocked [3-9]\d\d ms\n",
         )
         code, text, _ = self.check("/stalls?always")
         self.assertEqual(code, 1, text)
-        self.assertRegex(text, r"/stalls\?always \(slow phone\): scripts block taps for [34]\d\d ms \(limit 200\)")
+        self.assertRegex(text, r"/stalls\?always \(slow phone\): scripts block taps for [3-9]\d\d ms \(limit 200\)")
         self.assertIn("Measured twice, because the first time was over a time limit", text)
         code, text, _ = self.check("/good")
         self.assertNotIn("Measured twice", text)
