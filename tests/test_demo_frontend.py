@@ -450,15 +450,17 @@ class Cards(Frontend):
         real.write_text(soul)
         seen = []
         self.bot = lambda wd: seen.append((self.d / "profiles" / self.cards[-1][2] / "SOUL.md").read_text())
+        real.chmod(0o400)  # the copy is ours to change, also when the owner has locked the real file
+        self.addCleanup(real.chmod, 0o600)
         some = ("run", "demo-frontend", "--set", "practice", "--tasks", "1", "--runs", "1")
-        self.exam(*some, "--no-skill")
-        self.exam(*some, "--plain")
-        self.exam(*some)
+        said = [self.exam(*some, "--no-skill"), self.exam(*some, "--plain"), self.exam(*some)]
         gone = " If the card says the change is one people see, load the `frontend` skill."
         self.assertEqual(soul.count(gone), 1)
         self.assertEqual([c[2] for c in self.cards], ["builder-trial", "builder-trial", "builder"])
         self.assertEqual(seen, [soul.replace(gone, ""), soul.replace(gone, ""), soul])
         self.assertEqual(real.read_text(), soul)  # the real builder is never touched
+        told = "The copy of the builder runs without this sentence of its instructions: " + gone.strip()
+        self.assertEqual([told in s for s in said], [True, True, False])  # the owner sees what was taken out
 
     def test_what_is_left_of_standing_instructions_without_the_skill(self):
         unsaid = self.s.frontend.unsaid
@@ -471,33 +473,90 @@ class Cards(Frontend):
         self.assertEqual(unsaid("  Load the `frontend` skill! Then build.\n"), "  Then build.\n")
         same = "Screens are in the `frontend` folder.\nSkills are in `skills/`.\n"
         self.assertEqual(unsaid(same), same)
+        self.assertEqual(unsaid("Keep. Load the `frontend` skill.\r\nNext.\r\n"), "Keep.\r\nNext.\r\n")
+        gone = []  # code cannot tell this "and" from "and follow it", so the run prints what it took out
+        self.assertEqual(unsaid("Load the `frontend` skill and run the linter.\nNext.\n", gone), "Next.\n")
+        self.assertEqual(gone, ["Load the `frontend` skill and run the linter."])
+        for other in (
+            "Load the **`frontend`** skill.",
+            "Load the frontend skill.",
+            "Use the skills `frontend` and `frontend-review`.",
+        ):
+            gone = []
+            self.assertEqual(
+                (unsaid(f"Read. {other} Then build.\n", gone), gone), ("Read. Then build.\n", [other]), other
+            )
+
+    HARD = (  # a sentence that code cannot take out without taking more than the skill, or leaving half of it
+        "- Load the `frontend-review` skill\n  and follow it.\n",
+        "Load the `frontend` skill, e.g. for screens. Then build.\n",
+        "Read the card, load the `frontend` skill, and run the tests before you commit.\n",
+        "Load the `frontend` skill and lint; then commit.\n",
+        "## The `frontend` skill\nIt holds the bar for screens.\n",
+        "For screens, always load the `frontend`\nskill first.\n",
+        "For screens, always load the frontend\nskill first.\n",
+    )
+
+    def test_a_sentence_that_says_more_than_the_skill_is_left_as_it_is(self):
+        for text in self.HARD:
+            self.assertEqual(self.s.frontend.unsaid(text), text, text)
+            self.assertTrue(self.s.frontend.NAMED.search(text), text)  # so the run is refused
 
     def test_a_run_without_the_skill_is_refused_when_the_instructions_still_name_it(self):
         soul = (ROOT / "staged/profiles/builder/SOUL.md").read_text()
-        (self.d / "profiles/builder/SOUL.md").write_text(
-            soul + "\nFor screens, always load the `frontend`\nskill first.\n"
-        )
-        for option in ("--no-skill", "--plain"):
+        for text in self.HARD:
+            (self.d / "profiles/builder/SOUL.md").write_text(soul + "\n" + text)
+            for option in ("--no-skill", "--plain"):
+                with self.subTest(text=text, option=option):
+                    with self.assertRaises(SystemExit) as x:
+                        self.exam("run", "demo-frontend", "--set", "practice", "--tasks", "1", "--runs", "1", option)
+                    self.assertIn("without the frontend skill", str(x.exception))
+                    self.assertIn("standing instructions still name", str(x.exception))
+                    self.assertIn(text.split("\n")[0].strip()[-30:], str(x.exception))  # it says where
+                    self.assertEqual((self.cards, self.x.rows(self.s, "demo-frontend")), ([], []))
+                    self.assertEqual(list((self.d / "profiles").glob("*-trial")), [])
+                    self.assertFalse(self.x.running(self.s))
+
+    def test_a_run_that_takes_the_skill_away_leaves_out_the_tasks_of_other_bots(self):
+        """An exam of one's own may hold tasks for the planner too. Their cards have no frontend part, so in such a run
+        they would be full runs under a name that says something was taken away."""
+        plan = json.loads((ROOT / "evals/demo-planner/tasks/practice/add-a-room/task.json").read_text())
+        d = self.s.ROOT / "evals/tasks/practice/aaa-plan"  # the first task of the set
+        d.mkdir()
+        (d / "task.json").write_text(json.dumps({**plan, "project": "demo-frontend"}))
+        self.bot = lambda wd: None
+        for option in ("--plain", "--no-skill"):
             with self.subTest(option):
-                with self.assertRaises(SystemExit) as x:
-                    self.exam("run", "demo-frontend", "--set", "practice", "--tasks", "1", "--runs", "1", option)
-                self.assertIn("without the frontend skill", str(x.exception))
-                self.assertIn("standing instructions still name", str(x.exception))
-                self.assertEqual((self.cards, self.x.rows(self.s, "demo-frontend")), ([], []))
-                self.assertEqual(list((self.d / "profiles").glob("*-trial")), [])
-                self.assertFalse(self.x.running(self.s))
+                self.cards.clear()
+                said = self.exam("run", "demo-frontend", "--set", "practice", "--runs", "1", option)
+                self.assertEqual({c[2] for c in self.cards}, {"builder-trial"})
+                self.assertIn("1 task for another bot is left out", said)
+                name = option.strip("-").replace("-", "") + "-" + self.x.version(self.s)
+                done = [r["task"] for r in self.x.rows(self.s, "demo-frontend") if r["version"] == name]
+                self.assertEqual(len(done), 3)
+                self.assertNotIn("aaa-plan", done)
+        self.x.WEEKLY, weekly = 0, self.x.WEEKLY  # the answer does not hang on what this week still allows
+        self.addCleanup(setattr, self.x, "WEEKLY", weekly)
+        shutil.rmtree(self.s.ROOT / "evals/tasks/practice")
+        d.mkdir(parents=True)
+        (d / "task.json").write_text(json.dumps({**plan, "project": "demo-frontend"}))
+        with self.assertRaises(SystemExit) as x:
+            self.exam("run", "demo-frontend", "--set", "practice", "--plain")
+        self.assertIn("So --plain would take nothing away", str(x.exception))
 
     def test_a_card_that_still_names_the_skill_stops_the_run(self):
         """The words on a card may change one day. Then the run must stop, and not pass for a run without the skill."""
         t = self.tasks()["reserve-a-packet"]
-        t = {**t, "item": {**t["item"], "goal": t["item"]["goal"] + " Load the `frontend` skill for it."}}
         self.bot = self.solve("reserve-a-packet", ())
-        for how in ({"no_skill": True}, {"plain": True}):
-            with self.subTest(how):
-                with self.assertRaises(self.x.NoGrader) as x:
-                    self.x.sit(self.s, t, 1, "v1", 0, **how)
-                self.assertIn("still names the skill", str(x.exception))
-                self.assertEqual(self.cards, [])  # no bot was started
+        for words in ("Load the `frontend` skill for it.", "Load the frontend skill for it."):
+            named = {**t, "item": {**t["item"], "goal": t["item"]["goal"] + " " + words}}
+            for how in ({"no_skill": True}, {"plain": True}):
+                with self.subTest(words=words, how=how):
+                    with self.assertRaises(self.x.NoGrader) as x:
+                        self.x.sit(self.s, named, 1, "v1", 0, **how)
+                    self.assertIn("still names the skill", str(x.exception))
+                    self.assertEqual(self.cards, [])  # no bot was started
+        t = named
         self.assertTrue(self.x.sit(self.s, t, 2, "v1", 0)["ok"])  # a full run may name it
 
     def test_a_change_to_the_words_that_name_the_skill_gives_every_version_a_new_name(self):
