@@ -82,3 +82,18 @@ jobs:
           node-version: 22
       - run: mkdir -p "$RUNNER_TEMP/ui" && cd "$RUNNER_TEMP/ui" && npm init -y && npm install playwright axe-core@4.14.1 && npx playwright install --with-deps chromium
       - run: UI_MODULES="$RUNNER_TEMP/ui" python3 -B tests/test_demo_frontend_checker.py --durations 6
+  chase:  # TEMPORARY, removed before this pull request can merge: the test that failed once on a Mac, many times over
+    strategy:
+      fail-fast: false
+      matrix:
+        try: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: mkdir -p "$RUNNER_TEMP/ui" && cd "$RUNNER_TEMP/ui" && npm init -y && npm install playwright axe-core@4.14.1 && npx playwright install --with-deps chromium
+      - run: sysctl -n hw.ncpu hw.memsize
+      - run: UI_MODULES="$RUNNER_TEMP/ui" python3 -B tests/test_demo_frontend_checker.py Browser.test_every_fault_is_real_unseen_by_the_browser_check_and_every_good_change_is_good
