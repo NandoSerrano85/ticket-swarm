@@ -26,7 +26,18 @@ Every page is opened at 360, 768 and 1440 px.
 | Errors | the page does not answer, a script fails, or one of the site's own scripts, styles, images or fonts is missing |
 | Wrong page | the page sent the check to a sign-in screen instead |
 
-The slow phone is a 4x slower processor on a slow connection, and the middle of three runs counts. Content that arrives late, such as data the page fetches, counts as main content. These are lab numbers. They catch mistakes early, but only measurements from real visitors show what people get.
+The slow phone is a 4x slower processor on a slow connection, and the middle of three runs counts. Content that arrives late, such as data the page fetches, counts as main content.
+
+**A page that is over a time limit is measured a second time.** The lower of the two figures counts, for main content and for blocking each. The check says when it did this, with the figures of the first time. The reason is the slow processor. Chrome makes it by keeping the tab's own processor busy most of the time, so a tab that has to share its processor stalls ([source](research.md#frontend-work)). That only ever adds time. It was measured on a Mac with three cores while four checks ran at once, on a page with 1 KB of script that blocks for 0 ms:
+
+| | Runs | With a stall of over 50 ms | Blocked for over 200 ms |
+|---|---|---|---|
+| Slowed down four times | 623 | 148 | 15 |
+| Not slowed down | 267 | 2 | 0 |
+
+The worst run was blocked for 996 ms. One measure is the middle of three runs, so two bad runs out of three send a good page back. That happened in 2 of 30 runs of the test that proves the [checker's exam on screens](exams.md#test-the-checker-on-screens).
+
+What this costs: a page that is over a limit only some of the time gets through more often than before. A page that is over both times is rejected as before, after one more measure. These are lab numbers. They catch mistakes early, but only measurements from real visitors show what people get.
 
 ## What it points out
 
