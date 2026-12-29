@@ -11,7 +11,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -87,39 +86,21 @@ class Browser(unittest.TestCase):
     def test_an_app_that_does_not_start_is_a_setup_error(self):
         self.assertEqual(self.check("/", start="exit 1")[0], 3)
 
-    def test_checks_at_the_same_time_measure_speed_one_after_the_other(self):
-        """The slow phone needs a processor to itself. Two that run side by side spoil each other's figures."""
-        lock = str(Path(tempfile.mkdtemp()) / "lock")
-        with ThreadPoolExecutor(3) as pool:
-            runs = list(pool.map(lambda _: self.check("/good", "/hints", lock=lock), range(3)))
-        times = []
-        for n, (code, text, out) in enumerate(runs):
-            self.assertEqual(code, 0, text)
-            self.assertNotIn("at the same time", text)
-            timed = json.loads((out / "report.json").read_text())["timed"]
-            self.assertEqual(len(timed), 2, timed)  # one for each page
-            times += [(a, b, n) for a, b in timed]
-        both = [(x, y) for x in times for y in times if x[2] < y[2] and x[0] < y[1] and y[0] < x[1]]
-        self.assertEqual(both, [], "two checks measured speed at the same time")
-        self.assertFalse(Path(lock).exists())
-
-    def test_a_lock_never_stops_a_check(self):
-        d = Path(tempfile.mkdtemp())
-        ended = subprocess.Popen(["true"])
-        ended.wait()
-        (d / "left").write_text(str(ended.pid))  # by a check that was killed
-        code, text, _ = self.check("/good", lock=str(d / "left"), alone=600)
+    def test_a_page_over_a_time_limit_is_measured_a_second_time(self):
+        """A busy machine makes a slowed-down tab stall, and that only ever adds time. So one measure is not enough."""
+        code, text, _ = self.check("/stalls")  # the tab hangs in the first measure only
         self.assertEqual(code, 0, text)
-        self.assertNotIn("at the same time", text)
-        self.assertFalse((d / "left").exists())
-        (d / "held").write_text(str(os.getpid()))  # by a check that is still going
-        code, text, _ = self.check("/good", lock=str(d / "held"), alone=2)
-        self.assertEqual(code, 0, text)
-        self.assertIn("Another browser check was measuring speed at the same time, so these may be too high", text)
-        self.assertEqual((d / "held").read_text(), str(os.getpid()))  # it is not this check's to take away
-        code, text, _ = self.check("/good", lock=str(d / "no folder" / "lock"), alone=600)  # nowhere to keep one
-        self.assertEqual(code, 0, text)
-        self.assertNotIn("at the same time", text)
+        self.assertRegex(
+            text,
+            r"/stalls: on a slow phone, main content \d+ ms, layout shift 0, blocked \d\d? ms, script \d+ KB\. "
+            r"Measured twice, because the first time was over a time limit: main content \d+ ms, blocked [34]\d\d ms\n",
+        )
+        code, text, _ = self.check("/stalls?always")
+        self.assertEqual(code, 1, text)
+        self.assertRegex(text, r"/stalls\?always \(slow phone\): scripts block taps for [34]\d\d ms \(limit 200\)")
+        self.assertIn("Measured twice, because the first time was over a time limit", text)
+        code, text, _ = self.check("/good")
+        self.assertNotIn("Measured twice", text)
 
 
 @unittest.skipUnless(os.environ.get("UI_MODULES"), "set UI_MODULES to run the browser tests")
