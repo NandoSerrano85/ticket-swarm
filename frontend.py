@@ -26,11 +26,18 @@ BY_HAND = (
     "The browser check did not run, because code could not tell how to start this app. Test all three sizes by hand."
 )
 SKILLS = ("frontend", "frontend-review")  # the skills an exam can take away from a copy of a bot
+_NAME = rf"[`*_\"']*(?:{'|'.join(sorted(SKILLS, key=len, reverse=True))})[`*_\"']*"
 # How a card or a bot's instructions send it to one of them: the name and the word "skill", with or without marks.
-NAMED = re.compile(
-    rf"(?<![\w/-])[`*_\"']*(?:{'|'.join(SKILLS)})[`*_\"']*\s+skills?\b|\bskills?\b[^.!?\n]{{0,60}}`(?:{'|'.join(SKILLS)})`",
+NAMED = re.compile(rf"(?<![\w/-]){_NAME}\s+skills?\b|\bskills?\b[^.!?\n]{{0,60}}`(?:{'|'.join(SKILLS)})`", re.I)
+# A sentence goes from a bot's instructions only if it says nothing but "use the skill". These are the words that may
+# follow the name, and the words before it that show another order in the same sentence.
+ONLY = re.compile(
+    rf"(?:\s*(?:,|and|or)\s*{_NAME})*(?:\s+skills?)?"
+    r"(?:\s+(?:first|before you start|and follow it|and meet its bar|before you start and meet its bar))?\s*[.!?]",
     re.I,
 )
+MORE = re.compile(r"\b(?:and|then|before|after|but)\b|[;:]|[.!?]\s", re.I)
+ORDERS = re.compile(r"\b(?:load|use|using|follow|read|open|consult|apply|need|require|see)s?\b", re.I)
 # The words on a card that send a bot to a skill, and what an exam puts there for a bot that has had the skill taken away.
 POINTERS = (
     (
@@ -224,23 +231,42 @@ def no_skill(card):
 
 def unsaid(text, gone=None):
     """A bot's standing instructions without the sentences that send it to a frontend skill. `gone` collects them.
-    Only a whole sentence on one line goes, and only if it orders nothing more after the skill. Any other stays as it
-    is, and `named` then finds it: taking half a sentence out, or an order with it, would change more than the skill."""
-    out = []
+    Only a whole sentence on one line goes, and only if it orders nothing else. Any other stays as it is, and `named`
+    then finds it: taking half a sentence out, or another order with it, would change more than the skill.
+    The steps after one that goes keep counting, unless the text refers to a step by its number."""
+    out, count = [], {}  # count: for a list at this indent, the number its next step has and the number it gets
+    may_count = not re.search(r"\bsteps?\s+\d", text, re.I)
     for line in text.splitlines(keepends=True):
         words = line.rstrip("\r\n")
+        step = re.match(r"(\s*)(\d+)\.(?=\s|$)", words)
         if NAMED.search(words):
-            end, lead, kept = line[len(words) :], words[: len(words) - len(words.lstrip())], []
+            end, lead, trail = (
+                line[len(words) :],
+                words[: len(words) - len(words.lstrip())],
+                words[len(words.rstrip()) :],
+            )
+            kept = []
             for s in re.split(r"(?<=[.!?])\s+(?=[A-Z])", words.strip()):
                 m = NAMED.search(s)
-                if m and s[-1] in ".!?" and not re.search(r"[,;:]|[.!?]\s", s[m.end() :]):
+                head = re.sub(r"^(?:\d+\.|[-*])\s+", "", s[: m.start()]) if m else ""
+                if m and not MORE.search(head) and ONLY.fullmatch(s[m.end() :]):
                     if gone is not None:
                         gone.append(s)
                 else:
                     kept.append(s)
             if re.fullmatch(r"(?:\d+\.|[-*])?", " ".join(kept)):  # nothing is left of this step but its number
+                if step and may_count:
+                    count[step[1]] = [int(step[2]) + 1, int(step[2])]
                 continue
-            line = lead + " ".join(kept) + end
+            line = lead + " ".join(kept) + trail + end
+        if step and step[1] in count:
+            was, now = count[step[1]]
+            if int(step[2]) == was:
+                line, count[step[1]] = f"{step[1]}{now}." + line[step.end() :], [was + 1, now + 1]
+            else:  # another list
+                del count[step[1]]
+        elif words.lstrip().startswith("#"):
+            count.clear()
         out.append(line)
     return "".join(out)
 
@@ -252,6 +278,18 @@ def named(text):
         return ""
     end = text.find("\n", m.end())
     return text[text.rfind("\n", 0, m.start()) + 1 : len(text) if end < 0 else end].strip()
+
+
+def mentions(text):
+    """Each sentence of a card that names a frontend skill, with whether it sends the reader there or only speaks of it.
+    Code can tell the two apart only by the verb, so a run that goes on keeps the sentence on its record."""
+    out = {}
+    for m in NAMED.finditer(text):
+        before = [x.end() for x in re.finditer(r"[.!?]\s+|\n\s*\n", text[: m.start()])]
+        after = re.search(r"[.!?](?=\s|$)|\n\s*\n", text[m.end() :])
+        s = " ".join(text[before[-1] if before else 0 : m.end() + (after.end() if after else len(text))].split())
+        out[s[:300]] = bool(ORDERS.search(s))
+    return out
 
 
 def good_pages(pages):

@@ -419,7 +419,9 @@ class Sitting(Screens):
         gone = "3. For a change users can see, load the `frontend-review` skill and follow it.\n"
         self.assertEqual(soul.count(gone), 1)
         self.assertEqual([c[2] for c in self.cards], ["checker-trial", "checker-trial", "checker"])
-        self.assertEqual(seen, [soul.replace(gone, ""), soul.replace(gone, ""), soul])
+        self.assertEqual(soul.count("\n4. "), 1)
+        less = soul.replace(gone, "").replace("\n4. ", "\n3. ")  # the step after it keeps counting
+        self.assertEqual(seen, [less, less, soul])
         self.assertEqual(real.read_text(), soul)
 
     def test_the_code_reviewer_has_no_frontend_skill_to_take_away(self):
