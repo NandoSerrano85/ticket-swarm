@@ -525,6 +525,7 @@ class Browser(Screens):
         ts = self.tasks()
         with ThreadPoolExecutor(4) as pool:
             got = dict(zip(ts, pool.map(lambda t: self.x.fair(self.s, t), ts.values())))
+        self.maxDiff = None  # a failure must say which change and what the browser check found
         self.assertEqual(got, dict.fromkeys(ts, ""))
 
     def test_a_fault_the_browser_check_sees_is_unfair(self):
