@@ -442,28 +442,32 @@ class Cards(Frontend):
         self.exam(*some, "--no-skill")  # nothing is run twice
         self.assertEqual(len(self.x.rows(self.s, "demo-frontend")), 2)
 
-    def test_the_copy_for_a_run_without_the_skill_is_not_told_to_load_it(self):
+    def test_a_copy_that_cannot_find_the_skill_is_not_told_to_load_it(self):
         """The builder's standing instructions name the skill. A copy that is sent to a skill it does not have may
-        lose time looking, and then the run measures that and not the missing skill."""
+        lose time looking, and then the run measures that and not the missing skill. So it is for a plain run too."""
         soul = (ROOT / "staged/profiles/builder/SOUL.md").read_text()
         real = self.d / "profiles/builder/SOUL.md"
         real.write_text(soul)
         seen = []
         self.bot = lambda wd: seen.append((self.d / "profiles" / self.cards[-1][2] / "SOUL.md").read_text())
+        real.chmod(0o400)  # the copy is ours to change, also when the owner has locked the real file
+        self.addCleanup(real.chmod, 0o600)
         some = ("run", "demo-frontend", "--set", "practice", "--tasks", "1", "--runs", "1")
-        self.exam(*some, "--no-skill")
-        self.exam(*some, "--plain")
-        self.exam(*some)
+        said = [self.exam(*some, "--no-skill"), self.exam(*some, "--plain"), self.exam(*some)]
         gone = " If the card says the change is one people see, load the `frontend` skill."
         self.assertEqual(soul.count(gone), 1)
         self.assertEqual([c[2] for c in self.cards], ["builder-trial", "builder-trial", "builder"])
-        self.assertEqual(seen, [soul.replace(gone, ""), soul, soul])  # a plain run is as it was
+        self.assertEqual(seen, [soul.replace(gone, ""), soul.replace(gone, ""), soul])
         self.assertEqual(real.read_text(), soul)  # the real builder is never touched
+        told = "The copy of the builder runs without this sentence of its instructions: " + gone.strip()
+        self.assertEqual([told in s for s in said], [True, True, False])  # the owner sees what was taken out
+        kept = [r.get("unsaid") for r in self.x.rows(self.s, "demo-frontend")]
+        self.assertEqual(kept, [[gone.strip()], [gone.strip()], None])  # and it is on the record of each run
 
     def test_what_is_left_of_standing_instructions_without_the_skill(self):
-        unsaid = self.x.unsaid
+        unsaid = self.s.frontend.unsaid
         self.assertEqual(
-            unsaid("1. Read the card.\n2. Load the `frontend` skill.\n3. Build.\n"), "1. Read the card.\n3. Build.\n"
+            unsaid("1. Read the card.\n2. Load the `frontend` skill.\n3. Build.\n"), "1. Read the card.\n2. Build.\n"
         )
         self.assertEqual(
             unsaid("- Read. Load the `frontend-review` skill and follow it. Then test.\n"), "- Read. Then test.\n"
@@ -471,30 +475,171 @@ class Cards(Frontend):
         self.assertEqual(unsaid("  Load the `frontend` skill! Then build.\n"), "  Then build.\n")
         same = "Screens are in the `frontend` folder.\nSkills are in `skills/`.\n"
         self.assertEqual(unsaid(same), same)
+        for ends in ("\r\n", "\r", "\n"):  # the line ends stay as they are, also when a file mixes them
+            self.assertEqual(unsaid(f"Keep. Load the `frontend` skill.{ends}Next.\r\n"), f"Keep.{ends}Next.\r\n")
+        self.assertEqual(unsaid("Keep. Load the `frontend` skill.  \nNext.\n"), "Keep.  \nNext.\n")
+        for tail in ("first", "before you start", "and follow it", "before you start and meet its bar"):
+            self.assertEqual(unsaid(f"Keep. Load the `frontend` skill {tail}.\n"), "Keep.\n", tail)
+
+    def test_the_steps_after_one_that_is_taken_out_keep_counting(self):
+        """A list that skips a number tells a bot that something is missing, and that is not what is being measured."""
+        unsaid = self.s.frontend.unsaid
+        steps = "1. Read.\n2. Load the `frontend` skill.\n3. Build.\n   - with care\n4. Test.\n\nThen:\n\n1. Commit.\n"
+        self.assertEqual(unsaid(steps), "1. Read.\n2. Build.\n   - with care\n3. Test.\n\nThen:\n\n1. Commit.\n")
+        named = steps + "If step 3 fails, stop.\n"  # a number that the text refers to must not move
+        self.assertEqual(unsaid(named), named.replace("2. Load the `frontend` skill.\n", ""))
+        for other in (
+            "Load the **`frontend`** skill.",
+            "Load the frontend skill.",
+            "Use the skills `frontend` and `frontend-review`.",
+        ):
+            gone = []
+            self.assertEqual(
+                (unsaid(f"Read. {other} Then build.\n", gone), gone), ("Read. Then build.\n", [other]), other
+            )
+
+    HARD = (  # a sentence that code cannot take out without taking more than the skill, or leaving half of it
+        "- Load the `frontend-review` skill\n  and follow it.\n",
+        "Load the `frontend` skill, e.g. for screens. Then build.\n",
+        "Read the card, load the `frontend` skill, and run the tests before you commit.\n",
+        "Load the `frontend` skill and lint; then commit.\n",
+        "Load the `frontend` skill and run the linter.\n",  # another order after the skill
+        "Run the tests and load the `frontend` skill.\n",  # another order before it
+        "Read the card, then load the `frontend` skill.\n",
+        "The `frontend` skill holds the bar for screens.\n",  # not an order, and still a pointer to it
+        "## The `frontend` skill\nIt holds the bar for screens.\n",
+        "For screens, always load the `frontend`\nskill first.\n",
+        "For screens, always load the frontend\nskill first.\n",
+    )
+
+    def test_a_sentence_that_says_more_than_the_skill_is_left_as_it_is(self):
+        for text in self.HARD:
+            self.assertEqual(self.s.frontend.unsaid(text), text, text)
+            self.assertTrue(self.s.frontend.NAMED.search(text), text)  # so the run is refused
 
     def test_a_run_without_the_skill_is_refused_when_the_instructions_still_name_it(self):
         soul = (ROOT / "staged/profiles/builder/SOUL.md").read_text()
-        (self.d / "profiles/builder/SOUL.md").write_text(
-            soul + "\nFor screens, always load the `frontend`\nskill first.\n"
-        )
+        for text in self.HARD:
+            (self.d / "profiles/builder/SOUL.md").write_text(soul + "\n" + text)
+            for option in ("--no-skill", "--plain"):
+                with self.subTest(text=text, option=option):
+                    with self.assertRaises(SystemExit) as x:
+                        self.exam("run", "demo-frontend", "--set", "practice", "--tasks", "1", "--runs", "1", option)
+                    self.assertIn("without the frontend skill", str(x.exception))
+                    self.assertIn("standing instructions still name", str(x.exception))
+                    self.assertIn(text.split("\n")[0].strip()[-30:], str(x.exception))  # it says where
+                    self.assertEqual((self.cards, self.x.rows(self.s, "demo-frontend")), ([], []))
+                    self.assertEqual(list((self.d / "profiles").glob("*-trial")), [])
+                    self.assertFalse(self.x.running(self.s))
+
+    def test_a_run_that_takes_the_skill_away_leaves_out_the_tasks_of_other_bots(self):
+        """An exam of one's own may hold tasks for the planner too. Their cards have no frontend part, so in such a run
+        they would be full runs under a name that says something was taken away."""
+        plan = json.loads((ROOT / "evals/demo-planner/tasks/practice/add-a-room/task.json").read_text())
+        audit = json.loads((ROOT / "evals/demo-officer/tasks/practice/photo-keeps-its-name/task.json").read_text())
+        d = self.s.ROOT / "evals/tasks/practice/aaa-plan"  # the first task of the set
+        for at, task in ((d, plan), (d.with_name("aab-audit"), audit)):
+            at.mkdir()
+            (at / "task.json").write_text(json.dumps({**task, "project": "demo-frontend"}))
+        self.bot = lambda wd: None
+        ver = self.x.version(self.s)
+        for option in ("--plain", "--no-skill"):
+            with self.subTest(option):
+                self.cards.clear()
+                said = self.exam("run", "demo-frontend", "--set", "practice", "--runs", "1", option)
+                self.assertEqual({c[2] for c in self.cards}, {"builder-trial"})
+                self.assertIn("2 tasks for other bots are left out", said)
+                name = option.strip("-").replace("-", "") + "-" + ver
+                done = [r["task"] for r in self.x.rows(self.s, "demo-frontend") if r["version"] == name]
+                self.assertEqual(len(done), 3)
+                self.assertFalse({"aaa-plan", "aab-audit"} & set(done))
+        # a full run sat all five. Set beside it, only the three that both sat are counted
+        f = self.s.home("demo-frontend") / "eval/results/runs.jsonl"
+        full = [
+            {
+                "version": ver,
+                "set": "practice",
+                "task": i,
+                "kind": t["kind"],
+                "run": 1,
+                "ok": True,
+                "minutes": 1,
+                "tokens": 9,
+                "at": 1,
+            }
+            for i, t in self.x.tasks(self.s, "practice").items()
+        ]
+        self.assertEqual(len(full), 5)
+        f.write_text(f.read_text() + "".join(json.dumps(r) + "\n" for r in full))
+        _, _, plain, whole = self.x.compare(self.s, "demo-frontend", "plain-" + ver, ver)
+        self.assertEqual((plain["practice"]["runs"], whole["practice"]["runs"]), (3, 3))
+        said = self.exam("results", "demo-frontend")
+        self.assertIn(f"plain-{ver}  practice: 0/3\n  3 of the 5 tasks: the 2 for other bots are left out", said)
+        self.assertNotIn("left out", said.split(f"\n{ver}  ")[1])  # the full run is not marked
+        self.x.WEEKLY, weekly = 0, self.x.WEEKLY  # the answer does not hang on what this week still allows
+        self.addCleanup(setattr, self.x, "WEEKLY", weekly)
+        shutil.rmtree(self.s.ROOT / "evals/tasks/practice")
+        d.mkdir(parents=True)
+        (d / "task.json").write_text(json.dumps({**plan, "project": "demo-frontend"}))
         with self.assertRaises(SystemExit) as x:
-            self.exam("run", "demo-frontend", "--set", "practice", "--tasks", "1", "--runs", "1", "--no-skill")
-        self.assertIn("without the frontend skill", str(x.exception))
-        self.assertIn("standing instructions still name", str(x.exception))
-        self.assertEqual((self.cards, self.x.rows(self.s, "demo-frontend")), ([], []))
-        self.assertEqual(list((self.d / "profiles").glob("*-trial")), [])
-        self.assertFalse(self.x.running(self.s))
+            self.exam("run", "demo-frontend", "--set", "practice", "--plain")
+        self.assertIn("So --plain would take nothing away", str(x.exception))
 
     def test_a_card_that_still_names_the_skill_stops_the_run(self):
         """The words on a card may change one day. Then the run must stop, and not pass for a run without the skill."""
         t = self.tasks()["reserve-a-packet"]
-        t = {**t, "item": {**t["item"], "goal": t["item"]["goal"] + " Load the `frontend` skill for it."}}
         self.bot = self.solve("reserve-a-packet", ())
-        with self.assertRaises(self.x.NoGrader) as x:
-            self.x.sit(self.s, t, 1, "v1", 0, no_skill=True)
-        self.assertIn("still names the skill", str(x.exception))
-        self.assertEqual(self.cards, [])  # no bot was started
+        for words in ("Load the `frontend` skill for it.", "Load the frontend skill for it."):
+            named = {**t, "item": {**t["item"], "goal": t["item"]["goal"] + " " + words}}
+            for how in ({"no_skill": True}, {"plain": True}):
+                with self.subTest(words=words, how=how):
+                    with self.assertRaises(self.x.NoGrader) as x:
+                        self.x.sit(self.s, named, 1, "v1", 0, **how)
+                    self.assertIn("still names the skill", str(x.exception))
+                    self.assertEqual(self.cards, [])  # no bot was started
+        t = named
         self.assertTrue(self.x.sit(self.s, t, 2, "v1", 0)["ok"])  # a full run may name it
+
+    def test_a_card_that_only_speaks_of_the_skill_is_run_and_the_run_says_so(self):
+        """A kept note may speak of the skill without sending the bot to it. Code can tell the two apart only roughly,
+        so such a run goes on, and its record holds the sentence for whoever reads the numbers later."""
+        t = self.tasks()["reserve-a-packet"]
+        note = "An older fault here came from a missing frontend skill."
+        t = {**t, "item": {**t["item"], "goal": t["item"]["goal"] + " " + note}}
+        self.bot = self.solve("reserve-a-packet", ())
+        for n, how in enumerate(({"no_skill": True}, {"plain": True}, {}), 1):
+            with self.subTest(how):
+                r = self.x.sit(self.s, t, n, "v1", 0, **how)
+                self.assertTrue(r["ok"])
+                self.assertEqual(r.get("mentions"), [note] if how else None)
+        for order in ("Screens here need the `frontend` skill.", "See the frontend skill for the bar."):
+            told = {**t, "item": {**t["item"], "goal": t["item"]["goal"] + " " + order}}
+            with self.subTest(order), self.assertRaises(self.x.NoGrader):
+                self.x.sit(self.s, told, 9, "v1", 0, plain=True)
+
+    def test_runs_from_before_the_record_was_kept_are_marked(self):
+        """A plain run used to keep the copy's instructions, and used to run a planner's task in full."""
+        f = self.s.home("demo-frontend") / "eval/results/runs.jsonl"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        row = {"set": "practice", "task": "a", "kind": "build", "run": 1, "ok": True, "minutes": 1, "tokens": 9}
+        rows = [
+            {**row, "version": "plain-old"},
+            {**row, "version": "plain-new", "unsaid": []},
+            {**row, "version": "noskill-old"},
+            {**row, "version": "v"},
+        ]
+        f.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        said = self.exam("results", "demo-frontend")
+        mark = "  Made before these runs kept a record of what was taken from the bot"
+        for ver, marked in (("plain-old", True), ("plain-new", False), ("noskill-old", True), ("v", False)):
+            self.assertEqual(mark in said.split(f"{ver}  practice")[1].split("\n")[1], marked, ver)
+
+    def test_a_change_to_the_words_that_name_the_skill_gives_every_version_a_new_name(self):
+        """What a run takes away is decided in `frontend.py`. Rows saved before a change to it keep their old name,
+        so they are never counted as runs made the new way."""
+        before = self.x.version(self.s)
+        (self.s.ROOT / "frontend.py").write_text("# changed\n")
+        self.assertNotEqual(self.x.version(self.s), before)
 
     def test_a_run_is_plain_or_without_the_skill_and_never_both(self):
         with self.assertRaises(SystemExit) as x:

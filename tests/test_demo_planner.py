@@ -104,23 +104,18 @@ class Sitting(Planner):
         self.bot, self.end = self.bot_writes(plan or self.right(i)), (status, "completed", says, "")
         return self.x.sit(self.s, self.tasks()[i], 1, "v1", 0)
 
-    def test_a_run_without_the_skill_is_refused_where_no_card_names_one(self):
+    def test_a_run_that_takes_the_skill_away_is_refused_where_no_card_has_a_frontend_part(self):
         """Such a run would be the full run under a name that says something was taken away."""
         some = ("run", "demo-planner", "--set", "practice", "--tasks", "1", "--runs", "1")
-        with self.assertRaises(SystemExit) as x:
-            self.exam(*some, "--no-skill")
-        self.assertIn("neither the builder nor the checker", str(x.exception))
-        self.assertEqual((self.cards, self.x.rows(self.s, "demo-planner")), ([], []))
-        self.assertEqual(list((self.d / "profiles").glob("*-trial")), [])
-        self.assertFalse(self.x.running(self.s))
-        self.bot, self.end = (
-            self.bot_writes(self.right(next(iter(self.tasks())))),
-            ("done", "completed", "Planned.", ""),
-        )
-        self.exam(*some, "--plain")  # a plain run is as it was: this option is new, and that one is not changed with it
-        self.assertEqual([c[2] for c in self.cards], ["planner"])
-        ver = self.x.version(self.s)
-        self.assertEqual([r["version"] for r in self.x.rows(self.s, "demo-planner")], ["plain-" + ver])
+        for option in ("--no-skill", "--plain"):
+            with self.subTest(option):
+                with self.assertRaises(SystemExit) as x:
+                    self.exam(*some, option)
+                self.assertIn("neither the builder nor the checker", str(x.exception))
+                self.assertIn(f"So {option} would take nothing away", str(x.exception))
+                self.assertEqual((self.cards, self.x.rows(self.s, "demo-planner")), ([], []))
+                self.assertEqual(list((self.d / "profiles").glob("*-trial")), [])
+                self.assertFalse(self.x.running(self.s))
 
     def test_right_plans_pass(self):
         for i in self.tasks():

@@ -11,12 +11,11 @@
   swarm exam draft <project> <commit> "<test command>"   owner only; makes a practice task from a finished commit
   swarm exam run <project> [--set S] [--tasks N] [--runs N]   owner only; picks up where it stopped
   swarm exam run <project> --reviewer               the same for the optional swarm-reviewer, on tasks with a change to judge
-  swarm exam run <project> --plain                  for a copy of the builder or checker that cannot find the frontend skills, with no
-                                                    word of them, the design brief or the browser check on its card; saved as version
-                                                    plain-<version>
-  swarm exam run <project> --no-skill               for such a copy too, whose standing instructions do not name the skill either,
-                                                    with the card as it is but for the words that name the skill; saved as
-                                                    version noskill-<version>
+  swarm exam run <project> --plain                  for a copy of the builder or checker that cannot find the frontend skills and
+                                                    is not told of them, with no word of them, the design brief or the browser
+                                                    check on its card; saved as version plain-<version>
+  swarm exam run <project> --no-skill               for such a copy too, with the card as it is but for the words that name the
+                                                    skill; saved as version noskill-<version>
   swarm exam results <project>
   swarm exam compare <project> <old> <new>          keep or reject, by the keep_change rule
 
@@ -65,6 +64,7 @@ import subprocess
 import time
 from pathlib import Path
 
+import frontend
 import officer
 import reports
 import review
@@ -86,9 +86,8 @@ DEMOS = {
 }
 APPS = {"demo-planner": "demo-checker", "demo-frontend-checker": "demo-frontend"}  # an exam with another exam's app
 NO_GRADER = 5  # what a grade.sh that opens a browser exits with when it could not start one
-PLAIN = ("frontend", "frontend-review")  # the skills a bot cannot find in a run with --plain
+PLAIN = frontend.SKILLS  # the skills a bot cannot find in a run with --plain or --no-skill
 PLAIN_BOTS = ("builder", "checker")  # the bots whose card has a frontend part
-NAMED = re.compile(rf"`(?:{'|'.join(PLAIN)})`\s+skill")  # how a card or a bot's instructions send it to one of them
 PLACES, LONGEST = 5, 40  # a checker that names every line has found nothing
 LOUD = ("critical", "high")
 MOST_LOUD = 3  # and neither has an officer that rates everything high
@@ -744,14 +743,14 @@ def sit(sw, t, n, ver, poll=5, bots=None, plain=False, no_skill=False):
             )
         else:
             body = (t["dir"] / "card.md").read_text().replace("{work}", str(work))
-        if no_skill:  # its copy of the bot cannot find the skill, so the card must not send it there
-            body = sw.frontend.no_skill(body)
-            still = NAMED.search(body)
-            if still:  # the words on a card were changed, or the task itself names the skill
-                raise NoGrader(
-                    "the card still names the skill, so this would not be a run without it: "
-                    + body[body.rfind("\n", 0, still.start()) + 1 : still.end()].strip()[-200:]
-                )
+        noted = {}
+        if plain or no_skill:  # its copy of the bot cannot find the skill, so the card must not send it there
+            body = sw.frontend.no_skill(body) if no_skill else body
+            noted = frontend.mentions(
+                body
+            )  # the words on a card were changed, or the task or a kept note names the skill
+            for said in (s for s, told in noted.items() if told):
+                raise NoGrader("the card still names the skill, so this would not be a run without it: " + said)
         name = (
             "Exam " + hashlib.sha256(f"{t['dir'].name}{n}{ver}".encode()).hexdigest()[:8]
         )  # the name must not give the task away
@@ -834,6 +833,7 @@ def sit(sw, t, n, ver, poll=5, bots=None, plain=False, no_skill=False):
             "minutes": round((time.time() - t0) / 60, 1),
             "tokens": tokens,
             **({"expect": t["expect"]} if t.get("expect") in VERDICTS + AUDITS else {}),
+            **({"mentions": list(noted)} if noted else {}),  # the card spoke of the skill, and the run went on
         }
     finally:
         drop_card(sw)
@@ -1009,8 +1009,8 @@ def running(sw):
         return False
 
 
-def todo(sw, project, sets, limit, runs, versions, judged_only=False):
-    """What is left to run as (version, task, run), with the versions side by side."""
+def todo(sw, project, sets, limit, runs, versions, judged_only=False, bots=None):
+    """What is left to run as (version, task, run), with the versions side by side. `bots` keeps the tasks for those bots."""
     have = {(r["version"], r["task"], r["run"]) for r in rows(sw, project)}
     return [
         (ver, t, n)
@@ -1019,7 +1019,9 @@ def todo(sw, project, sets, limit, runs, versions, judged_only=False):
         for t in [
             t
             for t in tasks(sw, s).values()
-            if t["project"] == project and (not judged_only or t.get("expect") in VERDICTS)
+            if t["project"] == project
+            and (not judged_only or t.get("expect") in VERDICTS)
+            and (not bots or BOTS[t["kind"]] in bots)
         ][: limit or None]
         for ver in versions
         if (ver, t["dir"].name, n) not in have
@@ -1031,28 +1033,20 @@ def allowed(sw, project):
     return max(0, WEEKLY - sum(r["at"] > time.time() - 7 * 86400 for r in rows(sw, project)))
 
 
-def unsaid(text):
-    """A bot's standing instructions without the sentences that send it to a frontend skill."""
-    out = []
-    for line in text.splitlines(keepends=True):
-        words = line.rstrip("\n")
-        if NAMED.search(words):
-            lead = words[: len(words) - len(words.lstrip())]
-            words = lead + " ".join(s for s in re.split(r"(?<=[.!?])\s+", words.strip()) if not NAMED.search(s))
-            if re.fullmatch(r"\s*(?:\d+\.|[-*])?\s*", words):  # nothing is left of this step but its number
-                continue
-        out.append(words + line[len(line.rstrip("\n")) :])
-    return "".join(out)
-
-
 def quiet(soul):
-    """The copy of a bot for a run without the skill is not sent to it. A bot that looks for a skill it does not have
+    """A copy of a bot that cannot find the skill is not sent to it. A bot that looks for a skill it does not have
     may lose time over that, and then the run would measure the search and not the missing skill."""
+    gone = []
     if soul.exists():
-        text = unsaid(soul.read_text())
-        if NAMED.search(text):
-            raise RuntimeError("its standing instructions still name the skill, in words that code cannot take out")
-        soul.write_text(text)
+        text = frontend.unsaid(soul.read_bytes().decode(), gone)  # as bytes, to keep the line ends as they are
+        still = frontend.named(text)
+        if still:
+            raise RuntimeError(
+                "its standing instructions still name the skill, in words that code cannot take out: " + still[:300]
+            )
+        soul.chmod(0o600)  # the copy is ours, also when the owner has locked the real file
+        soul.write_bytes(text.encode())
+    return gone
 
 
 def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer=False, plain=False, no_skill=False):
@@ -1067,13 +1061,22 @@ def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer
     if bare:
         one = {"version": bare.replace("_", "") + "-" + version(sw), bare: True, "bots": {}}
     given = {x["version"]: x for x in both or [one]}
-    left, may = todo(sw, project, sets, limit, runs, list(given), reviewer), allowed(sw, project)
+    left = todo(sw, project, sets, limit, runs, list(given), reviewer, PLAIN_BOTS if bare else None)
+    may = allowed(sw, project)
     now = left[: min(may, most)]
-    if no_skill and now and not {BOTS[t["kind"]] for _, t, _ in now} & set(PLAIN_BOTS):
-        raise SystemExit(
-            "Nothing was run: these tasks are for neither the builder nor the checker, and no other card names a "
-            "frontend skill. So --no-skill would take nothing away."
-        )
+    if bare:  # judged by the tasks of the exam, not by the ones that are next or that this week still allows
+        kinds = [BOTS[t["kind"]] in PLAIN_BOTS for s in sets for t in tasks(sw, s).values() if t["project"] == project]
+        other = kinds.count(False)
+        if other and not any(kinds):
+            raise SystemExit(
+                "Nothing was run: these tasks are for neither the builder nor the checker, and no other card has a "
+                f"frontend part. So --{bare.replace('_', '-')} would take nothing away."
+            )
+        if other:
+            print(
+                f"{other} task{' for another bot is' if other == 1 else 's for other bots are'} left out: "
+                "no card of theirs has a frontend part."
+            )
     print(f"Version {' and '.join(given)}: {len(left)} runs to do, {may} allowed this week.")
     out = sw.home(project) / "eval/results/runs.jsonl"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -1089,8 +1092,9 @@ def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer
             for b in sorted({BOTS[t["kind"]] for _, t, _ in now} & set(PLAIN_BOTS)):
                 try:
                     one["bots"][b] = sw.trial.copy_bot(sw, b, without=PLAIN)
-                    if no_skill:
-                        quiet(sw.HERMES / "profiles" / one["bots"][b] / "SOUL.md")
+                    one.setdefault("unsaid", {})[b] = quiet(sw.HERMES / "profiles" / one["bots"][b] / "SOUL.md")
+                    for said in one["unsaid"][b]:
+                        print(f"The copy of the {b} runs without this sentence of its instructions: {said}")
                 except (OSError, RuntimeError) as x:
                     raise SystemExit(f"Could not make a {b} without the frontend skill, so nothing was run: {x}")
         for ver, t, n in now:
@@ -1098,6 +1102,10 @@ def run(sw, project, sets, limit, runs, poll=5, both=None, most=WEEKLY, reviewer
             if bare and given[ver].get(bare):
                 more[bare] = True
             r = sit(sw, {**t, "rules": given[ver].get("rules")}, n, ver, poll, **more)
+            if bare:  # what was taken from the bot's instructions for this run, for whoever reads the numbers later
+                r["unsaid"] = one.get("unsaid", {}).get(BOTS[t["kind"]], [])
+                for said in r.get("mentions", []):
+                    print(f"  The card of {r['task']} speaks of the skill, and the run went on: {said}")
             with open(out, "a") as f:
                 f.write(json.dumps(r) + "\n")
             print(f"  {'pass' if r['ok'] else 'FAIL'}  {r['task']} run {n}, {r['minutes']} min  {r['why'][:120]}")
@@ -1174,6 +1182,27 @@ def together(rs):
                 print(f"  {v} alone: {found([a for a, _ in same])}\n  {v} with {rev}: {found(both)}")
 
 
+def bare_notes(sw, project, rs):
+    """What to know about the runs of a version that had the skill taken away, before they are set beside others."""
+    out = []
+    if any("unsaid" not in r for r in rs):
+        out.append(
+            "Made before these runs kept a record of what was taken from the bot. The rules were different then: "
+            "see docs/exams.md."
+        )
+    kinds = [
+        BOTS[t["kind"]] in PLAIN_BOTS
+        for s in sorted({r["set"] for r in rs})
+        for t in tasks(sw, s).values()
+        if t["project"] == project
+    ]
+    other = kinds.count(False)
+    if other:
+        left = "1 for another bot is" if other == 1 else f"{other} for other bots are"
+        out.append(f"{len(kinds) - other} of the {len(kinds)} tasks: the {left} left out")
+    return out
+
+
 def command(sw, a):
     if a[:1] == ["check"] and len(a) > 1:
         bad = 0
@@ -1187,6 +1216,9 @@ def command(sw, a):
         for v in dict.fromkeys(r["version"] for r in rs):
             t = totals(rs, v)
             print(v + "  " + "  ".join(f"{s}: {t[s]['passed']}/{t[s]['runs']}" for s in SETS if t[s]["runs"]))
+            if v.startswith(("plain-", "noskill-")):
+                for line in bare_notes(sw, a[1], [r for r in rs if r["version"] == v]):
+                    print("  " + line)
             mine = [(r["expect"], r["ok"]) for r in rs if r["version"] == v and r.get("expect")]
             if mine:
                 print("  " + found(mine))
