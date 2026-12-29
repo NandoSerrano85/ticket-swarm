@@ -37,6 +37,8 @@ The slow phone is a 4x slower processor on a slow connection, and the middle of 
 
 The worst run was blocked for 996 ms. One measure is the middle of three runs, so two bad runs out of three send a good page back. That happened in 2 of 30 runs of the test that proves the [checker's exam on screens](exams.md#test-the-checker-on-screens).
 
+With the second measure, that test ran 20 more times on the same kind of runner and passed each time. Twenty passes alone could be luck. So the same page was measured 940 times beside those runs: 2 measures were over the limit, and the measure straight after each was not.
+
 What this costs: a page that is over a limit only some of the time gets through more often than before. A page that is over both times is rejected as before, after one more measure. These are lab numbers. They catch mistakes early, but only measurements from real visitors show what people get.
 
 ## What it points out
