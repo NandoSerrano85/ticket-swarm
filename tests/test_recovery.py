@@ -625,6 +625,7 @@ class Status(without_tests(test_swarm.Auto)):
         self.waiting(1)
         f, items = self.s.home("p") / "harness.json", self.s.home("p") / "items"
         h, st = self.s.load(f, {}), self.st
+        self.item("x")  # with files of its own, or one reason would hide behind another
         st["items"]["p/x"] = {"state": "merged"}
         self.item("late")
         st["items"]["p/late"]["state"] = "set aside"
