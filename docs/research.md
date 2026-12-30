@@ -40,6 +40,7 @@ These sources shaped the [frontend](frontend.md) skills and check.
 - **Tools are not enough.** W3C says evaluation tools can help but cannot decide whether a site is accessible [20]. A tool maker's study of its own audits put automatic detection at 57% of issues by count [21]. The rest is why the checker tests by hand and why the docs do not promise compliance.
 - **The speed limits are the "good" thresholds for Core Web Vitals:** main content in 2.5 s, response in 200 ms and layout shift of 0.1, for three quarters of visits. Response time cannot be measured without a real user, so the check uses blocking time instead, as the source suggests [22]. The 300 KB script limit is our own starting point.
 - **Generic design is a known habit of models.** Anthropic describes models drifting to the most common choices, such as Inter and purple gradients, when nobody gives direction, and reports better results from a short skill [23]. That is a vendor's account, not a controlled test. The written brief is our answer to the same problem.
+- **The slow phone needs a processor to itself.** Chrome slows a tab down by interrupting its main thread every 200 microseconds and making it wait in a busy loop [35]. So a slowed tab keeps a processor busy even when the page does nothing. What that does on a busy computer was [measured for this project](frontend.md#what-the-browser-check-rejects). It is why the tests run fewer checks at once than the computer has processors.
 
 ## When not to use a swarm
 
@@ -95,3 +96,4 @@ There are no published results for this project. Nothing here claims it beats a 
 32. Jai Lal Lulla et al., [On the Impact of AGENTS.md Files on the Efficiency of AI Coding Agents](https://arxiv.org/abs/2601.20404), arXiv:2601.20404, January 2026.
 33. Kristen Pereira et al., [CR-Bench-v2](https://arxiv.org/abs/2611.02566), arXiv:2611.02566, November 2026.
 34. lozn00, [The job was not started because recent account payments have failed or your spending limit needs to be increased](https://github.com/orgs/community/discussions/165506), GitHub Community discussion 165506, 9 July 2025. A second report of the same words is [discussion 166876](https://github.com/orgs/community/discussions/166876), 20 July 2025.
+35. [thread_cpu_throttler.cc](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/platform/scheduler/common/thread_cpu_throttler.cc), the Chromium source, read on 29 December 2026. A second thread interrupts the slowed thread every 200 microseconds, and the slowed thread then waits in a busy loop.

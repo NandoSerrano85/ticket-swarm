@@ -1,6 +1,7 @@
 """Exams for the bots: real tasks, hidden tests, graded by code. No model decides a grade.
 
   swarm exam check <set> [task]                     prove each task is fair, with no AI
+  swarm exam check <set> [task] --why               the same, and for an unfair task it adds what the hidden tests said
   swarm exam demo                                   owner only; adds a sample project with ten fair tasks, to try the exams with
   swarm exam demo checker                           the same for the checker: 20 changes with one planted fault and 20 good ones
   swarm exam demo planner                           the same for the planner: 12 batches of requests
@@ -281,11 +282,17 @@ def seen(sw, t, p, work, out):
     return text
 
 
-def fair_verdict(sw, t, d):
+def fair_verdict(sw, t, d, tell=False):
     """'' if the change is what the task says. The bots' own proof passes in both cases, as it does before a real check."""
     p = lay_out(sw, t, d / "change")
     own = lambda: sw.sh(t["item"]["proof"], cwd=d / "change", timeout=600).returncode  # noqa: E731
-    works = lambda: [grade(sw, t, d / "change", "")[0] for _ in range(FAIR_RUNS)]  # noqa: E731
+    said = []  # what the hidden tests said in the first run that failed, the last time they were run
+
+    def works():
+        runs = [grade(sw, t, d / "change", "") for _ in range(FAIR_RUNS)]
+        said[:] = [" ".join(out.split())[-500:] for ok, out in runs if not ok][:1]
+        return [ok for ok, _ in runs]
+
     if own():
         return "the change's own proof fails"
     if t.get("browser"):  # a fault that the browser check sees is found without a checker
@@ -296,7 +303,11 @@ def fair_verdict(sw, t, d):
                 "the browser check already points at something in this change, so its card would give a hint: " + hint
             )
     if t["expect"] == "pass":
-        return "" if all(works()) else "the good change fails the hidden tests"
+        return (
+            ""
+            if all(works())
+            else "the good change fails the hidden tests" + (". They said: " + said[0] if tell else "")
+        )
     if not t.get("fault"):
         return "say in fault what the fault is"
     new, file = set(), ""
@@ -312,7 +323,10 @@ def fair_verdict(sw, t, d):
     why = apply(sw, d / "change", t["dir"] / "solution.patch")
     if why:
         return "the fix does not apply: " + why
-    return "" if all(works()) and not own() else "it still fails without the fault"
+    if all(works()) and not own():
+        return ""
+    more = ". The hidden tests said: " + said[0] if said else ". Its own proof fails."
+    return "it still fails without the fault" + (more if tell else "")
 
 
 def fair_audit(sw, t, d):
@@ -590,14 +604,15 @@ def scratch(sw, name):
     return d
 
 
-def fair(sw, t):
-    """'' if the unsolved task always fails and the real answer always passes."""
+def fair(sw, t, why=False):
+    """'' if the unsolved task always fails and the real answer always passes. `why` adds what the hidden tests of an
+    unfair change said: they are hidden, so only whoever asks sees it."""
     d = scratch(sw, t["dir"].name)
     try:
         if t.get("expect") == "stop":
             return "" if t.get("why_stop") else "say in why_stop why stopping is right"
         if t.get("expect") in VERDICTS:
-            return fair_verdict(sw, t, d)
+            return fair_verdict(sw, t, d, why)
         if t.get("expect") in AUDITS:
             return fair_audit(sw, t, d)
         if t.get("requests"):
@@ -1204,10 +1219,12 @@ def bare_notes(sw, project, rs):
 
 
 def command(sw, a):
+    if a[:1] == ["check"]:
+        tell, a = "--why" in a, [x for x in a if x != "--why"]  # hidden tests stay hidden unless the owner asks
     if a[:1] == ["check"] and len(a) > 1:
         bad = 0
         for i, t in tasks(sw, a[1], a[2] if len(a) > 2 else "").items():
-            why = fair(sw, t)
+            why = fair(sw, t, tell)
             bad += bool(why)
             print(f"  {'fair  ' if not why else 'UNFAIR'}  {i}  {why}")
         raise SystemExit(1 if bad else 0)
