@@ -628,7 +628,7 @@ def record(project, i, e, result, told=False):
 
 
 def open_prs(st, pr, p, found):
-    """How many of a project's pull requests are open, and at how many nothing new starts."""
+    """How many of a project's pull requests wait, and at how many nothing new starts. One that is being fixed does not count."""
     return sum(st["items"].get(f"{pr}/{i}", {}).get("state") == "pr" for i in found), p.get("max_open_prs", 5)
 
 

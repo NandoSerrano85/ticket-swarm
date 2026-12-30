@@ -268,7 +268,7 @@ class Status(without_tests(test_swarm.Auto)):
         self.waiting(5)
         self.tick()
         self.assertEqual(self.state("ready"), "approved")  # this is what it has to explain
-        self.assertRegex(self.said(), r"\n  New work is on hold: 5 pull requests are open, and the limit is 5\b")
+        self.assertRegex(self.said(), r"\n  New work is on hold: 5 pull requests are waiting, and the limit is 5\b")
 
     def test_it_says_nothing_while_work_still_starts(self):
         self.waiting(4)
@@ -282,13 +282,30 @@ class Status(without_tests(test_swarm.Auto)):
         self.limit(2)
         self.tick()
         self.assertEqual(self.state("ready"), "approved")
-        self.assertIn("2 pull requests are open, and the limit is 2", self.said())
+        self.assertIn("2 pull requests are waiting, and the limit is 2", self.said())
         self.limit(1)
-        self.assertIn("2 pull requests are open, and the limit is 1", self.said())
+        self.assertIn("2 pull requests are waiting, and the limit is 1", self.said())
         self.limit(3)
         self.assertNotIn("on hold", self.said())
         self.tick()
         self.assertEqual(self.state("ready"), "building")
+
+    def test_a_limit_that_is_no_number_is_named_and_hides_nothing(self):
+        self.waiting(1)
+        for bad in ("5", None, []):
+            self.limit(bad)
+            said = self.said()
+            self.assertIn(f"max_open_prs must be a number, and it is {json.dumps(bad)}", said)
+            self.assertRegex(said, r"\n  ready +approved")
+            self.assertNotIn("on hold", said)
+
+    def test_only_the_project_that_is_full_is_on_hold(self):
+        self.waiting(5)
+        h = self.s.load(self.s.home("p") / "harness.json", {})
+        self.s.save(self.s.home("q") / "harness.json", h)
+        p, q = self.said().split("\nq: ")
+        self.assertIn("on hold", p)
+        self.assertNotIn("on hold", q)
 
     def line(self, why):
         self.item("x")
@@ -296,25 +313,65 @@ class Status(without_tests(test_swarm.Auto)):
         lines = self.said().splitlines()
         at = next(n for n, x in enumerate(lines) if x.startswith("  x "))
         self.assertEqual(len(lines), at + 1, lines)  # nothing spills onto a line of its own
-        return lines[at].split("set aside", 1)[1].strip()
+        said = lines[at].split("set aside", 1)[1].strip()
+        self.assertLessEqual(len(said), 110)
+        return said
 
-    def test_a_reason_is_one_line_with_the_first_line_that_names_an_error(self):
-        why = "two attempts failed. Last: the gate failed\nchecking 3 files\n\n   a.test.ts (3 tests | 3 failed)  15ms\n  at b\n"
+    def test_after_a_command_the_line_that_names_an_error_is_shown(self):
+        gate = "two attempts failed. Last: the gate failed"
+        bad = "a.test.ts (3 tests | 3 failed) 15ms"
+        self.assertEqual(self.line(f"{gate}\n\n   {bad.replace(') ', ')   ')}\r\n  at b\n"), f"{gate} · {bad}")
+        # … in the place of · says that lines were left out
+        self.assertEqual(self.line(f"{gate}\nchecking 3 files\n{bad}"), f"{gate} … {bad}")
         self.assertEqual(
-            self.line(why), "two attempts failed. Last: the gate failed · a.test.ts (3 tests | 3 failed) 15ms"
+            self.line("setup failed (exit 1): fetching\n1 of 9\nerror: no network"),
+            "setup failed (exit 1): fetching … error: no network",
+        )
+
+    def test_a_line_that_says_all_is_well_names_no_error(self):
+        gate = "two attempts failed. Last: the gate failed"
+        for fine in (
+            "✓ src/errors.test.ts (4 tests) 9ms",
+            "ok 1 - it fails without a name",
+            "PASS src/error.test.ts",
+            "0 errors, 0 warnings",
+            "12 passed, 0 failed",
+            "Failures: 0, Errors: 0",
+        ):
+            with self.subTest(fine):
+                self.assertEqual(self.line(f"{gate}\n{fine}\nTypeError: x"), f"{gate} … TypeError: x")
+        self.assertEqual(self.line(f"{gate}\n0 warnings, 10 errors"), f"{gate} · 0 warnings, 10 errors")
+
+    def test_the_error_is_seen_after_a_long_first_line(self):
+        said = self.line(
+            f"two attempts failed. Last: a check failed: npm {'--long ' * 20}\nAssertionError: expected 3 to be 4"
+        )
+        self.assertRegex(
+            said, r"^two attempts failed\. Last: a check failed: npm .*… · AssertionError: expected 3 to be 4$"
+        )
+        said = self.line(f"two attempts failed. Last: {'a ' * 90}\nerror: {'b ' * 90}")
+        self.assertRegex(said, r"^two attempts failed\. Last: a a .*… · error: b b .*…$")
+        self.assertGreater(len(said), 100)  # no room is wasted
+
+    def test_what_a_bot_says_stays_in_order(self):
+        ask = "I need a decision.\nCommas or semicolons?\nI did not guess, because a wrong choice fails."
+        self.assertEqual(
+            self.line(ask), "I need a decision. · Commas or semicolons? I did not guess, because a wrong choice fails."
+        )
+        found = "two attempts failed. Last: the checker found: VERDICT: FAIL\nThe total is wrong.\nNo test failed."
+        self.assertEqual(
+            self.line(found),
+            "two attempts failed. Last: the checker found: VERDICT: FAIL · The total is wrong. No test failed.",
         )
 
     def test_when_no_line_names_an_error_it_goes_on_with_what_follows(self):
-        self.assertEqual(
-            self.line("the gate stopped\nRead it with:\n  gh pr checks 7"),
-            "the gate stopped · Read it with: gh pr checks 7",
-        )
+        why = "two attempts failed. Last: a check stopped\nRead it with:\n  gh pr checks 7"
+        self.assertEqual(self.line(why), "two attempts failed. Last: a check stopped · Read it with: gh pr checks 7")
         self.assertEqual(self.line("\nit said nothing\n"), "it said nothing")
+        self.assertEqual(self.line("\x1b[0m\n\x1b[31mit is red\x1b[0m"), "it is red")
 
     def test_a_long_reason_shows_that_it_was_cut(self):
-        said = self.line("word " * 100)
-        self.assertTrue(said.endswith("…"), said)
-        self.assertLessEqual(len(said), 110)
+        self.assertTrue(self.line("word " * 100).endswith("word…"))
         self.assertEqual(self.line("a" * 110), "a" * 110)
 
 

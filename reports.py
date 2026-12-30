@@ -364,13 +364,23 @@ def held_up(sw, st, project, i):
     return f". {n} item{'s wait' if n > 1 else ' waits'} for it: {', '.join(sorted(stuck))}" if n else ""
 
 
+# A reason that code wrote, with the output of a command after it. The others are the words of a bot.
+AFTER_A_COMMAND = re.compile(r"two attempts failed\. Last: (?!the (checker|code review) found:)|setup failed \(exit ")
+FINE = re.compile(r"^(✓|✔|√|ok\b|PASS\b).*|\b(0|no) (errors?|fail\w*)|\b(errors?|fail\w*)[:=] ?0\b", re.I)
+
+
 def one_line(text, n=110):
-    """A reason on one line of at most n letters: its first line, then the first one after it that names an
-    error, or all that follows when none does."""
+    """A reason on one line of at most n letters: its first line, then what follows. After a command that is the first
+    line that names an error, if one does. An … stands for what was left out."""
+    cut = lambda x, n: x if len(x) <= n else x[: n - 1].rstrip() + "…"  # noqa: E731
+    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text)
     first, *rest = [" ".join(x.split()) for x in text.splitlines() if x.strip()] or [""]
-    named = [x for x in rest if re.search(r"error|fail|assert|panic|exception", x, re.I)][:1]
-    out = " · ".join(x for x in (first, " ".join(named or rest)) if x)
-    return out if len(out) <= n else out[: n - 1].rstrip() + "…"
+    if AFTER_A_COMMAND.match(first):
+        for k, x in enumerate(rest):
+            if re.search(r"error|fail|assert|panic|exception", FINE.sub("", x), re.I):
+                first = cut(first, max(n // 2, n - 3 - len(x)))  # a long command must not hide the error
+                return first + (" … " if k else " · ") + cut(x, n - 3 - len(first))
+    return cut(" · ".join(x for x in (first, " ".join(rest)) if x), n)
 
 
 def status(sw, st):
@@ -402,8 +412,12 @@ def status(sw, st):
         if st["hold"].get(pr, 0) > time.time():
             lines.append(f"  Paused until {time.strftime('%a %H:%M', time.localtime(st['hold'][pr]))}")
         n, most = sw.open_prs(st, pr, p, found)
-        if n >= most:
-            lines.append(f"  New work is on hold: {n} pull requests are open, and the limit is {most} (max_open_prs)")
+        if not isinstance(most, (int, float)):  # the scheduler fails on it, so this report must not
+            lines.append(f"  max_open_prs must be a number, and it is {json.dumps(most)}. Nothing new can start")
+        elif n >= most:
+            lines.append(
+                f"  New work is on hold: {n} pull requests are waiting, and the limit is {most} (max_open_prs)"
+            )
         for i in found:
             e = st["items"].get(f"{pr}/{i}", {})
             note = bad.get(i) or e.get("why") or e.get("url") or ""
