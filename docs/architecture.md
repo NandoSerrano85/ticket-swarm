@@ -98,4 +98,18 @@ How many bots run at once is the lowest of: free cores less two, free memory les
 
 Projects share the slots. The one with the least running goes first, then the one that has waited longest. Nothing new starts with less than 10 GB of free disk.
 
+`swarm status` says why nothing new starts, with a line that begins "New work is on hold". Above the projects it names what holds up all of them:
+
+- an exam is running;
+- the computer cannot be measured, or it has too little free disk, too little free memory or too few processors for one bot.
+
+Under a project it names what holds up that one:
+
+- a pause, after five failed items in a row or for a review that GitHub requires;
+- Docker is off and an item needs it;
+- the code reviewer is wanted and not installed;
+- [`max_open_prs`](configuration.md) is reached, or is not a number.
+
+The scheduler asks the same functions, so the report cannot say something else. An approved item says itself what it waits for: an item that must be merged first, or one that works on the same files. If it says nothing and nothing is on hold, it waits for a free place. A usage limit, a failed login and a scheduler that is off are on the first lines, as before.
+
 Why it is built this way: [research.md](research.md).
