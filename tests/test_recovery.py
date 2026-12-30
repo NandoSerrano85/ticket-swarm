@@ -1,10 +1,14 @@
 """Nothing waits for ever: after a crash, a restart or a plan that cannot start. Run: python3 -B tests/test_recovery.py"""
 
 import contextlib
+import copy
+import fcntl
 import io
+import itertools
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -293,7 +297,7 @@ class Status(without_tests(test_swarm.Auto)):
 
     def test_a_limit_that_is_no_number_holds_that_project_and_is_named(self):
         self.waiting(1)
-        for bad in ("5", None, [], True):
+        for bad in ("5", None, [], True, float("nan")):
             with self.subTest(bad):
                 self.st["seen"].pop("p-limit", None)
                 self.limit(bad)
@@ -303,7 +307,6 @@ class Status(without_tests(test_swarm.Auto)):
                 said = self.said()
                 self.assertIn(f"max_open_prs must be a number, and it is {json.dumps(bad)}", said)
                 self.assertRegex(said, r"\n  ready +approved")
-                self.assertNotIn("on hold", said)
         self.limit(2)
         self.tick()
         self.assertEqual(self.state("ready"), "building")
@@ -323,6 +326,359 @@ class Status(without_tests(test_swarm.Auto)):
         p, q = self.said().split("\nq: ")
         self.assertIn("on hold", p)
         self.assertNotIn("on hold", q)
+
+    def held(self, why, project="p"):
+        """The scheduler starts nothing, and the report says why: once, for this project or above them all."""
+        self.tick()
+        self.assertEqual(self.state("ready"), "approved")
+        said = self.said()
+        top, *rest = said.split("\n\n")
+        self.assertEqual(said.count("on hold"), 1, said)
+        self.assertRegex(rest[0] if project else top, f"New work is on hold: {why}")
+
+    def goes_on(self):
+        self.assertNotIn("on hold", self.said())
+        self.tick()
+        self.assertEqual(self.state("ready"), "building")
+
+    def test_a_running_exam_is_named(self):
+        self.waiting(0)
+        other = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        mark = self.s.ROOT / "jobs/exam.pid"
+        mark.parent.mkdir(exist_ok=True)
+        mark.write_text(str(other.pid))
+        self.held("an exam is running", project="")
+        mark.unlink()
+        self.goes_on()
+
+    def test_the_real_measurement_can_be_read(self):
+        """On GitHub this runs on a Mac too. All other tests use made-up numbers."""
+        shutil.copy(test_swarm.SRC.parent / "measure.sh", self.s.ROOT)
+        m = json.loads(subprocess.run(["bash", str(self.s.ROOT / "measure.sh")], capture_output=True, text=True).stdout)
+        for k in test_swarm.BIG:
+            self.assertIsInstance(m[k], (int, float), k)
+        self.assertGreater(min(m["cores"], m["mem_total_gb"]), 0)
+        self.assertIsInstance(self.s.no_room(m), str)
+        r = subprocess.run([sys.executable, "-B", str(test_swarm.SRC), "status"], capture_output=True, text=True)
+        self.assertIn("p: 0 planned", r.stdout, r.stderr)
+        self.assertNotIn("cannot be measured", r.stdout)
+
+    def test_a_computer_that_is_too_small_or_full_is_named(self):
+        self.waiting(0)
+        for low, why in (
+            ({"disk_free_gb": 9}, "only 9 GB of disk is free, and 10 are needed"),
+            ({"mem_free_gb": 5}, "only 5 GB of memory is free, and 6 are needed"),
+            ({"cores": 2}, "this computer has 2 processors, and 3 are needed"),
+        ):
+            with self.subTest(why):
+                self.m = {**test_swarm.BIG, **low}
+                self.held(why, project="")
+        self.m = {**test_swarm.BIG, "disk_free_gb": 10, "mem_free_gb": 6, "cores": 3}
+        self.goes_on()
+
+    def test_a_computer_that_cannot_be_measured_is_named(self):
+        self.waiting(0)
+        probe = self.s.probe
+        for x in (ValueError("no\nJSON"), KeyError("cores"), OSError("no bash")):
+            with self.subTest(x):
+                self.s.probe = unittest.mock.Mock(side_effect=x)
+                self.held("this computer cannot be measured: ", project="")
+        self.s.probe = probe
+        self.goes_on()
+
+    def test_a_reviewer_that_is_missing_is_named(self):
+        self.waiting(0)
+        f = self.s.home("p") / "harness.json"
+        self.s.save(f, {**self.s.load(f, {}), "code_review": True})
+        self.st["seal"] = self.s.seal()
+        self.held("the code reviewer is not installed")
+        d = self.d / "profiles" / self.s.review.BOT
+        d.mkdir(parents=True)
+        (d / ".ticket-swarm").write_text("")
+        self.goes_on()
+
+    def test_docker_that_one_item_waits_for_is_named(self):
+        self.waiting(0)
+        self.item("x")
+        self.st["items"]["p/x"].update(state="publishing", waits="docker", why="waiting for Docker to start", pid=0)
+        self.assertIn("hold: Docker was not running at the last check, and it is needed for x", self.said())
+
+    def test_the_item_that_works_on_the_same_files_is_named(self):
+        self.waiting(1)
+        self.item("open0", area=["app/shared"])
+        self.st["items"]["p/open0"].update(state="pr", url="https://x/0", polled=int(time.time()))
+        self.item("ready", area=["app/shared/a.txt"])
+        self.tick()
+        self.assertEqual(self.state("ready"), "approved")
+        self.assertRegex(
+            self.said(), r"\n  ready +approved +waits for open0, whose open pull request changes the same files$"
+        )
+        self.st["items"]["p/open0"].update(state="checking", idle=True)
+        self.assertRegex(self.said(), r"\n  ready +approved +waits for open0, which works on the same files$")
+        self.st["items"]["p/open0"].update(state="pr", idle=False)
+        self.assertNotIn("on hold", self.said())  # other items of the project still start
+        self.item("ready", area=["app/other"])
+        self.assertRegex(self.said(), r"\n  ready +approved *$")
+        self.goes_on()
+
+    def test_an_item_file_that_cannot_be_read_right_stops_neither_the_report_nor_the_scheduler(self):
+        self.waiting(1)
+        f = self.s.home("p") / "items/open0.json"
+        it = self.s.load(f, {})
+        for state in ("pr", "building"):
+            for bad in (None, [1], "app", {}, 5, [], ["."], ["app/.."]):
+                with self.subTest((state, bad)):
+                    self.st["items"]["p/open0"].update(state=state, idle=True, card="", polled=int(time.time()))
+                    self.s.save(f, {**it, "area": bad})
+                    said = self.said()
+                    self.assertRegex(said, r"\n  open0 +INVALID +area must list specific paths")
+                    self.assertRegex(said, r"\n  ready +approved +waits for open0, whose item file is not valid")
+                    if state == "pr":
+                        self.tick()
+                        self.assertEqual(self.state("ready"), "approved")  # nobody knows which files it holds
+        self.st["items"]["p/open0"].update(state="pr", polled=int(time.time()))
+        self.s.save(f, {k: x for k, x in it.items() if k != "area"})
+        self.tick()
+        self.assertEqual(self.state("ready"), "approved")
+        self.s.save(f, it)
+        self.goes_on()
+
+    def test_an_item_file_that_is_gone_or_no_json_holds_its_files_until_the_item_is_given_up(self):
+        self.waiting(1)
+        f = self.s.home("p") / "items/open0.json"
+        for state in ("queued", "pr"):
+            for text in ("{", "[]", None):
+                with self.subTest((state, text)):
+                    self.st["items"]["p/open0"].update(state=state)
+                    f.unlink(missing_ok=True)
+                    if text:
+                        f.write_text(text)
+                    why = "not valid" if text else "gone"
+                    self.assertRegex(self.said(), rf"\n  ready +approved +waits for open0, whose item file is {why}")
+                    self.assertEqual(self.tick(dry=True), ["dry run: nothing will be changed"])
+        self.tick()  # an open pull request without a file goes back to the planner, and then nothing is held
+        self.assertEqual((self.state("open0"), self.state("ready")), ("replanning", "building"))
+
+    def test_a_broken_file_holds_only_its_own_repo_if_that_is_known(self):
+        self.waiting(1)
+        f = self.s.home("p") / "harness.json"
+        one = {"repo": str(self.repo)}
+        self.s.save(f, {**self.s.load(f, {}), "repos": {"web": one, "api": one}})
+        self.item("ready", repo="web")
+        at = self.s.home("p") / "items/open0.json"
+        it = self.s.load(at, {})
+        way = lambda: self.s.in_its_way(self.st, "p", self.s.items("p"), "ready")  # noqa: E731
+        for bad, held in (
+            ({"repo": "api"}, []),
+            ({"repo": "web"}, ["open0"]),
+            ({}, ["open0"]),
+            ({"repo": 7}, ["open0"]),
+        ):
+            with self.subTest(bad):
+                self.s.save(at, {**it, "area": None, **bad})
+                self.assertEqual(way(), held)
+
+    def test_an_item_that_must_be_merged_first_is_named_before_shared_files(self):
+        self.waiting(1)
+        self.item("ready", area=["app/open0"], blocked_by=["open0"])
+        self.assertRegex(self.said(), r"\n  ready +approved +waits for open0$")
+
+    def builders(self, n):
+        f = self.s.home("p") / "harness.json"
+        self.s.save(f, {**self.s.load(f, {}), "max_builders": n})
+        self.st["seal"] = self.s.seal()
+
+    def test_the_most_items_at_once_is_named(self):
+        self.waiting(0)
+        self.builders(0)
+        self.held(r"0 items are being worked on, and the limit is 0 \(max_builders\)")
+        self.item("x")
+        self.st["items"]["p/x"].update(state="checking", card="c", idle=True)  # it takes no place
+        self.builders(1)
+        self.goes_on()
+        self.assertIn("1 item is being worked on, and the limit is 1 (max_builders)", self.said())
+
+    def test_the_most_items_at_once_must_be_a_number(self):
+        self.waiting(0)
+        for bad in ("2", None, True, float("nan")):
+            with self.subTest(bad):
+                self.st["seen"].pop("p-limit", None)
+                self.builders(bad)
+                self.assertIn("p: max_builders must be a number", "\n".join(self.tick()))
+                self.assertEqual(self.tick(), [])
+                self.held(f"max_builders must be a number, and it is {json.dumps(bad)}")
+        self.builders(2)
+        self.goes_on()
+
+    def test_a_limit_below_zero_or_with_a_fraction(self):
+        self.waiting(2)
+        for n, held in ((-1, True), (0, True), (1.5, True), (2.5, False)):
+            with self.subTest(n):
+                self.builders(4)
+                self.limit(n)
+                self.assertEqual("would start p/ready" not in self.tick(dry=True), held)
+                self.assertEqual(f"The limit is {n} (max_open_prs)" in self.said(), held)
+        self.limit(5)
+        for n, held in ((-1, True), (0, True), (0.5, False)):
+            with self.subTest(n):
+                self.builders(n)
+                self.assertEqual("would start p/ready" not in self.tick(dry=True), held)
+                self.assertEqual(f"the limit is {n} (max_builders)" in self.said(), held)
+
+    def test_a_hold_that_another_one_covers_is_not_told_again(self):
+        self.waiting(5)
+        self.assertEqual(sum("waiting for you" in x for x in self.tick()), 1)
+        f = self.s.home("p") / "harness.json"
+        h = self.s.load(f, {})
+        self.item("x")
+        for cover in ("docker", "pause", "reviewer", "limit"):
+            with self.subTest(cover):
+                self.st["items"]["p/x"].update(state="publishing", pid=0, waits="docker" if cover == "docker" else "")
+                self.s.docker_up = lambda: cover != "docker"
+                self.st["hold"]["p"] = time.time() + 3600 if cover == "pause" else 0
+                more = {"reviewer": {"code_review": True}, "limit": {"max_open_prs": "5"}}.get(cover, {})
+                self.s.save(f, {**h, **more})
+                self.st["seal"] = self.s.seal()
+                self.st["items"]["p/x"]["state"] = "publishing" if cover == "docker" else "merged"
+                self.tick()
+                self.assertTrue(self.st["seen"]["p-prs"])
+                self.st["items"]["p/x"].update(state="merged", waits="")
+                self.st["hold"]["p"] = 0
+                self.s.save(f, h)
+                self.st["seal"] = self.s.seal()
+                self.assertEqual([x for x in self.tick() if "waiting for you" in x], [])
+
+    def test_a_computer_that_does_not_answer_holds_up_nobody_else(self):
+        self.waiting(0)
+        self.s.save(self.s.ROOT / "state.json", self.st)
+        (self.s.ROOT / "measure.sh").write_text(f"touch '{self.d}/began'\nexec sleep 60\n")
+        began = time.time()
+        r = subprocess.Popen([sys.executable, "-B", str(test_swarm.SRC), "status"], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(r.stdout.close)
+        self.addCleanup(r.kill)
+        while not (self.d / "began").exists() and r.poll() is None:
+            time.sleep(0.02)
+        with open(self.s.ROOT / "state.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # the scheduler and the owner's other commands go on
+        said = r.communicate(timeout=50)[0]
+        self.assertLess(time.time() - began, 40)
+        self.assertIn("New work may be on hold: this computer could not be measured in 5 seconds.", said)
+        self.assertIn("The scheduler waits up to 120, so it may still go on", said)
+        self.assertRegex(said, r"\n  ready +approved")
+
+    def test_the_report_reads_all_files_under_the_lock(self):
+        self.s.save(self.s.ROOT / "state.json", self.st)
+        held = []
+
+        def free():
+            with open(self.s.ROOT / "state.lock", "w") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return False
+            return True
+
+        items = self.s.items
+        self.s.items = lambda pr: held.append(("items", free())) or items(pr)
+        self.s.probe = lambda t: held.append(("measure", free())) or self.m
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.s.main(["status"])
+        self.assertEqual(held[0], ("measure", True))
+        self.assertEqual(set(held[1:]), {("items", False)})
+
+    def test_a_computer_that_stays_too_small_is_told_in_the_chat(self):
+        self.waiting(0)
+        t = time.time()
+        told = lambda h: [x for x in self.tick(now=t + h * 3600) if "Nothing has started" in x]  # noqa: E731
+        for low, why in (({"cores": 2}, "2 processors"), ({"mem_free_gb": 5}, "5 GB of memory")):
+            with self.subTest(why):
+                self.st["seen"] = {}
+                self.m = {**test_swarm.BIG, **low}
+                self.assertEqual([told(h) for h in (0, 0.5, 0.9)], [[]] * 3)  # free memory goes up and down
+                self.assertIn(why, "".join(told(1.1)))
+                self.assertEqual([told(h) for h in (1.2, 5, 24)], [[]] * 3)
+                self.assertEqual(len(told(26)), 1)  # once a day for as long as it lasts
+                self.m = dict(test_swarm.BIG, cores=2, disk_free_gb=9)
+                self.assertEqual(told(60), [])  # the disk has a message of its own
+        self.assertEqual(self.state("ready"), "approved")
+
+    def test_a_small_computer_is_no_news_while_something_runs_or_nothing_waits(self):
+        self.waiting(0)
+        self.item("x")
+        t = time.time()
+        self.m = {**test_swarm.BIG, "mem_free_gb": 5}
+        told = lambda h: [x for x in self.tick(now=t + h * 3600) if "Nothing has started" in x]  # noqa: E731
+        self.st["items"]["p/x"].update(state="preparing", pid=os.getpid(), started=int(t))
+        self.s.still = lambda *a: True
+        self.assertEqual([told(h) for h in (0, 0.5, 1.1)], [[]] * 3)
+        self.st["items"]["p/x"]["state"] = self.st["items"]["p/ready"]["state"] = "merged"
+        self.assertEqual([told(h) for h in (1.2, 2.5)], [[]] * 2)
+        self.item("ready")
+        self.assertEqual(told(2.6), [])  # the hour begins now
+        self.m = dict(test_swarm.BIG, mem_free_gb=5)
+        self.assertEqual(len(told(3.7)), 1)
+
+    def test_the_report_and_the_scheduler_agree_whatever_holds_the_work(self):
+        """Each reason alone and each pair. What must happen is written here, and not asked from the code."""
+        self.waiting(1)
+        f, items = self.s.home("p") / "harness.json", self.s.home("p") / "items"
+        h, st = self.s.load(f, {}), self.st
+        self.item("x")  # with files of its own, or one reason would hide behind another
+        st["items"]["p/x"] = {"state": "merged"}
+        self.item("late")
+        st["items"]["p/late"]["state"] = "set aside"
+        exam = []
+        self.s.exam.running = lambda sw: bool(exam)
+        settings = {
+            "reviewer": {"code_review": True},
+            "open": {"max_open_prs": 1},
+            "open?": {"max_open_prs": "1"},
+            "builders": {"max_builders": 0},
+            "builders?": {"max_builders": None},
+        }
+        small = {
+            "disk": {"disk_free_gb": 9},
+            "memory": {"mem_free_gb": 5},
+            "processors": {"cores": 2},
+            "measure": {},
+        }
+        ready = {
+            "files": {"area": ["app/open0/a"]},
+            "blocker": {"blocked_by": ["late"]},
+        }
+        whys = ["paused", "docker", "exam", "broken", *settings, *small, *ready]
+        plan = self.s.load(items / "ready.json", {})
+        other = self.s.load(items / "open0.json", {})
+        for some in itertools.chain([()], *(itertools.combinations(whys, n) for n in (1, 2))):
+            with self.subTest(some):
+                self.st = copy.deepcopy(st)
+                pick = lambda d: {k: v for w in some for k, v in d.get(w, {}).items()}  # noqa: E731
+                self.s.save(f, {**h, **pick(settings)})
+                self.m = {**test_swarm.BIG, **pick(small)}
+                self.s.probe = (lambda: json.loads("")) if "measure" in some else (lambda: self.m)
+                self.s.save(items / "ready.json", {**plan, **pick(ready)})
+                self.st["items"]["p/ready"]["hash"] = self.s.fingerprint({**plan, **pick(ready)})
+                self.s.save(items / "open0.json", {**other, **({"area": None} if "broken" in some else {})})
+                self.st["hold"] = {"p": time.time() + 3600} if "paused" in some else {}
+                if "docker" in some:
+                    self.st["items"]["p/x"] = {"state": "publishing", "waits": "docker"}
+                exam[:] = ["exam"] if "exam" in some else []
+                starts = "would start p/ready" in self.tick(dry=True)
+                said = self.said()
+                self.assertEqual(starts, not some, said)
+                self.assertEqual(
+                    "on hold" in said or bool(re.search(r"\n  ready +approved +waits", said)), bool(some), said
+                )
+
+    def test_all_reasons_are_named_together(self):
+        self.waiting(5)
+        self.st["hold"]["p"] = time.time() + 3600
+        self.m = {**test_swarm.BIG, "disk_free_gb": 1}
+        said = self.said()
+        for why in ("only 1 GB of disk", "paused until", "5 pull requests are waiting"):
+            self.assertIn(f"New work is on hold: {why}", said)
 
     def line(self, **e):
         self.st["items"]["p/x"].update(e)

@@ -379,13 +379,29 @@ def one_line(text, n=110):
     return cut(first + (" … " if gap else " · ") + " ".join("…" if x == "..." else x for x in rest), n)
 
 
-def status(sw, st):
+def no_start(sw, measure):
+    """A line for every reason why no project starts anything new. A usage limit has a line of its own."""
+    out = ["New work is on hold: an exam is running"] if sw.exam.running(sw) else []
+    try:
+        why = sw.no_room(measure())
+    except TimeoutError:
+        out.append(
+            "New work may be on hold: this computer could not be measured in 5 seconds. The scheduler waits up to 120, so it may still go on"
+        )
+        return out
+    except (ValueError, KeyError, OSError) as x:  # the same as in the scheduler
+        why = "this computer cannot be measured: " + one_line(str(x))
+    return out + [f"New work is on hold: {why}"] * bool(why)
+
+
+def status(sw, st, room=None):
     lines = [f"Scheduler: {'on' if st['enabled'] else 'off'} · up to {st['ceiling']} items at once"]
     if st["quota_until"] > time.time():
         lines.append(
             f"{'Paused because the model login failed. Next try' if st['pause'] == 'login' else 'Paused for a usage limit until'} "
             f"{time.strftime('%H:%M', time.localtime(st['quota_until']))}"
         )
+    lines += no_start(sw, sw.probe) if room is None else room
     for pr in sw.projects():
         found, p = sw.items(pr), sw.projects()[pr]
         bad = sw.validate(found, p)
@@ -405,18 +421,7 @@ def status(sw, st):
                 f"  ticket files: {k['open']} open, {k['ready']} ready, {k['waiting']} wait on other swarm work, {k['stuck']} wait on you or another project"
             )
             lines += [f"    {n} held up by {b}" for b, n in k["blockers"]]
-        if st["hold"].get(pr, 0) > time.time():
-            lines.append(f"  Paused until {time.strftime('%a %H:%M', time.localtime(st['hold'][pr]))}")
-        n, most = sw.open_prs(st, pr, p, found)
-        if most is None:
-            lines.append(
-                f"  Nothing new starts: max_open_prs must be a number, and it is {json.dumps(p['max_open_prs'])}"
-            )
-        elif n >= most:
-            lines.append(
-                f"  New work is on hold: {n} pull requests are waiting, not counting any that are being fixed or merged. "
-                f"The limit is {most} (max_open_prs)"
-            )
+        lines += [f"  New work is on hold: {why}" for _, why in sw.holds(st, pr, p, found, time.time())]
         for i in found:
             e = st["items"].get(f"{pr}/{i}", {})
             note = bad.get(i) or e.get("why") or e.get("url") or ""
@@ -425,6 +430,18 @@ def status(sw, st):
                 late = [b for b in found[i]["blocked_by"] if not sw.settled(st, pr, b)]
                 late = [f"{b}, which was {over(b)}" if over(b) in ("set aside", "dropped") else b for b in late]
                 note = "waits for " + "; ".join(late) if late else ""
+                if not late and i not in bad:
+                    does = lambda k: (  # noqa: E731
+                        "whose item file is gone"
+                        if k not in found
+                        else "whose item file is not valid"
+                        if k in bad
+                        else "whose open pull request changes the same files"
+                        if over(k) == "pr"
+                        else "which works on the same files"
+                    )
+                    way = [f"{k}, {does(k)}" for k in sw.in_its_way(st, pr, found, i)]
+                    note = "waits for " + "; ".join(way) if way else ""
             lines.append(
                 f"  {i:<16} {'INVALID' if i in bad else e.get('state', 'needs approval'):<15} {one_line(note)}"
             )
