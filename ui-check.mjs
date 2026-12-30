@@ -3,7 +3,7 @@
 // sideways scrolling, load speed and layout jumps, on phone, tablet and desktop. Run by frontend.py, never edited by bots.
 // Settings arrive as JSON in UI_CHECK. Playwright and axe-core come from the project being checked.
 import { spawn } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
@@ -306,21 +306,18 @@ async function look(tab, label) {
 }
 
 async function speed(page, label) {
-  // A busy machine only ever adds time. Chrome slows a tab by keeping its processor busy, so a tab that has to share
-  // its processor stalls: on GitHub's macOS runner, which reported three cores, with four checks at once, one run in 40
-  // of a page with 1 KB of script was blocked for over 200 ms. So a page that is over a time limit is measured a second
-  // time, and each of the two times counts at the lower figure. A second measure takes as long as the first, so there
-  // is none once half of the check's time is used.
   const first = await measure(page);
   if (!first) return say(label, "slow phone", "slow", "did not finish loading within 60 seconds");
-  const late = first.lcp > budget.lcp_ms || first.block > budget.blocking_ms;
-  const room = process.uptime() < (cfg.minutes || 10) * 30;
-  const second = late && room ? await measure(page) : null;
-  const m = second ? { ...first, lcp: Math.min(first.lcp, second.lcp), block: Math.min(first.block, second.block) } : first;
+  // Chrome slows a tab by keeping its processor busy, so a tab that has to share its processor stalls: on GitHub's
+  // macOS runner, which reported three cores, with four checks at once, one run in 40 of a page with 1 KB of script
+  // was blocked for over 200 ms. A project whose checks run on a busy machine can ask for a second measure of a page
+  // that blocks for too long. Then the measure with less blocking counts, with all of its figures.
+  const again = budget.blocking_twice === true && first.block > budget.blocking_ms;
+  const second = again ? await measure(page) : null;
+  const m = second && second.block < first.block ? second : first;
   let twice = "";
-  if (second) twice = `. Measured twice, because the first time was over a time limit: main content ${first.lcp} ms, blocked ${first.block} ms`;
-  else if (late && room) twice = ". Measured twice, because the first time was over a time limit, but the second time the page did not load";
-  else if (late) twice = ". Not measured a second time, although it was over a time limit: half of the check's time was used";
+  if (second) twice = `. Measured twice, and this is the time with less blocking: the other time it blocked for ${(m === first ? second : first).block} ms`;
+  else if (again) twice = ". Measured twice, but the second time the page did not load";
   facts.push(`${label}: on a slow phone, main content ${m.lcp} ms, layout shift ${m.cls}, blocked ${m.block} ms, script ${m.js} KB${twice}`);
   const over = (kind, v, max, text) => v > max && say(label, "slow phone", kind, `${text} (limit ${max})`, v);
   over("lcp", m.lcp, budget.lcp_ms, `main content appears after ${m.lcp} ms`);
@@ -363,6 +360,8 @@ async function measure(page) {
     }
   }
   if (!runs.length) return null;
+  // TEMPORARY, removed before this pull request can merge: every run of a measure, for the job that counts stalls
+  if (existsSync("/tmp/ui-trace.jsonl")) appendFileSync("/tmp/ui-trace.jsonl", JSON.stringify({ page: page.path, block: runs.map((r) => Math.round(r.block)), lcp: runs.map((r) => Math.round(r.lcp)) }) + "\n");
   const mid = (k) => runs.map((r) => r[k]).sort((a, b) => a - b)[Math.floor(runs.length / 2)];
   return { lcp: Math.round(mid("lcp")), cls: +mid("cls").toFixed(3), block: Math.round(mid("block")), js: Math.round(mid("js")) };
 }

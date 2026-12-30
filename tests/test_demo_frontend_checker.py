@@ -525,8 +525,8 @@ class Browser(Screens):
 
     def test_every_fault_is_real_unseen_by_the_browser_check_and_every_good_change_is_good(self):
         ts = self.tasks()
-        with ThreadPoolExecutor(4) as pool:
-            got = dict(zip(ts, pool.map(lambda t: self.x.fair(self.s, t), ts.values())))
+        with ThreadPoolExecutor(int(os.environ.get("CHASE_WORKERS", 4))) as pool:  # TEMPORARY, for the job that counts
+            got = dict(zip(ts, pool.map(lambda t: self.x.fair(self.s, t, True), ts.values())))
         self.maxDiff = None  # a failure must say which change and what the browser check found
         self.assertEqual(got, dict.fromkeys(ts, ""))
 

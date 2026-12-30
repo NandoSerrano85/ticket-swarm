@@ -7,6 +7,7 @@ import re
 import shutil
 import sys
 import unittest
+import unittest.mock
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -129,12 +130,12 @@ class Tasks(Checker):
     def test_every_fault_is_real_and_every_good_change_is_good(self):
         ts = self.tasks()
         with ThreadPoolExecutor(8) as pool:
-            got = dict(zip(ts, pool.map(lambda t: self.x.fair(self.s, t), ts.values())))
+            got = dict(zip(ts, pool.map(lambda t: self.x.fair(self.s, t, True), ts.values())))
         self.assertEqual(got, dict.fromkeys(ts, ""))
 
-    def change(self, i, **k):
+    def change(self, i, why=False, **k):
         t = self.tasks()[i]
-        return self.x.fair(self.s, {**t, **k})
+        return self.x.fair(self.s, {**t, **k}, why)
 
     def test_what_makes_a_task_unfair(self):
         good, bad = "day-list-plain", "day-list-other-club"
@@ -156,20 +157,28 @@ class Tasks(Checker):
         )
         self.assertIn("without the fault", self.change(bad))
 
-    def test_an_unfair_task_says_what_the_hidden_tests_said(self):
-        """Without it, a task that is unfair once in ten tries leaves nothing to go on."""
+    def test_an_unfair_task_says_what_the_hidden_tests_said_only_when_asked(self):
+        """Without it, a task that is unfair once in ten tries leaves nothing to go on. But a hidden test is hidden."""
         bad = "day-list-other-club"
-        why = self.change(bad, expect="pass")
+        self.assertEqual(self.change(bad, expect="pass"), "the good change fails the hidden tests")
+        why = self.change(bad, True, expect="pass")
         self.assertRegex(why, r"^the good change fails the hidden tests. They said: .*AssertionError")
         d = self.tasks()[bad]["dir"]
         (d / "solution.patch").write_text(
             "--- a/hall/__init__.py\n+++ b/hall/__init__.py\n@@ -1 +1 @@\n"
             '-"""Room bookings for several clubs that share one database."""\n+"""Rooms."""\n'
         )
-        why = self.change(bad)
+        self.assertEqual(self.change(bad), "it still fails without the fault")
+        why = self.change(bad, True)
         self.assertRegex(why, r"^it still fails without the fault. The hidden tests said: .*AssertionError")
         self.assertNotIn("\n", why)  # one line, for the list that `swarm exam check` prints
         self.assertLess(len(why), 700)
+        for more, said in (([], False), (["--why"], True)):  # the command, and the option in any place
+            with self.assertRaises(SystemExit) as x, unittest.mock.patch("builtins.print") as printed:
+                self.exam("check", *more, "practice", bad)
+            self.assertEqual(x.exception.code, 1)
+            self.assertIn("UNFAIR  " + bad, str(printed.call_args))
+            self.assertEqual("The hidden tests said" in str(printed.call_args), said)
 
 
 class Sitting(Checker):

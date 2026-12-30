@@ -87,52 +87,56 @@ class Browser(unittest.TestCase):
     def test_an_app_that_does_not_start_is_a_setup_error(self):
         self.assertEqual(self.check("/", start="exit 1")[0], 3)
 
-    def test_a_page_over_a_time_limit_is_measured_a_second_time(self):
-        """A busy machine makes a slowed-down tab stall, and that only ever adds time. So one measure is not enough."""
-        twice = r"Measured twice, because the first time was over a time limit: main content \d+ ms, blocked [3-9]\d\d\d? ms\n"
+    TWICE = {"budget": {"blocking_twice": True}}
+
+    def test_a_page_that_blocks_for_too_long_can_be_measured_a_second_time(self):
+        """A busy machine makes a slowed-down tab stall. A project on such a machine can ask for a second measure."""
         code, text, _ = self.check("/stalls")  # the tab hangs in the first measure only
+        self.assertEqual(code, 1, text)  # as it always was, unless the project asks
+        self.assertIn("scripts block taps for", text)
+        self.assertNotIn("Measured twice", text)
+        code, text, _ = self.check("/stalls", **self.TWICE)
         self.assertEqual(code, 0, text)
-        fine = r"/stalls: on a slow phone, main content \d+ ms, layout shift 0, blocked \d{1,3} ms, script \d+ KB\. "
-        self.assertRegex(text, fine + twice)
-        code, text, out = self.check("/stalls?always")
+        self.assertRegex(
+            text,
+            r"/stalls: on a slow phone, main content \d+ ms, layout shift 0, blocked \d{1,3} ms, script \d+ KB\. "
+            r"Measured twice, and this is the time with less blocking: the other time it blocked for [3-9]\d\d\d? ms\n",
+        )
+        code, text, out = self.check("/stalls?always", **self.TWICE)
         self.assertEqual(code, 1, text)
         said = re.search(
             r"/stalls\?always \(slow phone\): scripts block taps for ([3-9]\d\d\d?) ms \(limit 200\)", text
         )
         self.assertTrue(said, text)
-        self.assertRegex(text, twice)
+        other = re.search(
+            r"Measured twice, and this is the time with less blocking: the other time it blocked for (\d+) ms", text
+        )
+        self.assertLessEqual(int(said[1]), int(other[1]), text)
         found = json.loads((out / "report.json").read_text())["problems"]
         self.assertEqual(
             [p["count"] for p in found if p["kind"] == "block"], [int(said[1])]
         )  # what main is compared with
-        code, text, _ = self.check("/good")
-        self.assertNotIn("Measured twice", text)
 
-    def test_each_time_limit_counts_at_the_lower_of_its_two_figures(self):
-        """Late in the first measure and hanging in the second: over a limit both times, but never the same one."""
-        code, text, _ = self.check("/stalls?swap")
-        self.assertEqual(code, 0, text)
+    def test_only_blocking_brings_a_second_measure_and_one_whole_measure_counts(self):
+        code, text, _ = self.check("/stalls?late", **self.TWICE)  # main content is late, and nothing blocks
+        self.assertEqual(code, 1, text)
+        self.assertRegex(text, r"main content appears after [4-9]\d\d\d ms")
+        self.assertNotIn("Measured twice", text)
+        # It hangs the first time and is late the second. The second time blocks less, so all of its figures count:
+        # no figure of the first time is put beside them to make a page that no measure saw.
+        code, text, _ = self.check("/stalls?swap", **self.TWICE)
+        self.assertEqual(code, 1, text)
+        self.assertRegex(text, r"/stalls\?swap \(slow phone\): main content appears after [4-9]\d\d\d ms")
+        self.assertNotIn("scripts block taps", text)
         self.assertRegex(
-            text,
-            r"/stalls\?swap: on a slow phone, main content \d{1,3} ms, layout shift 0, blocked \d{1,3} ms, script \d+ KB\. "
-            r"Measured twice, because the first time was over a time limit: main content [4-9]\d\d\d ms, blocked \d+ ms\n",
+            text, r"main content [4-9]\d\d\d ms, layout shift 0, blocked \d{1,3} ms, script \d+ KB\. Measured twice"
         )
 
     def test_a_second_measure_that_cannot_be_made_leaves_the_first(self):
-        code, text, _ = self.check("/stalls?gone")  # it answers the first measure and then no more
+        code, text, _ = self.check("/stalls?gone", **self.TWICE)  # it answers the first measure and then no more
         self.assertEqual(code, 1, text)
         self.assertIn("scripts block taps for", text)
-        self.assertIn(
-            "Measured twice, because the first time was over a time limit, but the second time the page did not load",
-            text,
-        )
-        # a second measure takes as long as the first, so there is none in the second half of the check's time
-        code, text, _ = self.check("/stalls?wait&always", minutes=0.9)
-        self.assertEqual(code, 1, text)
-        self.assertIn("scripts block taps for", text)
-        self.assertIn(
-            "Not measured a second time, although it was over a time limit: half of the check's time was used", text
-        )
+        self.assertIn("Measured twice, but the second time the page did not load", text)
 
 
 @unittest.skipUnless(os.environ.get("UI_MODULES"), "set UI_MODULES to run the browser tests")
