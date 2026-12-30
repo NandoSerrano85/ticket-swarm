@@ -9,6 +9,7 @@ from pathlib import Path
 
 import review
 import security
+import steps
 
 # What each kind of token costs next to a fresh input token. Most model prices are close to this.
 WEIGHT = {"input_tokens": 1, "cache_write_tokens": 1.25, "cache_read_tokens": 0.1, "output_tokens": 5}
@@ -364,6 +365,20 @@ def held_up(sw, st, project, i):
     return f". {n} item{'s wait' if n > 1 else ' waits'} for it: {', '.join(sorted(stuck))}" if n else ""
 
 
+def one_line(text, n=110):
+    """A reason on one line of at most n letters: its first line, then what follows. An … stands for what is left out."""
+    cut = lambda x, n: x if len(x) <= n else x[: n - 1].rstrip() + "…"  # noqa: E731
+    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text)
+    first, *rest = [" ".join(x.split()) for x in text.splitlines() if x.strip()] or [""]
+    gap = rest[:1] == ["..."]  # from steps.excerpt()
+    rest = rest[gap:]
+    if not rest:
+        return cut(first, n)
+    if steps.names_error(rest[0]):  # a long command must not hide the error
+        first = cut(first, max(n // 2, n - 3 - len(rest[0])))
+    return cut(first + (" … " if gap else " · ") + " ".join("…" if x == "..." else x for x in rest), n)
+
+
 def status(sw, st):
     lines = [f"Scheduler: {'on' if st['enabled'] else 'off'} · up to {st['ceiling']} items at once"]
     if st["quota_until"] > time.time():
@@ -372,8 +387,8 @@ def status(sw, st):
             f"{time.strftime('%H:%M', time.localtime(st['quota_until']))}"
         )
     for pr in sw.projects():
-        found = sw.items(pr)
-        bad = sw.validate(found, sw.projects()[pr])
+        found, p = sw.items(pr), sw.projects()[pr]
+        bad = sw.validate(found, p)
         t = [x["state"] for k, x in st["triggers"].items() if k.startswith(pr + "/")]
         lines.append(
             f"\n{pr}: {len(found)} planned"
@@ -392,6 +407,16 @@ def status(sw, st):
             lines += [f"    {n} held up by {b}" for b, n in k["blockers"]]
         if st["hold"].get(pr, 0) > time.time():
             lines.append(f"  Paused until {time.strftime('%a %H:%M', time.localtime(st['hold'][pr]))}")
+        n, most = sw.open_prs(st, pr, p, found)
+        if most is None:
+            lines.append(
+                f"  Nothing new starts: max_open_prs must be a number, and it is {json.dumps(p['max_open_prs'])}"
+            )
+        elif n >= most:
+            lines.append(
+                f"  New work is on hold: {n} pull requests are waiting, not counting any that are being fixed or merged. "
+                f"The limit is {most} (max_open_prs)"
+            )
         for i in found:
             e = st["items"].get(f"{pr}/{i}", {})
             note = bad.get(i) or e.get("why") or e.get("url") or ""
@@ -400,5 +425,7 @@ def status(sw, st):
                 late = [b for b in found[i]["blocked_by"] if not sw.settled(st, pr, b)]
                 late = [f"{b}, which was {over(b)}" if over(b) in ("set aside", "dropped") else b for b in late]
                 note = "waits for " + "; ".join(late) if late else ""
-            lines.append(f"  {i:<16} {'INVALID' if i in bad else e.get('state', 'needs approval'):<15} {note[:110]}")
+            lines.append(
+                f"  {i:<16} {'INVALID' if i in bad else e.get('state', 'needs approval'):<15} {one_line(note)}"
+            )
     return "\n".join(lines)
