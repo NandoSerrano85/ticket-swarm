@@ -96,6 +96,20 @@ Everything lives in `~/.hermes/swarm`, and only the scheduler writes `state.json
 
 How many bots run at once is the lowest of: free cores less two, free memory less 4 GB at 2 GB per bot, a learned ceiling, and each project's `max_builders`. The ceiling starts at 2, rises by one after every three finished items and stops at 4. A first usage limit halves it but leaves at least 2, a second one in a row can leave 1, and a busy machine lowers it by one. `swarm parallel <n>` sets both the ceiling and where it stops, up to 12.
 
-Projects share the slots. The one with the least running goes first, then the one that has waited longest. Nothing new starts with less than 10 GB of free disk.
+Projects share the slots. The one with the least running goes first, then the one that has waited longest. Nothing new starts with less than 10 GB of free disk, less than 6 GB of free memory or fewer than 3 processors. You are told in the chat: at once about the disk, and about the other two when work has waited for an hour while nothing runs, then once a day.
+
+`swarm status` says why nothing new starts, with a line that begins "New work is on hold". Above the projects it names what holds up all of them:
+
+- an exam is running;
+- the computer cannot be measured, or it has too little free disk, too little free memory or too few processors for one bot.
+
+Under a project it names what holds up that one:
+
+- a pause: a day after five failed items in a row or for a review that GitHub requires, an hour when planning could not start;
+- Docker was off at the last check and an item needs it;
+- the code reviewer is wanted and not installed;
+- [`max_open_prs` or `max_builders`](configuration.md) is reached, or is not a number.
+
+The scheduler asks the same functions, so both follow the same rules. The report measures the computer when you ask, for at most 5 seconds. The scheduler takes up to 120, so if those 5 are not enough the report says only that work *may* be on hold. An approved item says itself what it waits for: an item that must be merged first, or one that holds the same files. An item that holds files, but whose file is gone, broken or has no proper `area`, holds all files of its repo until you correct it or the swarm gives it up. If it says nothing and nothing is on hold, it waits for a free place. A usage limit, a failed login and a scheduler that is off are on the first lines, as before.
 
 Why it is built this way: [research.md](research.md).
