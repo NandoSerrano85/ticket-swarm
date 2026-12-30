@@ -353,8 +353,19 @@ def under_pressure(m):
     return m["load1"] > 0.85 * m["cores"] or m["mem_free_gb"] < 0.15 * m["mem_total_gb"]
 
 
-def slots(m, st, hard_max):
+def no_room(m):
+    """Why not even one bot can start on this computer, or nothing."""
     if m["disk_free_gb"] < 10:
+        return f"only {m['disk_free_gb']} GB of disk is free, and 10 are needed"
+    if m["cores"] < 3:
+        return f"this computer has {m['cores']} processors, and 3 are needed"
+    if m["mem_free_gb"] < 6:
+        return f"only {m['mem_free_gb']} GB of memory is free, and 6 are needed"
+    return ""
+
+
+def slots(m, st, hard_max):
+    if no_room(m):
         return 0
     by_cpu = m["cores"] - 2
     by_mem = int((m["mem_free_gb"] - 4) // 2)
@@ -627,12 +638,45 @@ def record(project, i, e, result, told=False):
         )
 
 
-def open_prs(st, pr, p, found):
-    """How many of a project's pull requests wait, and at how many nothing new starts: None if that is no number.
-    One that is being fixed or merged does not count."""
+def holds(st, pr, p, found, now):
+    """Every reason why a project starts nothing new, as (kind, words for the owner). The scheduler stops at the first, and
+    `swarm status` shows them all."""
+    out = []
+    if st["hold"].get(pr, 0) > now:
+        out.append(("paused", f"paused until {time.strftime('%a %H:%M', time.localtime(st['hold'][pr]))}"))
+    waits = [k.split("/", 1)[1] for k, e in st["items"].items() if e.get("waits") and k.startswith(pr + "/")]
+    if waits:
+        out.append(("docker", f"Docker is not running, and it is needed for {', '.join(waits)}"))
+    if review.wanted(p) and not review.ready(sys.modules[__name__]):
+        out.append(("reviewer", "the code reviewer is not installed (`python3 install.py --add-reviewer`)"))
     most = p.get("max_open_prs", 5)
-    known = isinstance(most, (int, float)) and not isinstance(most, bool)
-    return sum(st["items"].get(f"{pr}/{i}", {}).get("state") == "pr" for i in found), most if known else None
+    n = sum(st["items"].get(f"{pr}/{i}", {}).get("state") == "pr" for i in found)
+    if isinstance(most, bool) or not isinstance(most, (int, float)):
+        out.append(("limit", f"max_open_prs must be a number, and it is {json.dumps(most)}"))
+    elif n >= most:
+        out.append(
+            (
+                "prs",
+                f"{n} pull requests are waiting, not counting any that are being fixed or merged. "
+                f"The limit is {most} (max_open_prs)",
+            )
+        )
+    return out
+
+
+def in_its_way(st, pr, found, i):
+    """The items that hold files this one wants to change. An open pull request still holds its files, so later work cannot
+    collide with it."""
+    held = {
+        k.split("/", 1)[1]: found.get(k.split("/", 1)[1], {})
+        for k, e in st["items"].items()
+        if e["state"] in HOLDING and k.startswith(pr + "/")
+    }
+    return [
+        k
+        for k, h in held.items()
+        if h.get("repo") == found[i].get("repo") and overlaps(found[i]["area"], h.get("area", []))
+    ]
 
 
 def tick(st, now=None, dry=False):
@@ -1411,35 +1455,28 @@ def tick(st, now=None, dry=False):
         {f"audit/{n}": a for n, a in st.get("security", {}).get("audits", {}).items() if a["state"] == "running"}
     )
     lines = {}
+    news = {
+        "reviewer": "👀 {} wants a code review, but the reviewer is not installed. New work is on hold. In your clone of "
+        "ticket-swarm, run `git pull` and `python3 install.py --add-reviewer`, then `hermes gateway restart`.",
+        "limit": "⚠️ {}: max_open_prs must be a number, so nothing new starts there. Correct it in harness.json and run "
+        "`swarm resume`.",
+        "prs": "📬 {} has {} pull requests waiting for you. New work is on hold.",
+    }
     for pr, p in projs.items():
-        if st["hold"].get(pr, 0) > now or any(e.get("waits") for k, e in st["items"].items() if k.startswith(pr + "/")):
-            continue
-        if review.wanted(p) and not review.ready(sys.modules[__name__]):
-            if not st["seen"].get(pr + "-reviewer"):
-                said.append(
-                    f"👀 {pr} wants a code review, but the reviewer is not installed. New work is on hold. In your clone of "
-                    "ticket-swarm, run `git pull` and `python3 install.py --add-reviewer`, then `hermes gateway restart`."
-                )
-            st["seen"][pr + "-reviewer"] = True
-            continue
-        st["seen"][pr + "-reviewer"] = False
         found = items(pr)
+        why = next((kind for kind, _ in holds(st, pr, p, found, now)), "")
+        if why in ("paused", "docker"):  # the owner was told when it began
+            continue
+        for kind, text in news.items():  # in the order of holds(), so all before this one are over
+            if kind == why and not st["seen"].get(f"{pr}-{kind}"):
+                said.append(text.format(pr, p.get("max_open_prs", 5)))
+            st["seen"][f"{pr}-{kind}"] = kind == why
+            if kind == why:
+                break
+        if why:
+            continue
         bad = validate(found, p)
         state = lambda i: st["items"].get(f"{pr}/{i}", {}).get("state")  # noqa: E731
-        n, most = open_prs(st, pr, p, found)
-        if most is None and not st["seen"].get(pr + "-limit"):
-            said.append(
-                f"⚠️ {pr}: max_open_prs must be a number, so nothing new starts there. Correct it in harness.json and run `swarm resume`."
-            )
-        st["seen"][pr + "-limit"] = most is None
-        if most is None:
-            continue
-        if n >= most:
-            if not st["seen"].get(pr + "-prs"):
-                said.append(f"📬 {pr} has {most} pull requests waiting for you. New work is on hold.")
-            st["seen"][pr + "-prs"] = True
-            continue
-        st["seen"][pr + "-prs"] = False
         ready = [
             i
             for i in found
@@ -1457,13 +1494,7 @@ def tick(st, now=None, dry=False):
             del lines[pr]
             continue
         i = ready.pop(0)
-        # an open pull request still holds its area, so later work cannot collide with it
-        held = [
-            found.get(k.split("/", 1)[1], {})
-            for k, e in st["items"].items()
-            if e["state"] in HOLDING and k.startswith(pr + "/")
-        ]
-        if any(h.get("repo") == found[i].get("repo") and overlaps(found[i]["area"], h.get("area", [])) for h in held):
+        if in_its_way(st, pr, found, i):
             continue
         e = st["items"][f"{pr}/{i}"]
         if fingerprint(found[i]) != e.get("hash"):

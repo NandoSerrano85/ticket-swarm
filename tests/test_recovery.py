@@ -303,7 +303,6 @@ class Status(without_tests(test_swarm.Auto)):
                 said = self.said()
                 self.assertIn(f"max_open_prs must be a number, and it is {json.dumps(bad)}", said)
                 self.assertRegex(said, r"\n  ready +approved")
-                self.assertNotIn("on hold", said)
         self.limit(2)
         self.tick()
         self.assertEqual(self.state("ready"), "building")
@@ -323,6 +322,89 @@ class Status(without_tests(test_swarm.Auto)):
         p, q = self.said().split("\nq: ")
         self.assertIn("on hold", p)
         self.assertNotIn("on hold", q)
+
+    def held(self, why, project="p"):
+        """The scheduler starts nothing, and the report says why: once, for this project or above them all."""
+        self.tick()
+        self.assertEqual(self.state("ready"), "approved")
+        said = self.said()
+        top, *rest = said.split("\n\n")
+        self.assertEqual(said.count("on hold"), 1, said)
+        self.assertRegex(rest[0] if project else top, f"New work is on hold: {why}")
+
+    def goes_on(self):
+        self.assertNotIn("on hold", self.said())
+        self.tick()
+        self.assertEqual(self.state("ready"), "building")
+
+    def test_a_running_exam_is_named(self):
+        self.waiting(0)
+        self.s.exam.running = lambda sw: True
+        self.held("an exam is running", project="")
+        self.s.exam.running = lambda sw: False
+        self.goes_on()
+
+    def test_a_computer_that_is_too_small_or_full_is_named(self):
+        self.waiting(0)
+        for low, why in (
+            ({"disk_free_gb": 9}, "only 9 GB of disk is free, and 10 are needed"),
+            ({"mem_free_gb": 5}, "only 5 GB of memory is free, and 6 are needed"),
+            ({"cores": 2}, "this computer has 2 processors, and 3 are needed"),
+        ):
+            with self.subTest(why):
+                self.m = {**test_swarm.BIG, **low}
+                self.held(why, project="")
+        self.m = {**test_swarm.BIG, "disk_free_gb": 10, "mem_free_gb": 6, "cores": 3}
+        self.goes_on()
+
+    def test_a_computer_that_cannot_be_measured_is_named(self):
+        self.waiting(0)
+        probe = self.s.probe
+        for x in (ValueError("no\nJSON"), KeyError("cores"), OSError("no bash")):
+            with self.subTest(x):
+                self.s.probe = unittest.mock.Mock(side_effect=x)
+                self.held("this computer cannot be measured: ", project="")
+        self.s.probe = probe
+        self.goes_on()
+
+    def test_a_reviewer_that_is_missing_is_named(self):
+        self.waiting(0)
+        f = self.s.home("p") / "harness.json"
+        self.s.save(f, {**self.s.load(f, {}), "code_review": True})
+        self.st["seal"] = self.s.seal()
+        self.held("the code reviewer is not installed")
+        d = self.d / "profiles" / self.s.review.BOT
+        d.mkdir(parents=True)
+        (d / ".ticket-swarm").write_text("")
+        self.goes_on()
+
+    def test_docker_that_one_item_waits_for_is_named(self):
+        self.waiting(0)
+        self.item("x")
+        self.st["items"]["p/x"].update(state="publishing", waits="docker", why="waiting for Docker to start", pid=0)
+        self.s.docker_ready = lambda *a: False
+        self.assertIn("New work is on hold: Docker is not running, and it is needed for x", self.said())
+
+    def test_the_item_that_works_on_the_same_files_is_named(self):
+        self.waiting(1)
+        self.item("open0", area=["app/shared"])
+        self.st["items"]["p/open0"].update(state="pr", url="https://x/0", polled=int(time.time()))
+        self.item("ready", area=["app/shared/a.txt"])
+        self.tick()
+        self.assertEqual(self.state("ready"), "approved")
+        self.assertRegex(self.said(), r"\n  ready +approved +waits for open0, which works on the same files$")
+        self.assertNotIn("on hold", self.said())  # other items of the project still start
+        self.item("ready", area=["app/other"])
+        self.assertRegex(self.said(), r"\n  ready +approved *$")
+        self.goes_on()
+
+    def test_all_reasons_are_named_together(self):
+        self.waiting(5)
+        self.st["hold"]["p"] = time.time() + 3600
+        self.m = {**test_swarm.BIG, "disk_free_gb": 1}
+        said = self.said()
+        for why in ("only 1 GB of disk", "paused until", "5 pull requests are waiting"):
+            self.assertIn(f"New work is on hold: {why}", said)
 
     def line(self, **e):
         self.st["items"]["p/x"].update(e)
