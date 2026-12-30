@@ -306,7 +306,28 @@ async function look(tab, label) {
 }
 
 async function speed(page, label) {
-  // a mid-range phone on slow 4G. Middle of three runs, because one run is noisy
+  const first = await measure(page);
+  if (!first) return say(label, "slow phone", "slow", "did not finish loading within 60 seconds");
+  // Chrome slows a tab by keeping its processor busy, so a tab that has to share its processor stalls. The cure
+  // is fewer checks at once than the machine has processors; docs/frontend.md has what was counted. A project that
+  // cannot have that can ask for a second measure of a page that blocks for too long. Then the measure with less
+  // blocking counts, with all of its figures.
+  const again = budget.blocking_twice === true && first.block > budget.blocking_ms;
+  const second = again ? await measure(page) : null;
+  const m = second && second.block < first.block ? second : first;
+  let twice = "";
+  if (second) twice = `. Measured twice, and this is the time with less blocking: the other time it blocked for ${(m === first ? second : first).block} ms`;
+  else if (again) twice = ". Measured twice, but the second time the page did not load";
+  facts.push(`${label}: on a slow phone, main content ${m.lcp} ms, layout shift ${m.cls}, blocked ${m.block} ms, script ${m.js} KB${twice}`);
+  const over = (kind, v, max, text) => v > max && say(label, "slow phone", kind, `${text} (limit ${max})`, v);
+  over("lcp", m.lcp, budget.lcp_ms, `main content appears after ${m.lcp} ms`);
+  over("cls", m.cls, budget.cls, `the layout jumps by ${m.cls}`);
+  over("block", m.block, budget.blocking_ms, `scripts block taps for ${m.block} ms`);
+  over("js", m.js, budget.js_kb, `ships ${m.js} KB of script`);
+}
+
+/** One measure: a mid-range phone on slow 4G. Middle of three runs, because one run is noisy. Nothing if no run loaded. */
+async function measure(page) {
   const runs = [];
   for (let n = 0; n < 3; n++) {
     // no isMobile here: with it, Chrome blames early layout jumps on the user and leaves them out
@@ -338,15 +359,9 @@ async function speed(page, label) {
       await ctx.close();
     }
   }
-  if (!runs.length) return say(label, "slow phone", "slow", "did not finish loading within 60 seconds");
+  if (!runs.length) return null;
   const mid = (k) => runs.map((r) => r[k]).sort((a, b) => a - b)[Math.floor(runs.length / 2)];
-  const m = { lcp: Math.round(mid("lcp")), cls: +mid("cls").toFixed(3), block: Math.round(mid("block")), js: Math.round(mid("js")) };
-  facts.push(`${label}: on a slow phone, main content ${m.lcp} ms, layout shift ${m.cls}, blocked ${m.block} ms, script ${m.js} KB`);
-  const over = (kind, v, max, text) => v > max && say(label, "slow phone", kind, `${text} (limit ${max})`, v);
-  over("lcp", m.lcp, budget.lcp_ms, `main content appears after ${m.lcp} ms`);
-  over("cls", m.cls, budget.cls, `the layout jumps by ${m.cls}`);
-  over("block", m.block, budget.blocking_ms, `scripts block taps for ${m.block} ms`);
-  over("js", m.js, budget.js_kb, `ships ${m.js} KB of script`);
+  return { lcp: Math.round(mid("lcp")), cls: +mid("cls").toFixed(3), block: Math.round(mid("block")), js: Math.round(mid("js")) };
 }
 
 await browser.close();

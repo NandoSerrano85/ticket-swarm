@@ -899,6 +899,19 @@ class Grading(Frontend):
         self.assertIn("exam", str(x.exception))
 
 
+def at_once(cores=None):
+    """How many browser checks these tests run at the same time: one fewer than the computer has processors, four at
+    most. A check keeps a processor busy to slow its tab down, so a check that shares one stalls and reports blocking
+    that the page never caused. docs/frontend.md has what was counted."""
+    return max(1, min(4, (cores or os.cpu_count() or 1) - 1))
+
+
+class AtOnce(unittest.TestCase):
+    def test_the_browser_checks_leave_a_processor_free(self):
+        self.assertEqual([at_once(n) for n in (1, 2, 3, 4, 5, 8, 64)], [1, 1, 2, 3, 4, 4, 4])
+        self.assertEqual(at_once(), at_once(os.cpu_count() or 1))
+
+
 @unittest.skipUnless(BROWSER, "set UI_MODULES to run the browser tests")
 class Browser(Frontend):
     def setUp(self):
@@ -911,7 +924,7 @@ class Browser(Frontend):
             self.s.save(self.home / "harness.json", h)
 
     def each(self, f, xs):
-        with ThreadPoolExecutor(4) as pool:
+        with ThreadPoolExecutor(at_once()) as pool:
             return list(pool.map(f, xs))
 
     def graded(self, i, changes):
