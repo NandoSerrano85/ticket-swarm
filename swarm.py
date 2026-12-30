@@ -627,6 +627,14 @@ def record(project, i, e, result, told=False):
         )
 
 
+def open_prs(st, pr, p, found):
+    """How many of a project's pull requests wait, and at how many nothing new starts: None if that is no number.
+    One that is being fixed or merged does not count."""
+    most = p.get("max_open_prs", 5)
+    known = isinstance(most, (int, float)) and not isinstance(most, bool)
+    return sum(st["items"].get(f"{pr}/{i}", {}).get("state") == "pr" for i in found), most if known else None
+
+
 def tick(st, now=None, dry=False):
     now = now or time.time()
     said = []
@@ -640,8 +648,9 @@ def tick(st, now=None, dry=False):
         ]
     projs = projects()
 
-    def park(pr, i, e, why, infra=False, final=False, told=False):
-        """Stop an item. In an auto project a glitch is retried, a real failure goes back to the planner once, then it is set aside."""
+    def park(pr, i, e, why, infra=False, final=False, told=False, log=False):
+        """Stop an item. In an auto project a glitch is retried, a real failure goes back to the planner once, then it is set aside.
+        `log` says that the reason ends with the output of a command."""
         e.pop("waits", None)  # else it would hold up its project for ever
         n = e.get("glitches", 0)
         if e.get("reading") == "pr":  # the reviewer of an open pull request. It stays open, whatever went wrong
@@ -675,6 +684,8 @@ def tick(st, now=None, dry=False):
             return said.append(f"🙋 {i} still needs you, I could not fix it: {why[:200]} {e['url']}")
         e.update(state="parked", why=why[:600])
         record(pr, i, e, "parked", told=told or not projs[pr].get("auto"))
+        if log:  # for `swarm status`. The line above keeps the start of the reason, which `swarm improve` compares
+            e["why"] = steps.excerpt(why)
         if not projs[pr].get("auto"):
             return said.append(f"⏸ {i} is parked: {why[:200]}")
         if infra and e.get("glitches", 0) < 4:
@@ -742,9 +753,9 @@ def tick(st, now=None, dry=False):
         e.setdefault("cards", []).append(e["card"])
         e.update(state="building", attempt=n, started=e.get("started") or int(now), why="")
 
-    def again(pr, i, e, it, why):
+    def again(pr, i, e, it, why, log=False):
         if e["attempt"] >= MAX_ATTEMPTS:
-            return park(pr, i, e, f"two attempts failed. Last: {why}")
+            return park(pr, i, e, f"two attempts failed. Last: {why}", log=log)
         if not e.get("fixing") and e.get("deep") in ("passed", "fixed"):
             del e["deep"]  # a builder writes new code that the reviewer has not seen, so the pull request is read again
         start(pr, i, e, it, why)
@@ -1118,13 +1129,13 @@ def tick(st, now=None, dry=False):
                     if r["ok"]:
                         start(pr, i, e, it, e.pop("feedback", ""))
                     else:
-                        park(pr, i, e, r["why"], infra=True)
+                        park(pr, i, e, r["why"], infra=True, log=True)
                 elif kind == "verify" and e.get("fixing") and r.get("sha") in (e.get("head"), e.get("sha")):
                     park(pr, i, e, "the builder found nothing to change")
                 elif not r["ok"] and r.get("broken") and not e.get("from", "").startswith("main-broken"):
                     # main itself fails, so the builder is not blamed or sent back
                     e["recheck"] = True
-                    park(pr, i, e, r["why"], infra=True)
+                    park(pr, i, e, r["why"], infra=True, log=True)
                     old = st["triggers"].get(f"{pr}/main-broken", {})
                     over = (None, "merged", "set aside", "replaced", "dropped")
                     under_way = old.get("state") in ("new", "planning") or any(
@@ -1158,21 +1169,21 @@ def tick(st, now=None, dry=False):
                     elif r.get("stale") and e.get("stale", 0) < 4:
                         e.update(state="queued", stale=e.get("stale", 0) + 1)
                     elif r.get("stale") or r.get("infra"):
-                        park(pr, i, e, r["why"], infra=True)
+                        park(pr, i, e, r["why"], infra=True, log=True)
                     else:
-                        again(pr, i, e, it, f"{r['why']}\n{r.get('tail', '')}")
+                        again(pr, i, e, it, f"{r['why']}\n{r.get('tail', '')}", log=True)
                 elif not r["ok"]:
                     same = kind == "verify" and r["sha"] == e.get("sha")
                     e["sha"] = r.get("sha", e.get("sha"))
                     if r.get("infra"):
                         e["recheck"] = kind == "verify"
-                        park(pr, i, e, r["why"], infra=True)
+                        park(pr, i, e, r["why"], infra=True, log=True)
                     elif same:
                         park(pr, i, e, f"the second attempt changed nothing. {r['why']}")
                     elif r["why"] == "could not open the pull request":
                         park(pr, i, e, r["why"] + ": " + r["tail"][-200:], infra=True)
                     else:
-                        again(pr, i, e, it, f"{r['why']}\n{r.get('tail', '')}")
+                        again(pr, i, e, it, f"{r['why']}\n{r.get('tail', '')}", log=True)
                 elif kind == "publish":
                     again_for_you = e.pop("fixing", False)
                     # it waited as an open pull request, for checks GitHub had not run or for its review
@@ -1415,11 +1426,17 @@ def tick(st, now=None, dry=False):
         found = items(pr)
         bad = validate(found, p)
         state = lambda i: st["items"].get(f"{pr}/{i}", {}).get("state")  # noqa: E731
-        if sum(state(i) == "pr" for i in found) >= p.get("max_open_prs", 5):
+        n, most = open_prs(st, pr, p, found)
+        if most is None and not st["seen"].get(pr + "-limit"):
+            said.append(
+                f"⚠️ {pr}: max_open_prs must be a number, so nothing new starts there. Correct it in harness.json and run `swarm resume`."
+            )
+        st["seen"][pr + "-limit"] = most is None
+        if most is None:
+            continue
+        if n >= most:
             if not st["seen"].get(pr + "-prs"):
-                said.append(
-                    f"📬 {pr} has {p.get('max_open_prs', 5)} pull requests waiting for you. New work is on hold."
-                )
+                said.append(f"📬 {pr} has {most} pull requests waiting for you. New work is on hold.")
             st["seen"][pr + "-prs"] = True
             continue
         st["seen"][pr + "-prs"] = False
