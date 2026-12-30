@@ -1,6 +1,7 @@
 """Nothing waits for ever: after a crash, a restart or a plan that cannot start. Run: python3 -B tests/test_recovery.py"""
 
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -382,8 +383,7 @@ class Status(without_tests(test_swarm.Auto)):
         self.waiting(0)
         self.item("x")
         self.st["items"]["p/x"].update(state="publishing", waits="docker", why="waiting for Docker to start", pid=0)
-        self.s.docker_ready = lambda *a: False
-        self.assertIn("New work is on hold: Docker is not running, and it is needed for x", self.said())
+        self.assertIn("hold: Docker was not running at the last check, and it is needed for x", self.said())
 
     def test_the_item_that_works_on_the_same_files_is_named(self):
         self.waiting(1)
@@ -392,11 +392,103 @@ class Status(without_tests(test_swarm.Auto)):
         self.item("ready", area=["app/shared/a.txt"])
         self.tick()
         self.assertEqual(self.state("ready"), "approved")
+        self.assertRegex(
+            self.said(), r"\n  ready +approved +waits for open0, whose open pull request changes the same files$"
+        )
+        self.st["items"]["p/open0"].update(state="checking", idle=True)
         self.assertRegex(self.said(), r"\n  ready +approved +waits for open0, which works on the same files$")
+        self.st["items"]["p/open0"].update(state="pr", idle=False)
         self.assertNotIn("on hold", self.said())  # other items of the project still start
         self.item("ready", area=["app/other"])
         self.assertRegex(self.said(), r"\n  ready +approved *$")
         self.goes_on()
+
+    def test_an_item_file_that_cannot_be_read_right_stops_neither_the_report_nor_the_scheduler(self):
+        self.waiting(1)
+        f = self.s.home("p") / "items/open0.json"
+        it = self.s.load(f, {})
+        for state in ("pr", "building"):
+            for bad in (None, [1], "app", {}, 5):
+                with self.subTest((state, bad)):
+                    self.st["items"]["p/open0"].update(state=state, idle=True, card="", polled=int(time.time()))
+                    self.s.save(f, {**it, "area": bad})
+                    said = self.said()
+                    self.assertRegex(said, r"\n  open0 +INVALID +area must list specific paths")
+                    self.assertRegex(said, r"\n  ready +approved +waits for open0, whose item file is not valid")
+                    if state == "pr":
+                        self.tick()
+                        self.assertEqual(self.state("ready"), "approved")  # nobody knows which files it holds
+        self.st["items"]["p/open0"].update(state="pr", polled=int(time.time()))
+        self.s.save(f, it)
+        self.goes_on()
+
+    def test_an_item_that_must_be_merged_first_is_named_before_shared_files(self):
+        self.waiting(1)
+        self.item("ready", area=["app/open0"], blocked_by=["open0"])
+        self.assertRegex(self.said(), r"\n  ready +approved +waits for open0$")
+
+    def builders(self, n):
+        f = self.s.home("p") / "harness.json"
+        self.s.save(f, {**self.s.load(f, {}), "max_builders": n})
+        self.st["seal"] = self.s.seal()
+
+    def test_the_most_items_at_once_is_named(self):
+        self.waiting(0)
+        self.builders(0)
+        self.held(r"0 items are being worked on, and the limit is 0 \(max_builders\)")
+        self.item("x")
+        self.st["items"]["p/x"].update(state="checking", card="c", idle=True)  # it takes no place
+        self.builders(1)
+        self.goes_on()
+        self.assertIn("1 item is being worked on, and the limit is 1 (max_builders)", self.said())
+
+    def test_the_most_items_at_once_must_be_a_number(self):
+        self.waiting(0)
+        self.builders("2")
+        self.assertIn("p: max_builders must be a number", "\n".join(self.tick()))
+        self.assertEqual(self.tick(), [])
+        self.held('max_builders must be a number, and it is "2"')
+        self.builders(2)
+        self.goes_on()
+
+    def test_a_hold_that_another_one_covers_is_not_told_again(self):
+        self.waiting(5)
+        self.assertEqual(sum("waiting for you" in x for x in self.tick()), 1)
+        f = self.s.home("p") / "harness.json"
+        h = self.s.load(f, {})
+        self.item("x")
+        for cover in ("docker", "pause", "reviewer", "limit"):
+            with self.subTest(cover):
+                self.st["items"]["p/x"].update(state="publishing", pid=0, waits="docker" if cover == "docker" else "")
+                self.s.docker_up = lambda: cover != "docker"
+                self.st["hold"]["p"] = time.time() + 3600 if cover == "pause" else 0
+                more = {"reviewer": {"code_review": True}, "limit": {"max_open_prs": "5"}}.get(cover, {})
+                self.s.save(f, {**h, **more})
+                self.st["seal"] = self.s.seal()
+                self.st["items"]["p/x"]["state"] = "publishing" if cover == "docker" else "merged"
+                self.tick()
+                self.assertTrue(self.st["seen"]["p-prs"])
+                self.st["items"]["p/x"].update(state="merged", waits="")
+                self.st["hold"]["p"] = 0
+                self.s.save(f, h)
+                self.st["seal"] = self.s.seal()
+                self.assertEqual([x for x in self.tick() if "waiting for you" in x], [])
+
+    def test_a_computer_that_does_not_answer_holds_up_nobody_else(self):
+        self.waiting(0)
+        self.s.save(self.s.ROOT / "state.json", self.st)
+        (self.s.ROOT / "measure.sh").write_text(f"touch '{self.d}/began'\nexec sleep 60\n")
+        began = time.time()
+        r = subprocess.Popen([sys.executable, "-B", str(test_swarm.SRC), "status"], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(r.stdout.close)
+        self.addCleanup(r.kill)
+        while not (self.d / "began").exists() and r.poll() is None:
+            time.sleep(0.02)
+        with open(self.s.ROOT / "state.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # the scheduler and the owner's other commands go on
+        said = r.communicate(timeout=50)[0]
+        self.assertLess(time.time() - began, 40)
+        self.assertIn("New work is on hold: this computer cannot be measured: timed out after 5s", said)
 
     def test_all_reasons_are_named_together(self):
         self.waiting(5)

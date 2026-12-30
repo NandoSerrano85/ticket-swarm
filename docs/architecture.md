@@ -105,11 +105,11 @@ Projects share the slots. The one with the least running goes first, then the on
 
 Under a project it names what holds up that one:
 
-- a pause, after five failed items in a row or for a review that GitHub requires;
-- Docker is off and an item needs it;
+- a pause: a day after five failed items in a row or for a review that GitHub requires, an hour when planning could not start;
+- Docker was off at the last check and an item needs it;
 - the code reviewer is wanted and not installed;
-- [`max_open_prs`](configuration.md) is reached, or is not a number.
+- [`max_open_prs` or `max_builders`](configuration.md) is reached, or is not a number.
 
-The scheduler asks the same functions, so the report cannot say something else. An approved item says itself what it waits for: an item that must be merged first, or one that works on the same files. If it says nothing and nothing is on hold, it waits for a free place. A usage limit, a failed login and a scheduler that is off are on the first lines, as before.
+The scheduler asks the same functions, so both follow the same rules. The report measures the computer when you ask, for at most 5 seconds. An approved item says itself what it waits for: an item that must be merged first, or one that holds the same files. An item whose file has an `area` that is not a list of paths holds all files of its repo until you correct it. If it says nothing and nothing is on hold, it waits for a free place. A usage limit, a failed login and a scheduler that is off are on the first lines, as before.
 
 Why it is built this way: [research.md](research.md).

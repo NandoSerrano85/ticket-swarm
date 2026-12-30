@@ -26,7 +26,7 @@ Each project lives in `~/.hermes/swarm/projects/<name>/`. After changing a file 
 | `pr_review` | `true`: the same bot [reads each open pull request in depth](#a-review-of-the-open-pull-request), and a builder fixes what it finds there. Off if not set |
 | `merge` | `squash`, `merge` or `rebase` |
 | `ignore_unpaid_checks` | `true`: with `"review": false`, the swarm merges although GitHub [did not run a check because of billing](#checks-that-github-did-not-run). Off if not set |
-| `max_builders` | most items at once for this project (4 if not set). `swarm parallel <n>` sets the most for all projects together |
+| `max_builders` | most items at once for this project (4 if not set). If this is not a number, nothing new starts there, and you are told. `swarm parallel <n>` sets the most for all projects together |
 | `max_open_prs` | while this many of its pull requests are waiting, the project starts nothing new (5 if not set). One that is being fixed or merged does not count. If this is not a number, nothing new starts either. You are told when it happens, and `swarm status` says so for as long as it lasts |
 | `local` | `true` for a repo with a plain git remote and no GitHub. It is merged automatically |
 | `security_audit` | weekly audit by the officer |
