@@ -3,7 +3,7 @@
 // sideways scrolling, load speed and layout jumps, on phone, tablet and desktop. Run by frontend.py, never edited by bots.
 // Settings arrive as JSON in UI_CHECK. Playwright and axe-core come from the project being checked.
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
@@ -308,10 +308,10 @@ async function look(tab, label) {
 async function speed(page, label) {
   const first = await measure(page);
   if (!first) return say(label, "slow phone", "slow", "did not finish loading within 60 seconds");
-  // Chrome slows a tab by keeping its processor busy, so a tab that has to share its processor stalls: on GitHub's
-  // macOS runner, which reported three cores, with four checks at once, one run in 40 of a page with 1 KB of script
-  // was blocked for over 200 ms. A project whose checks run on a busy machine can ask for a second measure of a page
-  // that blocks for too long. Then the measure with less blocking counts, with all of its figures.
+  // Chrome slows a tab by keeping its processor busy, so a tab that has to share its processor stalls. The cure
+  // is fewer checks at once than the machine has processors; docs/frontend.md has what was counted. A project that
+  // cannot have that can ask for a second measure of a page that blocks for too long. Then the measure with less
+  // blocking counts, with all of its figures.
   const again = budget.blocking_twice === true && first.block > budget.blocking_ms;
   const second = again ? await measure(page) : null;
   const m = second && second.block < first.block ? second : first;
@@ -360,8 +360,6 @@ async function measure(page) {
     }
   }
   if (!runs.length) return null;
-  // TEMPORARY, removed before this pull request can merge: every run of a measure, for the job that counts stalls
-  if (existsSync("/tmp/ui-trace.jsonl")) appendFileSync("/tmp/ui-trace.jsonl", JSON.stringify({ page: page.path, block: runs.map((r) => Math.round(r.block)), lcp: runs.map((r) => Math.round(r.lcp)) }) + "\n");
   const mid = (k) => runs.map((r) => r[k]).sort((a, b) => a - b)[Math.floor(runs.length / 2)];
   return { lcp: Math.round(mid("lcp")), cls: +mid("cls").toFixed(3), block: Math.round(mid("block")), js: Math.round(mid("js")) };
 }

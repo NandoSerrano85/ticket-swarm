@@ -28,24 +28,38 @@ Every page is opened at 360, 768 and 1440 px.
 
 The slow phone is a 4x slower processor on a slow connection, and the middle of three runs counts. Content that arrives late, such as data the page fetches, counts as main content. These are lab numbers. They catch mistakes early, but only measurements from real visitors show what people get.
 
-**A page that is over a time limit is measured a second time.** The lower of the two figures counts, for main content and for blocking each. The check says when it did this, with the figures of the first time. The reason is the slow processor. Chrome makes it by keeping the tab's own processor busy most of the time, so a tab that has to share its processor stalls ([source](research.md#frontend-work)). That only ever adds time. It was measured on GitHub's macOS runner, which reported three cores, while four checks ran at once, on a page with 1 KB of script that blocks for 0 ms:
+**The slow phone needs a processor to itself.** Chrome makes the slow processor by keeping the tab's own processor busy most of the time, so a tab that has to share its processor stalls ([source](research.md#frontend-work)). That adds time, so a good page can be called slow. So run fewer checks at once than the computer has processors.
+
+This was counted on GitHub's macOS runner, which reported three cores. The test that proves the [checker's exam on screens](exams.md#test-the-checker-on-screens) ran five times for each row. One run of that test makes 100 measures of three runs each, and with one check at once no run was blocked for more than 84 ms.
+
+| Checks at once | Tests that failed | Runs | Blocked for over 200 ms | Longest block | Slowest main content | Time for the test |
+|---|---|---|---|---|---|---|
+| 1 | 0 of 5 | 1500 | 0 | 84 ms | 1000 ms | 19 minutes |
+| 2 | 0 of 5 | 1500 | 0 | 148 ms | 1244 ms | 10 minutes |
+| 3 | 0 of 5 | 1500 | 3 | 344 ms | 1460 ms | 7 minutes |
+| 4 | 1 of 5 | 1500 | 4 | 463 ms | 2164 ms | 5 minutes |
+
+A measure is the middle of three runs, so two bad runs out of three send a good page back. That is the one failure in the table. With four at once it also happened in 2 of 30 earlier runs of the same test. Five runs in a row without a failure do not prove much by themselves. The longest block says more: it grows with every check that is added.
+
+The slowing itself is the cause. A page with 1 KB of script that blocks for 0 ms was measured beside the test, with four checks at once:
 
 | | Runs | With a stall of over 50 ms | Blocked for over 200 ms |
 |---|---|---|---|
 | Slowed down four times | 623 | 148 | 15 |
 | Not slowed down | 267 | 2 | 0 |
 
-The worst run was blocked for 996 ms. One measure is the middle of three runs, so two bad runs out of three send a good page back. That happened in 2 of 30 runs of the test that proves the [checker's exam on screens](exams.md#test-the-checker-on-screens).
+**The tests here keep a processor free.** The number of checks at once is one less than the number of processors, and four at most. On that runner that is two.
 
-With the second measure, that test ran 20 more times on the same kind of runner and passed each time. Twenty passes alone could be luck. So the same page was measured 940 times beside those runs: 2 measures were over the limit, and the measure straight after each was not.
+**Swarm does not count the checks in real work.** A bot runs the check while it builds, beside the other bots and their tests. If good pages come back for blocking on your computer, run fewer bots at once, or ask for a second measure.
 
-What this costs, and what is not known:
+**The second measure is a setting, and it is off unless you turn it on.** With `"blocking_twice": true` under `budget`, a page that blocks for too long is measured a second time. The measure with less blocking counts, with all of its figures. The check says when it did this, and how long the page blocked the other time. What this costs, and what is not known:
 
-- **A page that is over a limit only some of the time gets through more often than before.** A page that is over the same limit both times is rejected as before. A page that is over one limit the first time and another the second time passes.
-- **A page that is over a limit takes twice as long to measure.** So there is no second measure once half of the check's `minutes` are used, and the check says so.
-- **Only blocking was measured.** Main content gets the same rule because a stall delays it too, but no page here came near that limit, so nobody saw it happen.
-- **The lower figure is not always the truer one.** A run reads too low when late content or a script fails to arrive. The middle of three runs guards against one such run, not against two.
-- **Not measured:** more load than four checks on three cores, and real work on your computer, where bots run tests beside the check.
+- **A page that blocks for too long only some of the time gets through more often.** A page that blocks for too long both times is rejected as before.
+- **Such a page takes twice as long to measure.**
+- **Only blocking brings a second measure.** Load delays main content too: the slowest run in the table took 2164 ms with four checks at once and 1000 ms with one. But 2500 ms are allowed, and no measure was over that.
+- **The measure with less blocking is not always the truer one.** A run reads too low when a script fails to arrive. The middle of three runs guards against one such run, not against two.
+- **The setting in this form was not tried under load.** Its tests use a page that stalls on purpose. An earlier form, which took the lower figure of each kind, ran the test above 20 times with four checks at once and passed each time. Beside those runs the 1 KB page was measured 940 times: 2 measures were over the limit, and the measure straight after each was not.
+- **Not measured:** more than four checks at once, other computers under this test, and real work on your computer.
 
 ## What it points out
 
@@ -105,7 +119,7 @@ You only need this for an app that code cannot start, or to be stricter. Put it 
 | `modules` | folder whose `node_modules` holds `playwright` and `axe-core` |
 | `build`, `start` | how to run the real build. `{port}` is filled in. They run without secrets |
 | `pages` | what to open on every change. Work items can add their own |
-| `budget` | changes the limits: `lcp_ms`, `cls`, `blocking_ms`, `js_kb` |
+| `budget` | changes the limits: `lcp_ms`, `cls`, `blocking_ms`, `js_kb`. `"blocking_twice": true` measures a page that blocks for too long [a second time](#what-the-browser-check-rejects) |
 | `strict` | `true` rejects every problem, and is the default here. `"new"` rejects only problems the change caused or made worse. `false` reports problems to the checker instead of rejecting |
 | `browser` | path to Chrome, if Playwright's own is not installed |
 | `minutes`, `wait` | time limit for the check (10 minutes), and for the app to start (120 seconds) |

@@ -1,6 +1,7 @@
 """Exams for the bots: real tasks, hidden tests, graded by code. No model decides a grade.
 
   swarm exam check <set> [task]                     prove each task is fair, with no AI
+  swarm exam check <set> [task] --why               the same, and for an unfair task it adds what the hidden tests said
   swarm exam demo                                   owner only; adds a sample project with ten fair tasks, to try the exams with
   swarm exam demo checker                           the same for the checker: 20 changes with one planted fault and 20 good ones
   swarm exam demo planner                           the same for the planner: 12 batches of requests

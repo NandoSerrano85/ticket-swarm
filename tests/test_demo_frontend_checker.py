@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_demo_frontend import BROWSER, ROOT, SETS, Frontend  # noqa: E402
+from test_demo_frontend import BROWSER, ROOT, SETS, Frontend, at_once  # noqa: E402
 from test_swarm import run  # noqa: E402
 
 BUILD, OURS = ROOT / "evals/demo-frontend", ROOT / "evals/demo-frontend-checker"
@@ -525,7 +525,7 @@ class Browser(Screens):
 
     def test_every_fault_is_real_unseen_by_the_browser_check_and_every_good_change_is_good(self):
         ts = self.tasks()
-        with ThreadPoolExecutor(int(os.environ.get("CHASE_WORKERS", 4))) as pool:  # TEMPORARY, for the job that counts
+        with ThreadPoolExecutor(at_once()) as pool:
             got = dict(zip(ts, pool.map(lambda t: self.x.fair(self.s, t, True), ts.values())))
         self.maxDiff = None  # a failure must say which change and what the browser check found
         self.assertEqual(got, dict.fromkeys(ts, ""))
