@@ -627,6 +627,11 @@ def record(project, i, e, result, told=False):
         )
 
 
+def open_prs(st, pr, p, found):
+    """How many of a project's pull requests are open, and at how many nothing new starts."""
+    return sum(st["items"].get(f"{pr}/{i}", {}).get("state") == "pr" for i in found), p.get("max_open_prs", 5)
+
+
 def tick(st, now=None, dry=False):
     now = now or time.time()
     said = []
@@ -1415,11 +1420,10 @@ def tick(st, now=None, dry=False):
         found = items(pr)
         bad = validate(found, p)
         state = lambda i: st["items"].get(f"{pr}/{i}", {}).get("state")  # noqa: E731
-        if sum(state(i) == "pr" for i in found) >= p.get("max_open_prs", 5):
+        n, most = open_prs(st, pr, p, found)
+        if n >= most:
             if not st["seen"].get(pr + "-prs"):
-                said.append(
-                    f"📬 {pr} has {p.get('max_open_prs', 5)} pull requests waiting for you. New work is on hold."
-                )
+                said.append(f"📬 {pr} has {most} pull requests waiting for you. New work is on hold.")
             st["seen"][pr + "-prs"] = True
             continue
         st["seen"][pr + "-prs"] = False
