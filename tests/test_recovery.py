@@ -246,6 +246,78 @@ class Waiting(without_tests(test_swarm.Auto)):
         self.assertIn("2 items wait for it: x, z", self.st["digest"][-1])
 
 
+class Status(without_tests(test_swarm.Auto)):
+    """`swarm status` says why nothing new starts, and one item takes one line."""
+
+    def waiting(self, n):
+        """n pull requests wait for the owner, and one more item is ready."""
+        for i in range(n):
+            self.item(f"open{i}")
+            self.st["items"][f"p/open{i}"].update(state="pr", url=f"https://x/{i}", polled=int(time.time()))
+        self.item("ready")
+
+    def said(self):
+        return self.s.reports.status(self.s, self.st)
+
+    def limit(self, n):
+        f = self.s.home("p") / "harness.json"
+        self.s.save(f, {**self.s.load(f, {}), "max_open_prs": n})
+        self.st["seal"] = self.s.seal()  # the owner changed it and ran `swarm resume`
+
+    def test_it_says_that_open_pull_requests_hold_up_new_work(self):
+        self.waiting(5)
+        self.tick()
+        self.assertEqual(self.state("ready"), "approved")  # this is what it has to explain
+        self.assertRegex(self.said(), r"\n  New work is on hold: 5 pull requests are open, and the limit is 5\b")
+
+    def test_it_says_nothing_while_work_still_starts(self):
+        self.waiting(4)
+        self.assertNotIn("on hold", self.said())
+        self.tick()
+        self.assertEqual(self.state("ready"), "building")
+        self.assertNotIn("on hold", self.said())
+
+    def test_the_projects_own_limit_counts(self):
+        self.waiting(2)
+        self.limit(2)
+        self.tick()
+        self.assertEqual(self.state("ready"), "approved")
+        self.assertIn("2 pull requests are open, and the limit is 2", self.said())
+        self.limit(1)
+        self.assertIn("2 pull requests are open, and the limit is 1", self.said())
+        self.limit(3)
+        self.assertNotIn("on hold", self.said())
+        self.tick()
+        self.assertEqual(self.state("ready"), "building")
+
+    def line(self, why):
+        self.item("x")
+        self.st["items"]["p/x"].update(state="set aside", why=why)
+        lines = self.said().splitlines()
+        at = next(n for n, x in enumerate(lines) if x.startswith("  x "))
+        self.assertEqual(len(lines), at + 1, lines)  # nothing spills onto a line of its own
+        return lines[at].split("set aside", 1)[1].strip()
+
+    def test_a_reason_is_one_line_with_the_first_line_that_names_an_error(self):
+        why = "two attempts failed. Last: the gate failed\nchecking 3 files\n\n   a.test.ts (3 tests | 3 failed)  15ms\n  at b\n"
+        self.assertEqual(
+            self.line(why), "two attempts failed. Last: the gate failed · a.test.ts (3 tests | 3 failed) 15ms"
+        )
+
+    def test_when_no_line_names_an_error_it_goes_on_with_what_follows(self):
+        self.assertEqual(
+            self.line("the gate stopped\nRead it with:\n  gh pr checks 7"),
+            "the gate stopped · Read it with: gh pr checks 7",
+        )
+        self.assertEqual(self.line("\nit said nothing\n"), "it said nothing")
+
+    def test_a_long_reason_shows_that_it_was_cut(self):
+        said = self.line("word " * 100)
+        self.assertTrue(said.endswith("…"), said)
+        self.assertLessEqual(len(said), 110)
+        self.assertEqual(self.line("a" * 110), "a" * 110)
+
+
 class Beside(without_tests(test_swarm.Exam)):
     """An exam and real work would spoil each other. But work that is over must not stop exams for ever."""
 

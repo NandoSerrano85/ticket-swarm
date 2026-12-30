@@ -364,6 +364,15 @@ def held_up(sw, st, project, i):
     return f". {n} item{'s wait' if n > 1 else ' waits'} for it: {', '.join(sorted(stuck))}" if n else ""
 
 
+def one_line(text, n=110):
+    """A reason on one line of at most n letters: its first line, then the first one after it that names an
+    error, or all that follows when none does."""
+    first, *rest = [" ".join(x.split()) for x in text.splitlines() if x.strip()] or [""]
+    named = [x for x in rest if re.search(r"error|fail|assert|panic|exception", x, re.I)][:1]
+    out = " · ".join(x for x in (first, " ".join(named or rest)) if x)
+    return out if len(out) <= n else out[: n - 1].rstrip() + "…"
+
+
 def status(sw, st):
     lines = [f"Scheduler: {'on' if st['enabled'] else 'off'} · up to {st['ceiling']} items at once"]
     if st["quota_until"] > time.time():
@@ -372,8 +381,8 @@ def status(sw, st):
             f"{time.strftime('%H:%M', time.localtime(st['quota_until']))}"
         )
     for pr in sw.projects():
-        found = sw.items(pr)
-        bad = sw.validate(found, sw.projects()[pr])
+        found, p = sw.items(pr), sw.projects()[pr]
+        bad = sw.validate(found, p)
         t = [x["state"] for k, x in st["triggers"].items() if k.startswith(pr + "/")]
         lines.append(
             f"\n{pr}: {len(found)} planned"
@@ -392,6 +401,9 @@ def status(sw, st):
             lines += [f"    {n} held up by {b}" for b, n in k["blockers"]]
         if st["hold"].get(pr, 0) > time.time():
             lines.append(f"  Paused until {time.strftime('%a %H:%M', time.localtime(st['hold'][pr]))}")
+        n, most = sw.open_prs(st, pr, p, found)
+        if n >= most:
+            lines.append(f"  New work is on hold: {n} pull requests are open, and the limit is {most} (max_open_prs)")
         for i in found:
             e = st["items"].get(f"{pr}/{i}", {})
             note = bad.get(i) or e.get("why") or e.get("url") or ""
@@ -400,5 +412,7 @@ def status(sw, st):
                 late = [b for b in found[i]["blocked_by"] if not sw.settled(st, pr, b)]
                 late = [f"{b}, which was {over(b)}" if over(b) in ("set aside", "dropped") else b for b in late]
                 note = "waits for " + "; ".join(late) if late else ""
-            lines.append(f"  {i:<16} {'INVALID' if i in bad else e.get('state', 'needs approval'):<15} {note[:110]}")
+            lines.append(
+                f"  {i:<16} {'INVALID' if i in bad else e.get('state', 'needs approval'):<15} {one_line(note)}"
+            )
     return "\n".join(lines)
