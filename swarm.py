@@ -344,8 +344,10 @@ def validate(found, p=None):
 
 
 # ---------- machine ----------
-def probe():
-    r = sh(["bash", str(ROOT / "measure.sh")])
+def probe(timeout=120):
+    r = sh(["bash", str(ROOT / "measure.sh")], timeout=timeout)
+    if not r.stdout.strip():
+        raise OSError(r.stderr.strip()[-200:] or "measure.sh said nothing")
     return json.loads(r.stdout)
 
 
@@ -646,37 +648,44 @@ def holds(st, pr, p, found, now):
         out.append(("paused", f"paused until {time.strftime('%a %H:%M', time.localtime(st['hold'][pr]))}"))
     waits = [k.split("/", 1)[1] for k, e in st["items"].items() if e.get("waits") and k.startswith(pr + "/")]
     if waits:
-        out.append(("docker", f"Docker is not running, and it is needed for {', '.join(waits)}"))
+        out.append(("docker", f"Docker was not running at the last check, and it is needed for {', '.join(waits)}"))
     if review.wanted(p) and not review.ready(sys.modules[__name__]):
         out.append(("reviewer", "the code reviewer is not installed (`python3 install.py --add-reviewer`)"))
-    most = p.get("max_open_prs", 5)
+    most, builders = p.get("max_open_prs", 5), p.get("max_builders", 4)
+    known = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)  # noqa: E731
+    out += [
+        ("limit", f"{key} must be a number, and it is {json.dumps(x)}")
+        for key, x in (("max_open_prs", most), ("max_builders", builders))
+        if not known(x)
+    ]
     n = sum(st["items"].get(f"{pr}/{i}", {}).get("state") == "pr" for i in found)
-    if isinstance(most, bool) or not isinstance(most, (int, float)):
-        out.append(("limit", f"max_open_prs must be a number, and it is {json.dumps(most)}"))
-    elif n >= most:
-        out.append(
-            (
-                "prs",
-                f"{n} pull requests are waiting, not counting any that are being fixed or merged. "
-                f"The limit is {most} (max_open_prs)",
-            )
-        )
+    if known(most) and n >= most:
+        why = f"{n} pull requests are waiting, not counting any that are being fixed or merged. The limit is {most} (max_open_prs)"
+        out.append(("prs", why))
+    n = sum(at_work(e) for k, e in st["items"].items() if k.startswith(pr + "/"))
+    if known(builders) and n >= builders:
+        what = "1 item is" if n == 1 else f"{n} items are"
+        out.append(("builders", f"{what} being worked on, and the limit is {builders} (max_builders)"))
     return out
+
+
+def at_work(e):
+    """This item takes one of the places. One that waits for Docker or for a bot that is not installed takes none."""
+    return e["state"] in ACTIVE and not e.get("waits") and not e.get("idle")
 
 
 def in_its_way(st, pr, found, i):
     """The items that hold files this one wants to change. An open pull request still holds its files, so later work cannot
-    collide with it."""
-    held = {
-        k.split("/", 1)[1]: found.get(k.split("/", 1)[1], {})
-        for k, e in st["items"].items()
-        if e["state"] in HOLDING and k.startswith(pr + "/")
-    }
-    return [
-        k
-        for k, h in held.items()
-        if h.get("repo") == found[i].get("repo") and overlaps(found[i]["area"], h.get("area", []))
-    ]
+    collide with it. If its file does not list them in the right way, it could hold any."""
+    out = []
+    for k, e in st["items"].items():
+        h = found.get(k[len(pr) + 1 :]) if k.startswith(pr + "/") and e["state"] in HOLDING else None
+        if h and h.get("repo") == found[i].get("repo"):
+            area = h.get("area", [])
+            words = isinstance(area, list) and all(isinstance(x, str) for x in area)
+            if not words or overlaps(found[i]["area"], area):
+                out.append(k[len(pr) + 1 :])
+    return out
 
 
 def tick(st, now=None, dry=False):
@@ -1443,11 +1452,7 @@ def tick(st, now=None, dry=False):
     if m["disk_free_gb"] < 10 and not st["seen"].get("disk"):
         said.append(f"💾 Only {m['disk_free_gb']} GB of disk is free. No new work will start until there is 10 GB.")
     st["seen"]["disk"] = m["disk_free_gb"] < 10
-    busy = {
-        k: e
-        for k, e in st["items"].items()
-        if e["state"] in ACTIVE and not e.get("waits") and not e.get("idle") and k.split("/")[0] in projs
-    }
+    busy = {k: e for k, e in st["items"].items() if at_work(e) and k.split("/")[0] in projs}
     if not dry:
         said += officer.step(sys.modules[__name__], st, now, len(busy) < slots(m, st, 4))
         said += intake.step(sys.modules[__name__], st, now, slots(m, st, 4) > 0)
@@ -1458,18 +1463,17 @@ def tick(st, now=None, dry=False):
     news = {
         "reviewer": "👀 {} wants a code review, but the reviewer is not installed. New work is on hold. In your clone of "
         "ticket-swarm, run `git pull` and `python3 install.py --add-reviewer`, then `hermes gateway restart`.",
-        "limit": "⚠️ {}: max_open_prs must be a number, so nothing new starts there. Correct it in harness.json and run "
-        "`swarm resume`.",
-        "prs": "📬 {} has {} pull requests waiting for you. New work is on hold.",
+        "limit": "⚠️ {}: {why}, so nothing new starts there. Correct it in harness.json and run `swarm resume`.",
+        "prs": "📬 {} has {most} pull requests waiting for you. New work is on hold.",
     }
     for pr, p in projs.items():
         found = items(pr)
-        why = next((kind for kind, _ in holds(st, pr, p, found, now)), "")
+        why, words = next(iter(holds(st, pr, p, found, now)), ("", ""))
         if why in ("paused", "docker"):  # the owner was told when it began
             continue
         for kind, text in news.items():  # in the order of holds(), so all before this one are over
             if kind == why and not st["seen"].get(f"{pr}-{kind}"):
-                said.append(text.format(pr, p.get("max_open_prs", 5)))
+                said.append(text.format(pr, why=words, most=p.get("max_open_prs", 5)))
             st["seen"][f"{pr}-{kind}"] = kind == why
             if kind == why:
                 break
@@ -1701,7 +1705,8 @@ def main(a):
             cleanup.sweep(sys.modules[__name__], st)
         return save(ROOT / "state.json", st)
     if cmd == "status":
-        return print(reports.status(sys.modules[__name__], st))
+        lock.close()  # it changes nothing, and measuring can take a while
+        return print(reports.status(sys.modules[__name__], st, lambda: probe(5)))
     if cmd == "tick":
         dry = "--dry-run" in a
         if dry:

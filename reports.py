@@ -379,24 +379,24 @@ def one_line(text, n=110):
     return cut(first + (" … " if gap else " · ") + " ".join("…" if x == "..." else x for x in rest), n)
 
 
-def no_start(sw):
+def no_start(sw, measure):
     """Every reason why no project starts anything new. A usage limit has a line of its own."""
     out = ["an exam is running"] if sw.exam.running(sw) else []
     try:
-        why = sw.no_room(sw.probe())
+        why = sw.no_room(measure())
     except (ValueError, KeyError, OSError) as x:  # the same as in the scheduler
         why = "this computer cannot be measured: " + one_line(str(x))
     return out + [why] * bool(why)
 
 
-def status(sw, st):
+def status(sw, st, measure=None):
     lines = [f"Scheduler: {'on' if st['enabled'] else 'off'} · up to {st['ceiling']} items at once"]
     if st["quota_until"] > time.time():
         lines.append(
             f"{'Paused because the model login failed. Next try' if st['pause'] == 'login' else 'Paused for a usage limit until'} "
             f"{time.strftime('%H:%M', time.localtime(st['quota_until']))}"
         )
-    lines += [f"New work is on hold: {why}" for why in no_start(sw)]
+    lines += [f"New work is on hold: {why}" for why in no_start(sw, measure or sw.probe)]
     for pr in sw.projects():
         found, p = sw.items(pr), sw.projects()[pr]
         bad = sw.validate(found, p)
@@ -425,8 +425,16 @@ def status(sw, st):
                 late = [b for b in found[i]["blocked_by"] if not sw.settled(st, pr, b)]
                 late = [f"{b}, which was {over(b)}" if over(b) in ("set aside", "dropped") else b for b in late]
                 note = "waits for " + "; ".join(late) if late else ""
-                if not late and i not in bad and (way := sw.in_its_way(st, pr, found, i)):
-                    note = f"waits for {', '.join(way)}, which work{'s' if len(way) == 1 else ''} on the same files"
+                if not late and i not in bad:
+                    does = lambda k: (  # noqa: E731
+                        "whose item file is not valid"
+                        if k in bad
+                        else "whose open pull request changes the same files"
+                        if over(k) == "pr"
+                        else "which works on the same files"
+                    )
+                    way = [f"{k}, {does(k)}" for k in sw.in_its_way(st, pr, found, i)]
+                    note = "waits for " + "; ".join(way) if way else ""
             lines.append(
                 f"  {i:<16} {'INVALID' if i in bad else e.get('state', 'needs approval'):<15} {one_line(note)}"
             )
