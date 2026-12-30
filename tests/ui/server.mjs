@@ -7,9 +7,9 @@ let speedRuns = 0;
 // and a measure is three such tabs. In them the page hangs for 400 ms, or its main content arrives late:
 //   /stalls          hangs in the first measure only
 //   /stalls?always   hangs in every measure
-//   /stalls?swap     is late in the first measure and hangs from the second on
+//   /stalls?late     is late in every measure
+//   /stalls?swap     hangs in the first measure and is late from the second on
 //   /stalls?gone     hangs in the first measure and does not answer after it
-//   /stalls?wait&always   hangs in every measure and takes 6 seconds to answer
 const STALLS = `<script>
   if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
     // room for the late content from the start, so that nothing jumps when it arrives
@@ -23,13 +23,13 @@ const STALLS = `<script>
 </script>`;
 const tick = (url) => {
   const first = ++speedRuns <= 3;
-  if (url.endsWith("?swap")) return first ? "late" : "hang";
-  return first || url.endsWith("always") ? "hang" : "no";
+  if (url.endsWith("?late")) return "late";
+  if (url.endsWith("?swap")) return first ? "hang" : "late";
+  return first || url.endsWith("?always") ? "hang" : "no";
 };
 const stalls = (q, r) => {
   if (q.url.endsWith("?gone") && speedRuns >= 3) return q.socket.destroy();
-  const page = readFileSync(new URL("good.html", here), "utf8").replace("</body>", STALLS + "</body>");
-  setTimeout(() => r.writeHead(200, { "content-type": "text/html" }).end(page), q.url.includes("?wait") ? 6000 : 0);
+  r.writeHead(200, { "content-type": "text/html" }).end(readFileSync(new URL("good.html", here), "utf8").replace("</body>", STALLS + "</body>"));
 };
 createServer((q, r) => {
   if (q.url.startsWith("/tick")) return r.writeHead(200).end(tick(q.url));
