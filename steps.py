@@ -48,6 +48,33 @@ def shorten(text, n=3000):
     return "\n".join(dict.fromkeys(named))[: n // 2] + "\n...\n" + end
 
 
+BAD = re.compile(
+    r"error|fail|assert|panic|exception|fatal|killed|timed out|timeout|segmentation fault|out of memory"
+    r"|not found|\beconn\w+|\benoent\b|\beacces\b|\bexit(ed with)? (code|status) [1-9]|^\s*not ok\b",
+    re.I,
+)
+FINE = re.compile(  # a test that passed or its name, a count of zero, a path, and a way to fail that somebody chose
+    r"^\s*(✓|✔|√|ok\b|PASS\b|# Subtest:).*|^.*\.\.\. ok$|\btest_\w+|\b(0|no) (errors?|fail\w*|assert\w*|exceptions?)|\b(errors?|fail\w*)[:=] ?0\b"
+    r"|\S*/\S*|\bfail-(open|closed|safe|fast)\b",
+    re.I,
+)
+
+
+def names_error(line):
+    """A search for words, so it can be wrong. It only chooses what the owner reads first and decides nothing."""
+    return bool(BAD.search(FINE.sub("", line)))
+
+
+def excerpt(why, n=600):
+    """What is kept of a reason that ends with the output of a command: its first line, then all from the first line
+    that names an error. A line of three dots says that lines between them were left out."""
+    first, *rest = [x for x in re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", why).splitlines() if x.strip()] or [""]
+    at = next((k for k, x in enumerate(rest) if names_error(x)), None)
+    if at is None:
+        return why[:n]
+    return "\n".join([first[: n // 2], *(["..."] if at else []), *rest[at:]])[:n]
+
+
 def needs(sw, r):
     """What this machine was missing, when that is why a command failed. Else nothing."""
     return "docker" if sw.docker_off(r.stdout + r.stderr) else ""
