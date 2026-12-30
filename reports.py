@@ -380,23 +380,28 @@ def one_line(text, n=110):
 
 
 def no_start(sw, measure):
-    """Every reason why no project starts anything new. A usage limit has a line of its own."""
-    out = ["an exam is running"] if sw.exam.running(sw) else []
+    """A line for every reason why no project starts anything new. A usage limit has a line of its own."""
+    out = ["New work is on hold: an exam is running"] if sw.exam.running(sw) else []
     try:
         why = sw.no_room(measure())
+    except TimeoutError:
+        out.append(
+            "New work may be on hold: this computer could not be measured in 5 seconds. The scheduler waits up to 120, so it may still go on"
+        )
+        return out
     except (ValueError, KeyError, OSError) as x:  # the same as in the scheduler
         why = "this computer cannot be measured: " + one_line(str(x))
-    return out + [why] * bool(why)
+    return out + [f"New work is on hold: {why}"] * bool(why)
 
 
-def status(sw, st, measure=None):
+def status(sw, st, room=None):
     lines = [f"Scheduler: {'on' if st['enabled'] else 'off'} · up to {st['ceiling']} items at once"]
     if st["quota_until"] > time.time():
         lines.append(
             f"{'Paused because the model login failed. Next try' if st['pause'] == 'login' else 'Paused for a usage limit until'} "
             f"{time.strftime('%H:%M', time.localtime(st['quota_until']))}"
         )
-    lines += [f"New work is on hold: {why}" for why in no_start(sw, measure or sw.probe)]
+    lines += no_start(sw, sw.probe) if room is None else room
     for pr in sw.projects():
         found, p = sw.items(pr), sw.projects()[pr]
         bad = sw.validate(found, p)
@@ -427,7 +432,9 @@ def status(sw, st, measure=None):
                 note = "waits for " + "; ".join(late) if late else ""
                 if not late and i not in bad:
                     does = lambda k: (  # noqa: E731
-                        "whose item file is not valid"
+                        "whose item file is gone"
+                        if k not in found
+                        else "whose item file is not valid"
                         if k in bad
                         else "whose open pull request changes the same files"
                         if over(k) == "pr"

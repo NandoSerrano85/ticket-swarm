@@ -290,6 +290,12 @@ def settled(st, project, i, seen=()):
     return e.get("state") == "merged"
 
 
+def paths(area):
+    """True for a list of specific paths."""
+    known = isinstance(area, list) and area and all(isinstance(a, str) for a in area)
+    return bool(known) and not any(a.strip("/. ") == "" or ".." in a.split("/") for a in area)
+
+
 def validate(found, p=None):
     """Return {id: problem}. An item with a problem never starts."""
     many = (p or {}).get("repos")
@@ -308,11 +314,7 @@ def validate(found, p=None):
             bad[i] = "proof must be a command"
         elif not isinstance(it["goal"], str) or not it["goal"].strip():
             bad[i] = "goal must be a sentence"
-        elif (
-            not words(it["area"])
-            or not it["area"]
-            or any(a.strip("/. ") == "" or ".." in a.split("/") for a in it["area"])
-        ):
+        elif not paths(it["area"]):
             bad[i] = "area must list specific paths"
         elif not words(it["blocked_by"]):
             bad[i] = "blocked_by must be a list of item ids"
@@ -346,6 +348,8 @@ def validate(found, p=None):
 # ---------- machine ----------
 def probe(timeout=120):
     r = sh(["bash", str(ROOT / "measure.sh")], timeout=timeout)
+    if r.returncode == 124:
+        raise TimeoutError(r.stderr)
     if not r.stdout.strip():
         raise OSError(r.stderr.strip()[-200:] or "measure.sh said nothing")
     return json.loads(r.stdout)
@@ -652,7 +656,7 @@ def holds(st, pr, p, found, now):
     if review.wanted(p) and not review.ready(sys.modules[__name__]):
         out.append(("reviewer", "the code reviewer is not installed (`python3 install.py --add-reviewer`)"))
     most, builders = p.get("max_open_prs", 5), p.get("max_builders", 4)
-    known = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)  # noqa: E731
+    known = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool) and x == x  # noqa: E731  (NaN is no number)
     out += [
         ("limit", f"{key} must be a number, and it is {json.dumps(x)}")
         for key, x in (("max_open_prs", most), ("max_builders", builders))
@@ -676,15 +680,19 @@ def at_work(e):
 
 def in_its_way(st, pr, found, i):
     """The items that hold files this one wants to change. An open pull request still holds its files, so later work cannot
-    collide with it. If its file does not list them in the right way, it could hold any."""
+    collide with it. If its file does not say which files those are, it could hold any."""
     out = []
     for k, e in st["items"].items():
-        h = found.get(k[len(pr) + 1 :]) if k.startswith(pr + "/") and e["state"] in HOLDING else None
-        if h and h.get("repo") == found[i].get("repo"):
-            area = h.get("area", [])
-            words = isinstance(area, list) and all(isinstance(x, str) for x in area)
-            if not words or overlaps(found[i]["area"], area):
-                out.append(k[len(pr) + 1 :])
+        if not k.startswith(pr + "/") or e["state"] not in HOLDING:
+            continue
+        h = found.get(k[len(pr) + 1 :], {})
+        area, repo = h.get("area"), h.get("repo")
+        if paths(area):
+            held = repo == found[i].get("repo") and overlaps(found[i]["area"], area)
+        else:
+            held = not isinstance(repo, str) or repo == found[i].get("repo")
+        if held:
+            out.append(k[len(pr) + 1 :])
     return out
 
 
@@ -1453,6 +1461,14 @@ def tick(st, now=None, dry=False):
         said.append(f"💾 Only {m['disk_free_gb']} GB of disk is free. No new work will start until there is 10 GB.")
     st["seen"]["disk"] = m["disk_free_gb"] < 10
     busy = {k: e for k, e in st["items"].items() if at_work(e) and k.split("/")[0] in projs}
+    # Free memory goes up and down, and bots use it. So it is news only when nothing runs, work waits and it lasts an hour.
+    waits = any(e["state"] == "approved" and k.split("/")[0] in projs for k, e in st["items"].items())
+    waits = waits or any(t["state"] == "new" and k.split("/")[0] in projs for k, t in st["triggers"].items())
+    small = no_room(m) if waits and not busy and not st["seen"]["disk"] else ""
+    st["seen"]["small"] = (st["seen"].get("small") or int(now)) if small else 0
+    if small and now - st["seen"]["small"] >= 3600 and now - st["seen"].get("small-told", 0) > 86400:
+        st["seen"]["small-told"] = int(now)
+        said.append(f"🐢 Nothing has started for an hour, although work is waiting: {small}.")
     if not dry:
         said += officer.step(sys.modules[__name__], st, now, len(busy) < slots(m, st, 4))
         said += intake.step(sys.modules[__name__], st, now, slots(m, st, 4) > 0)
@@ -1694,6 +1710,8 @@ def main(a):
         bad = validate(items(a[1]), load(home(a[1]) / "harness.json", {}))
         print("\n".join(f"{i}: {w}" for i, w in bad.items()) or f"{len(items(a[1]))} items, no problems")
         return sys.exit(1 if bad else 0)
+    # before the lock, because a slow computer must hold up nobody else
+    room = reports.no_start(sys.modules[__name__], lambda: probe(5)) if cmd == "status" else None
     lock = open(ROOT / "state.lock", "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if cmd == "tick" else 0))
@@ -1705,8 +1723,7 @@ def main(a):
             cleanup.sweep(sys.modules[__name__], st)
         return save(ROOT / "state.json", st)
     if cmd == "status":
-        lock.close()  # it changes nothing, and measuring can take a while
-        return print(reports.status(sys.modules[__name__], st, lambda: probe(5)))
+        return print(reports.status(sys.modules[__name__], st, room))
     if cmd == "tick":
         dry = "--dry-run" in a
         if dry:
