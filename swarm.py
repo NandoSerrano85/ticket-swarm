@@ -724,7 +724,7 @@ def tick(st, now=None, dry=False, woken=False):
         n = e.get("glitches", 0)
         if e.get("reading") == "pr":  # the reviewer of an open pull request. It stays open, whatever went wrong
             e.update(state="pr", reading=False, why=why[:600])
-            k = e.get("reads", 1)
+            k = e.get("reads", 1) - e.get("reads_before", 0)  # since the last review that had a verdict
             if infra and k < 5:  # nobody's fault, so it is read again later, four times at most
                 return e.update(polled=int(now + 1800 * 2 ** (k - 1)) - 600)
             e["deep"] = "failed"
@@ -825,9 +825,29 @@ def tick(st, now=None, dry=False, woken=False):
     def again(pr, i, e, it, why, log=False):
         if e["attempt"] >= MAX_ATTEMPTS:
             return park(pr, i, e, f"two attempts failed. Last: {why}", log=log)
-        if not e.get("fixing") and e.get("deep") in ("passed", "fixed"):
-            del e["deep"]  # a builder writes new code that the reviewer has not seen, so the pull request is read again
+        if not e.get("fixing"):  # a builder writes new code that no reviewer has seen, so none counts any more
+            e.pop("read_rounds", None)
+            if e.get("deep") in ("passed", "fixed"):
+                del e["deep"]  # so the pull request is read again
+        if asked(pr, i, e):
+            why += "\n\nThis still has to be answered too:\n" + asked(pr, i, e)
         start(pr, i, e, it, why)
+
+    def pr_review_text(pr, i):
+        return load(ROOT / "jobs" / f"{pr}-{i}-pr-review.json", {}).get("text", "")
+
+    def pr_found(pr, i):
+        return (
+            "The code review of the pull request found the following. A point marked `small` may stay as it is. If a point is wrong, "
+            "do not change the code for it, but say why in your summary.\n" + review.short(pr_review_text(pr, i))
+        )
+
+    def asked(pr, i, e):
+        """What this round of fixes has to answer: a review, a red check or what the owner wrote."""
+        if not e.get("fixing"):
+            return ""
+        # an earlier version kept no `ask`
+        return e.get("ask") or (pr_found(pr, i) if e.get("deep") == "fixing" else "")
 
     def theirs(e):
         """From now on code does not merge this pull request. A person decides."""
@@ -901,22 +921,30 @@ def tick(st, now=None, dry=False, woken=False):
         at once more first, because a person may have closed it or written on it while it was read. That look gives a
         fail to a builder, and after a pass lets a project where code merges anyway go on to the merge queue."""
         p = at(projs[pr], it)
-        found, rounds = v == "FAIL", e.get("fixes", 0) < MAX_FIXES
-        e.update(state="pr", reading=False, polled=0, why="")
-        e.update(deep="passed" if not found else "fix" if rounds else "left")
+        found = v == "FAIL"
+        left = found and ("no round of fixes is left" if e.get("fixes", 0) >= MAX_FIXES else review.stuck(text)) or ""
+        nth, of = e.get("read_rounds", 0) + 1, review.rounds(p)
+        e.update(state="pr", reading=False, polled=0, why="", read_rounds=nth, reads_before=e["reads"])
+        e.update(deep=("left" if left else "fix") if found else "due" if nth < of else "passed")
+        if e["deep"] == "due":
+            e["why"] = review.due(p, e)
+        which = f" at `{e.get('head', '')[:7]}`" + (f" (review {nth} of {of})" if 1 < of >= nth else "")
         e.update(reviews=e.get("reviews", 0) + 1, review_fails=e.get("review_fails", 0) + found)
         save(ROOT / "jobs" / f"{pr}-{i}-pr-review.json", {"head": e.get("head"), "text": text})
-        r = sh(["gh", "pr", "comment", e["url"], "--body", review.comment(text, found, rounds)], cwd=p["repo"])
+        r = sh(["gh", "pr", "comment", e["url"], "--body", review.comment(text, found, left, which)], cwd=p["repo"])
         if r.returncode:
             said.append(
                 f"⚠️ {i}: I could not write the code review on {e['url']}."
-                + (" A builder still fixes what it found." if found and rounds else "")
+                + (" A builder still fixes what it found." if found and not left else "")
             )
-        if found and not rounds:
+        if left:
             record(pr, i, e, "left for you", told=True)
-            said.append(f"🙋 {i}: the code reviewer found something and no round of fixes is left: {e['url']}")
-        elif not found and not (p.get("auto") and not p.get("review")):
-            said.append(f"✅ {i} is ready for you to review: {e['url']} The code reviewer found nothing to fix.")
+            said.append(f"🙋 {i}: the code reviewer found something that must be fixed, but {left}: {e['url']}")
+        elif e["deep"] == "passed" and not (p.get("auto") and not p.get("review")):
+            said.append(
+                f"✅ {i} is ready for you to review: {e['url']} The code reviewer found nothing that must be "
+                "fixed. Small things, if there are any, are in its comment."
+            )
 
     def reviewed(pr, i, e, it, text):
         v = review.verdict(text)
@@ -932,7 +960,10 @@ def tick(st, now=None, dry=False, woken=False):
         return onward(pr, i, e, it)
 
     def onward(pr, i, e, it):
-        if e.get("risky", True):
+        p = at(projs[pr], it)
+        # with reviews of the open pull request, no round of fixes for it goes unread
+        answers = e.get("fixing") and (p.get("pr_review") or e.get("deep") == "fixing")
+        if e.get("risky", True) or answers:
             check(pr, i, e, it)
         else:
             e.update(state="publishing", pid=spawn("publish", pr, i))
@@ -956,6 +987,8 @@ def tick(st, now=None, dry=False, woken=False):
                 "between users and tenants, lost or changed data, whether a migration is safe on a full database, and what happens if it is deployed right now.\n"
             )
         body += frontend.for_checker(sys.modules[__name__], p, pr, i, it, wt, e.get("ui", ""))
+        if asked(pr, i, e) and (p.get("pr_review") or e.get("deep") == "fixing"):
+            body += review.answer(asked(pr, i, e), e.get("answer", ""))
         if e["security"]:
             body += security_notes(e["security"])
         e["card"] = make_card(
@@ -1141,6 +1174,8 @@ def tick(st, now=None, dry=False, woken=False):
                     said += lessons.finished(sys.modules[__name__], st, pr, p, i, e, text, now)
                     text = lessons.without(text)  # what is left may go on the pull request
                     if e["state"] == "building":
+                        if e.get("fixing"):
+                            e["answer"] = security.redact(text or "").strip()[:4000]
                         e.update(state="verifying", pid=spawn("verify", pr, i))
                     elif e.get("reading"):
                         reviewed(pr, i, e, it, text)
@@ -1204,7 +1239,8 @@ def tick(st, now=None, dry=False, woken=False):
                     else:
                         park(pr, i, e, r["why"], infra=True, log=True)
                 elif kind == "verify" and e.get("fixing") and r.get("sha") in (e.get("head"), e.get("sha")):
-                    park(pr, i, e, "the builder found nothing to change")
+                    says = " ".join(e.get("answer", "").split())[:160]
+                    park(pr, i, e, "the builder found nothing to change" + (f'. It says: "{says}"' if says else ""))
                 elif not r["ok"] and r.get("broken") and not e.get("from", "").startswith("main-broken"):
                     # main itself fails, so the builder is not blamed or sent back
                     e["recheck"] = True
@@ -1259,15 +1295,24 @@ def tick(st, now=None, dry=False, woken=False):
                         again(pr, i, e, it, f"{r['why']}\n{r.get('tail', '')}", log=True)
                 elif kind == "publish":
                     again_for_you = e.pop("fixing", False)
+                    e.pop("ask", None)
+                    e.pop("answer", None)
                     # it waited as an open pull request, for checks GitHub had not run or for its review
                     e.pop("unrun", None)
                     back = e.pop("back", False) and not again_for_you
                     e.update(state="pr", url=r["url"], opened=int(now), head=r.get("sha"), why="")
                     if again_for_you and e.get("deep") == "fixing":
-                        e["deep"] = "fixed"  # the builder answered the review, and the checker passed that
+                        # the builder answered the review, and the checker passed that
+                        e.setdefault("read_rounds", 1)  # an earlier version kept no count
+                        if e["read_rounds"] < review.rounds(p):
+                            e.update(deep="due", polled=int(now) - 540)  # a new reviewer reads the answer
+                        else:
+                            e["deep"] = "fixed"
                     unread = p.get("pr_review") and not p.get("local") and not e.get("deep")
                     if unread:
                         e.update(deep="due", polled=int(now) - 540)  # read in a minute, when GitHub has the push
+                    if e.get("deep") == "due" and p.get("pr_review"):
+                        e["why"] = review.due(p, e)
                     st["quota_hits"] = 0
                     if not back:  # the same pull request is not counted twice
                         record(pr, i, e, "pr updated" if again_for_you else "pr")
@@ -1332,9 +1377,15 @@ def tick(st, now=None, dry=False, woken=False):
                     continue
                 if s != "unknown":
                     e.pop("pushed", None)
-                off = deep == "due" and not p.get("pr_review")  # the owner switched it off
+                # the owner switched it off, or lowered the number
+                off = deep == "due" and e.get("read_rounds", 0) >= review.rounds(p)
                 if off and (calm or s in ("fix", "conflict")):  # so it goes on as it did before
-                    del e["deep"]
+                    e["why"] = ""
+                    if e.get("read_rounds") and p.get("pr_review"):
+                        e["deep"] = "passed"  # enough reviews are answered
+                    else:
+                        del e["deep"]
+                        e.pop("read_rounds", None)  # if it is switched on again, there may be new code by then
                     if calm and by_code:
                         release(pr, i, e, p)
                         continue
@@ -1348,9 +1399,11 @@ def tick(st, now=None, dry=False, woken=False):
                         read(pr, i, e, it)
                         continue
                     e["why"] = "waiting for the code reviewer to be installed"
+                elif deep == "fix" and (calm or s == "fix") and not review.short(pr_review_text(pr, i)):
+                    leave(pr, i, e, "what the review found is lost")
+                    continue
                 elif deep == "fix" and (calm or s == "fix"):  # what the reviewer found goes to a builder
-                    found = load(ROOT / "jobs" / f"{pr}-{i}-pr-review.json", {}).get("text", "")
-                    found = "The code review of the pull request found:\n" + found[:5000]
+                    found = pr_found(pr, i)
                     why, heard = (f"{why}\n\n{found}", heard) if s == "fix" else (found, e.get("heard", ""))
                     s = "fix"
                 if s in ("fix", "conflict") and st["quota_until"] <= now:
@@ -1361,7 +1414,7 @@ def tick(st, now=None, dry=False, woken=False):
                         theirs(e)
                     if n <= MAX_FIXES:
                         e.update(fixing=True, fixes=n, attempt=0, round=e.get("round", 1) + 1)
-                        e.update(before=e.get("heard", ""), heard=heard)
+                        e.update(before=e.get("heard", ""), heard=heard, ask=why, answer="")
                         if s == "conflict":  # code merges main; a bot is only needed if that fails
                             e.update(state="queued", queued=int(now))
                         else:
@@ -1375,7 +1428,7 @@ def tick(st, now=None, dry=False, woken=False):
                 elif s == "green" and e.get("unrun"):  # the checks ran after all, so it takes its turn to merge
                     release(pr, i, e, p)
                 elif s == "merged":
-                    e.update(state="merged", merged=int(now))
+                    e.update(state="merged", merged=int(now), why="")
                     memory.settle(sys.modules[__name__], pr, i, True)
                     st["seal"] = seal()
                     record(pr, i, e, "merged")
