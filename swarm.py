@@ -497,10 +497,10 @@ def spawn(kind, project, i):
     return pr.pid
 
 
-def clean_up():
+def clean_up(only=""):
     """On its own as well, because removing a folder full of packages takes a while."""
     subprocess.Popen(
-        [sys.executable, "-I", str(ROOT / "swarm.py"), "_clean"],
+        [sys.executable, "-I", str(ROOT / "swarm.py"), "_clean", *([only] if only else [])],
         env=ENV,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -1728,19 +1728,26 @@ def main(a):
     # before the lock, because a slow computer must hold up nobody else
     room = reports.no_start(sys.modules[__name__], lambda: probe(5)) if cmd == "status" else None
     lock = open(ROOT / "state.lock", "w")
-    until = time.time() + (0 if "--woken" in a else LOCK_WAIT)  # the watcher tries again by itself
+    # the watcher tries again by itself, and a person is told
+    until = time.time() + (0 if "--woken" in a or "--dry-run" in a else LOCK_WAIT)
+    code = lambda: (Path(__file__).stat().st_ino, Path(__file__).stat().st_mtime_ns)  # noqa: E731
+    mine = code()
     while True:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if cmd == "tick" else 0))
             break
         except BlockingIOError:
             if time.time() >= until:
+                if "--dry-run" in a or sys.stdout.isatty():
+                    print("Another pass or command is running, so nothing was done. Try again in a moment.")
                 return None
             time.sleep(0.2)
+    if cmd == "tick" and code() != mine:  # it waited for `swarm upgrade`. The next pass has the new code
+        return None
     st = {**new_state(), **load(ROOT / "state.json", {})}
     if cmd == "_clean":
         if st["enabled"]:
-            cleanup.sweep(sys.modules[__name__], st)
+            cleanup.sweep(sys.modules[__name__], st, only="".join(a[1:]))
         return save(ROOT / "state.json", st)
     if cmd == "status":
         return print(reports.status(sys.modules[__name__], st, room))
@@ -1756,7 +1763,7 @@ def main(a):
         if woken:  # only what a regular pass prints reaches the owner
             save(ROOT / "state.json", {**st, "unsaid": said})
             if st["enabled"] and any(what == "stop" for _, what in cleanup.todo(me, st, time.time())):
-                clean_up()  # a bot whose item is over must not go on. The rest waits for a regular pass
+                clean_up("stop")  # a bot whose item is over must not go on. The rest waits for a regular pass
             return None
         running = st["enabled"] and any(True for look in (wake.cards, wake.steps) for _ in look(me, st))
         st["watcher"] = f"{began:.6f}" if running else ""
@@ -1771,9 +1778,11 @@ def main(a):
                 said.append(f"⚠️ Finished work may wait for the next regular pass, because the watcher {fault}")
                 st["seen"]["watcher"] = int(began)
                 save(ROOT / "state.json", st)
+        if said:  # first, because they are no longer in the state
+            print("\n".join(said), flush=True)
         if st["enabled"] and cleanup.due(me, st, time.time()):
             clean_up()
-        return print("\n".join(said)) if said else None
+        return None
     if cmd not in (
         "approve",
         "retry",

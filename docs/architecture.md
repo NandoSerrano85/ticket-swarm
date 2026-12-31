@@ -118,12 +118,12 @@ The scheduler asks the same functions, so both follow the same rules. The report
 A regular pass that leaves work running also starts a small watcher. Every 5 seconds it looks whether a bot's run or a step of the scheduler has ended since the last pass, also by a crash or a usage limit. If so, it runs the scheduler once more, and the next step starts.
 
 - **It decides nothing.** Every rule, limit and lock stays in the scheduler. It is the same pass, only earlier.
-- **It lets a bot close down first.** A card ends a moment before the bot's own program does. The watcher waits for the program, for at most 30 seconds. If something else has ended meanwhile, the extra pass leaves the item of such a builder, checker or reviewer alone, because its folder is used next. The planner and the officer have no such folder, so their finished card is taken. A regular pass does not look at this, as before.
+- **It lets a bot close down first.** A card ends a moment before the bot's own program does. The watcher waits for the program, for at most 30 seconds. If something else has ended meanwhile, the extra pass leaves the item of such a builder, checker or reviewer alone, because its folder is used next. What the planner and the officer have to say is complete when their card ends, so that is taken. A regular pass does not look at this, as before.
 - **Messages still come every two minutes.** Hermes sends only what a regular pass prints, so what an extra pass has to say is kept for the next regular one. If an extra pass still runs then, the regular one waits for it, for at most a minute. After that it gives up, and its messages, the count of the load and the new watcher come two minutes later.
 - **Extra passes do not count the load.** Two busy regular passes in a row lower the number of bots, as before. Extra ones follow each other within seconds and would say nothing new.
 - **Nothing depends on it.** The next regular pass replaces it, so it never runs an old version for long. If it dies, or the regular passes stop, it is as if it were not there. If it stops with an error, you are told, at most once a day, and the reason is in `jobs/watch.log.1`. If the computer kills it, for example because memory runs out, you hear nothing, and the next regular pass starts another.
 
-It looks at the board and at the scheduler's own files, so it needs no hook in Hermes and no change to the bots' settings. Two waits are not shortened: Hermes itself looks for new cards once a minute unless you change that, and an open pull request is looked at every 10 minutes. How Hermes behaves was read in its [0.19.0 package](gaps.md#looked-at-and-left-out).
+It looks at the board and at the scheduler's own files, so it needs no hook in Hermes and no change to the bots' settings. Three waits are not shortened. Where code merges on GitHub, it reads GitHub's checks no sooner than two and a half minutes after the publish step, because some are listed late. That is as long as it ever took before, and a minute more than the average. Hermes itself looks for new cards once a minute unless you change that, and an open pull request is looked at every 10 minutes. How Hermes behaves was read in its [0.19.0 package](gaps.md#looked-at-and-left-out).
 
 **Measured** with the real scheduler and one small item, from the first pass to merged. Hermes and the bots were fakes that finished after a set time, and the checks were trivial:
 
@@ -133,6 +133,6 @@ It looks at the board and at the scheduler's own files, so it needs no hook in H
 | 60 seconds | 600 seconds | 146 seconds |
 | 100 seconds | 600 seconds | 226 seconds |
 
-Each is one run. The scheduler's own steps took seconds here, so nearly all of each two minutes was waiting. Real steps take longer and end at any moment, so expect less: an item waits for five passes, and one minute for each on average is about 5 minutes. That average is calculated. Nobody has measured it in a real project yet.
+Each is one run. The scheduler's own steps took seconds here, so nearly all of each two minutes was waiting. Real steps take longer and end at any moment, so expect less. A wait for the next pass is one minute on average. Without GitHub an item has five of them, so about 5 minutes less. Where you merge, it is about 3 until you hear that it is ready. Where code merges on GitHub it is about 3 too: four waits less, and one minute more before the merge. These averages are calculated. Nobody has measured it in a real project yet.
 
 Why it is built this way: [research.md](research.md).

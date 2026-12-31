@@ -240,11 +240,15 @@ def due(sw, st, now):
     return st["seen"].get("swept") != day or any(True for _ in todo(sw, st, now)) or bool(idle_audits(sw, st))
 
 
-def sweep(sw, st, now=None):
+def sweep(sw, st, now=None, only=""):
+    """`only` limits it to one kind of work. That is for after an extra pass, and those can follow each other within seconds,
+    so a failure then does not count as one of the three tries."""
     now = now or time.time()
     projs, heavy = sw.projects(), 0
     for key, what in list(todo(sw, st, now)):
         (pr, i), e = key.split("/", 1), st["items"][key]
+        if only not in ("", what):
+            continue
         if what in ("release", "forget"):
             heavy += 1
             if heavy > AT_ONCE or working(sw, e):
@@ -262,6 +266,8 @@ def sweep(sw, st, now=None):
                 forget(sw, projs[pr], pr, i, e)
                 e["forgotten"] = True
         except Exception as x:  # one item that cannot be cleaned must not stop the others, or be tried for ever
+            if only:
+                continue
             e["clean_tries"] = e.get("clean_tries", 0) + 1
             if e["clean_tries"] >= 3:
                 e.update(
@@ -269,6 +275,8 @@ def sweep(sw, st, now=None):
                 )
                 e["clean_tries"] = 0
                 st["digest"].append(f"🧹 {pr}: could not clean up after {i}: {str(x)[:160]}")
+    if only:
+        return
     for p, wt in idle_audits(sw, st):
         try:
             stop_processes(sw, wt)
