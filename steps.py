@@ -525,7 +525,10 @@ def do_merge(sw, project, i):
         sw.sh(["git", "worktree", "remove", "--force", str(wt)], cwd=p["repo"], timeout=300)
         sw.sh(["git", "branch", "-D", branch], cwd=p["repo"])
         return sw.save(out, {"ok": True, "url": sha[:10], "broken": ""})
-    time.sleep(p.get("ci_grace", 30))  # GitHub needs a moment to list its checks
+    # GitHub lists some checks late, and an empty list holds up nothing. This step used to start up to two minutes after the
+    # publish step had ended. Now it starts at once, so it waits as long as that ever took.
+    grace, ended = p.get("ci_grace", 30), (sw.ROOT / "jobs" / f"{project}-{i}-publish.json").stat().st_mtime
+    time.sleep(max(grace, ended + grace + min(120, 4 * grace) - time.time()))
     until, asked, tries = time.time() + 45 * 60, {}, 1
     while True:
         r = sw.sh(

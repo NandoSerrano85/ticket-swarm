@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 
@@ -134,6 +135,12 @@ class Over(Base):
         self.st["items"]["p/x"]["waits"] = "docker"
         self.assertFalse(self.over())
 
+    def test_a_bot_that_ended_in_the_second_in_which_the_pass_began(self):
+        """Hermes notes whole seconds, so the end may look earlier than it was."""
+        self.card(0)
+        self.st["passed"] = int(self.now) + 0.5
+        self.assertTrue(self.over())
+
     def test_a_board_that_cannot_be_read_hides_no_other_bot(self):
         self.card(5)
         d = self.d / "kanban/boards/broken"
@@ -166,7 +173,7 @@ class Pass(Base):
         super().setUp()
         self.started, self.cleaned = [], []
         self.w.start = lambda sw, mark: self.started.append(mark) or ""
-        self.s.clean_up = lambda: self.cleaned.append(1)
+        self.s.clean_up = lambda only="": self.cleaned.append(only)
 
     def test_what_a_woken_pass_has_to_say_comes_with_the_next_regular_one(self):
         said = [["one"], ["two"], ["three"]]
@@ -193,7 +200,7 @@ class Pass(Base):
             self.main("tick", "--woken")
         self.assertEqual((self.st["ceiling"], self.st["pressure"], self.cleaned), (2, 0, []))
         self.main("tick")
-        self.assertEqual((self.st["pressure"], self.cleaned), (1, [1]))
+        self.assertEqual((self.st["pressure"], self.cleaned), (1, [""]))
 
     def test_only_a_regular_pass_with_running_work_starts_a_watcher(self):
         self.main("tick")
@@ -267,7 +274,7 @@ class Pass(Base):
         self.card(None, "running")
         self.st["items"]["p/x"].update(state="parked", ended=1)
         self.main("tick", "--woken")
-        self.assertEqual(self.cleaned, [1])
+        self.assertEqual(self.cleaned, ["stop"])
 
     def hold(self):
         lock = open(self.s.ROOT / "state.lock", "w")
@@ -291,6 +298,43 @@ class Pass(Base):
         self.s.LOCK_WAIT = 0.3
         self.assertEqual(self.main("tick"), "")
         self.assertEqual(self.st["unsaid"], ["one"])
+
+    def test_a_pass_that_waited_does_not_run_the_code_from_before_an_upgrade(self):
+        self.st["unsaid"] = ["one"]
+        f = self.s.ROOT / "swarm.py"
+        self.s.__file__ = str(f)
+        f.write_text("# this version\n")
+        self.st["seal"] = self.s.seal()
+        lock = self.hold()
+
+        def upgrade():
+            (self.s.ROOT / "new").write_text("# this version\n")  # also if this file is the same in the new version
+            (self.s.ROOT / "new").replace(f)
+            lock.close()
+
+        t = threading.Timer(0.4, upgrade)
+        t.start()
+        self.addCleanup(t.join)
+        self.assertEqual(self.main("tick"), "")
+        self.assertEqual(self.st["unsaid"], ["one"])
+        self.assertEqual(self.main("tick"), "one\n")  # one that starts afterwards has the new code
+
+    def test_a_dry_run_does_not_wait_and_says_why_it_shows_nothing(self):
+        self.hold()
+        began = time.time()
+        self.assertIn("is running", self.main("tick", "--dry-run"))
+        self.assertLess(time.time() - began, 30)
+
+    def test_cleaning_that_cannot_start_costs_no_message(self):
+        self.s.clean_up = unittest.mock.Mock(side_effect=OSError("no more processes"))
+        self.st.update(unsaid=["one"])
+        self.s.save(self.s.ROOT / "state.json", self.st)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.suppress(OSError):
+            self.s.main(["tick"])
+        self.s.clean_up.assert_called()
+        self.assertEqual(out.getvalue(), "one\n")
+        self.s.clean_up.side_effect = None  # it holds the lock of that pass
 
     def test_a_pass_notes_when_it_began(self):
         before = time.time()
@@ -380,6 +424,72 @@ class Watch(Base):
         self.each = lambda: self.rounds == 2 and self.save(watcher="another")
         self.w.watch(self.s, self.mark)
         self.assertEqual((len(self.passes), faults), (1, []))
+
+
+class Cleaning(Base):
+    def setUp(self):
+        super().setUp()
+        self.item("x")
+        self.st["items"]["p/x"].update(state="set aside", card="t0")
+        self.st["seen"]["swept"] = "never"
+        self.ran = []
+        for name in ("stop_card", "release", "daily", "drop_folder"):
+            setattr(self.s.cleanup, name, lambda *a, _n=name: self.ran.append(_n))
+
+    def clean(self, *a):
+        self.s.save(self.s.ROOT / "state.json", self.st)
+        self.s.main(["_clean", *a])
+        self.st = self.s.load(self.s.ROOT / "state.json", {})
+
+    def test_after_an_extra_pass_it_only_stops_bots(self):
+        self.clean("stop")
+        self.assertEqual(self.ran, ["stop_card"])
+        self.clean()
+        self.assertEqual(self.ran, ["stop_card", "release", "daily"])
+
+    def test_failed_tries_after_extra_passes_do_not_count(self):
+        """They can come within seconds, and after three the bot is given up as stopped."""
+
+        def stop(*a):
+            raise RuntimeError("the board is busy")
+
+        self.s.cleanup.stop_card = stop
+        for _ in range(4):
+            self.clean("stop")
+        self.assertNotIn("stopped", self.st["items"]["p/x"])
+        for _ in range(3):
+            self.clean()
+        self.assertEqual(self.st["items"]["p/x"]["stopped"], "t0")
+
+
+class Merge(Base):
+    def wait(self, ago, **settings):
+        """How long the merge step waits before it reads GitHub's checks, if the publish step ended so many seconds ago."""
+
+        class Stop(Exception):
+            pass
+
+        def sleep(seconds):
+            self.waited = seconds
+            raise Stop
+
+        f = self.s.home("p") / "harness.json"
+        self.s.save(f, {**self.s.load(f, {}), **settings})
+        self.item("x")
+        f = self.s.ROOT / "jobs/p-x-publish.json"
+        self.s.save(f, {"ok": True, "sha": "abc", "url": "https://github.com/o/r/pull/7"})
+        os.utime(f, (time.time() - ago,) * 2)
+        self.s.steps.time = types.SimpleNamespace(**{**vars(time), "sleep": sleep})
+        with self.assertRaises(Stop):
+            self.s.do_merge("p", "x")
+        return self.waited
+
+    def test_it_reads_the_checks_no_sooner_than_it_ever_did(self):
+        """GitHub lists some checks late, and an empty list holds up nothing. Up to two minutes went by here before."""
+        self.assertAlmostEqual(self.wait(5), 145, delta=3)
+        self.assertEqual(self.wait(600), 30)
+        self.assertAlmostEqual(self.wait(5, ci_grace=60), 175, delta=3)
+        self.assertEqual(self.wait(5, ci_grace=0), 0)
 
 
 class Other(Base):
