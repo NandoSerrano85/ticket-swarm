@@ -53,6 +53,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import budget  # noqa: E402
 import cleanup  # noqa: E402
 import exam  # noqa: E402
+import faults  # noqa: E402
 import frontend  # noqa: E402
 import improve  # noqa: E402
 import intake  # noqa: E402
@@ -589,6 +590,7 @@ def build_body(p, pr, i, it, wt, feedback):
     if it.get("notes"):
         text += f"\nDecisions already made:\n{it['notes']}\n"
     text += frontend.for_builder(sys.modules[__name__], p, pr, i, it, wt)
+    text += faults.for_builder(sys.modules[__name__], p, it)
     text += memory.for_card(sys.modules[__name__], pr, it["area"]) + lessons.for_card(p)
     if feedback:
         text += f"\nThe previous attempt was rejected. Fix this first:\n{feedback}\n"
@@ -647,6 +649,7 @@ def record(project, i, e, result, told=False):
                     "told": told,
                     "reviews": e.get("reviews", 0),
                     "review_fails": e.get("review_fails", 0),
+                    "faults": e.get("faults", {}),
                     "used": reports.used(sys.modules[__name__], project, i),
                 }
             )
@@ -1427,6 +1430,8 @@ def tick(st, now=None, dry=False, woken=False):
                         sha=r["sha"], security=r.get("security", []), twice=r.get("twice", False), ui=r.get("ui", "")
                     )
                     e.update(hints=r.get("hints", []), risky=r["risky"])
+                    if r.get("faults"):
+                        e["faults"] = r["faults"]
                     verified(pr, i, e, it)
             elif now - e.get("polled", 0) > 600:
                 e["polled"] = int(now)

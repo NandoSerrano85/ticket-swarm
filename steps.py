@@ -179,11 +179,8 @@ def do_verify(sw, project, i):
         )
         if stop:
             why, tail = "security: " + "; ".join(stop[:5]), ""
-    took = {}  # the commands that passed, and how long each needed
     if not why:
-        t1 = time.time()
         r = sw.sh(it["proof"], cwd=wt, timeout=sw.PROOF_TIMEOUT)
-        took[it["proof"]] = time.time() - t1
         tail = shorten(r.stdout + r.stderr)
         fork = sw.git(wt, "merge-base", base, "HEAD").stdout.strip()
         if r.returncode:
@@ -193,9 +190,7 @@ def do_verify(sw, project, i):
             hints += [hint] if hint else []
             tail = "" if why else tail
         for c in [] if why else p.get("checks", []):  # this project's own checks
-            t1 = time.time()
             r = sw.sh(c, cwd=wt, timeout=sw.PROOF_TIMEOUT)
-            took[c] = time.time() - t1
             if not r.returncode:
                 continue
             tail = shorten(r.stdout + r.stderr)
@@ -210,8 +205,10 @@ def do_verify(sw, project, i):
                     if probe(sw, c, wt).returncode:  # not this bot's fault, so it does not cost an attempt
                         why, broken = f"`{c}` fails on main too, without this change", c
             break
+    tested = {}
     if not why and not sw.git(wt, "status", "--porcelain").stdout.strip():
-        hints += faults.check(sw, p, wt, fork, files, took)
+        more, tested = faults.check(sw, p, it, wt, fork, files)
+        hints += [security.redact(x) for x in more]
     screens, seen = frontend.resolve(sw, p, files), ""
     ui = bool(screens)
     if not why and ui:
@@ -248,6 +245,7 @@ def do_verify(sw, project, i):
             "ui": security.redact(seen),
             "security": [security.redact(n) for n in notes],
             "hints": hints,
+            "faults": {k: tested[k] for k in ("tried", "noticed", "slow", "why") if tested},
             "broken": broken,
             "waits": waits,
             "secs": round(time.time() - t0),

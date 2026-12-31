@@ -122,14 +122,18 @@ The first must show the note, and the second must print `[]`.
 
 ### Small faults in changed lines
 
-The swarm always takes a change out and runs the proof again. That shows that a test notices the change, and not that it notices a mistake in it. With `"faults": 5` and at least one path in `risky`, code goes further. After the proof and the project's checks have passed, it puts up to five small faults into the changed lines, one at a time, and runs them again each time. Every fault that nothing noticed goes on the checker's card, and the checker decides if a test is missing.
+The swarm always takes a change out and runs the proof again. That shows that a test notices the change, and not that it notices a mistake in it. With `"faults": 5` and at least one path in `risky`, code goes further. After the proof and the project's checks have passed, it puts up to five small faults into the changed lines, one at a time, and runs them again each time. The faults that nothing noticed go on the checker's card, with file, line, old and new code. Nothing is rejected by code for them.
 
-- **What is a fault:** `<` becomes `<=`, `and` becomes `or`, a `not` goes, `True` becomes `False`, `+` becomes `-`, a number grows by one, or a call on a line of its own is left out. There is at most one on each line, and they are spread over the change.
-- **Where:** only in new or changed lines of `risky` paths, and never in tests. It knows Python, JavaScript, TypeScript, Go, Java, Kotlin, Swift, C, C++, C#, Rust, PHP, Scala and Dart. It does not touch text, comments, or calls that only write a message.
+- **What is a fault:** `<` becomes `<=`, `==` becomes `!=`, `and` becomes `or`, a `not` goes, `True` becomes `False`, `+` becomes `-`, or a call on a line of its own is left out. There is at most one on each line, and they are spread over the change.
+- **Where:** only in new or changed lines of `risky` paths, and never in tests or in lines that only write a message. It knows Python, JavaScript, TypeScript, Go, Java, Kotlin, C#, Rust, C and C++. It leaves strings and comments alone. A file where it cannot tell them from code is passed over, and the checker is told which.
+- **It happens in a copy.** That is a second worktree with all that git ignores, such as installed packages and `.env` files. It is removed afterwards. The bot's folder stays as it is.
 - **The faulty code really runs, as you.** A missing `not` can run what the change was careful not to run. So switch this on only where the tests use test data, and nothing that they can reach is real.
-- **A missed fault is not always a missing test.** Some change nothing that anyone can see. Code cannot tell, so nothing is rejected for it by code alone.
-- **A fault counts as noticed if a command fails for any reason,** also if the faulty code does not compile, or takes more than three times as long as before.
-- **It takes time:** one more run of the proof for each fault, and of the checks if the proof did not notice it. After ten minutes no new fault is tried.
+- **A missed fault is not always a missing test.** Some change nothing that anyone can see. The checker is asked to look hardest at these lines, and to fail the change for one only if access, money or data would be at risk.
+- **If no fault in a file was noticed,** the whole file is broken once. If nothing fails then either, no test loads it, or the tests run code from another folder. The card says so.
+- **A fault counts as noticed if a command fails for any reason,** also if the faulty code does not compile. If a command takes more than three times as long as in the copy without a fault, that is counted apart.
+- **It takes time and space:** one run of the proof and the checks in the copy, then at least one run of the proof for each fault. All of it ends after ten minutes. If something goes wrong, the work goes on, and the checker is told that not all faults were tried.
+
+The builder is told on its card where this applies. `swarm score` shows how many faults were tried, and how many a test noticed.
 
 Google does this in its code reviews, also only for changed code and with a limit for each line ([source 36](research.md#sources)). Its researchers report that developers who used it wrote more tests ([source 37](research.md#sources)). Nobody has measured what it does for bots.
 
