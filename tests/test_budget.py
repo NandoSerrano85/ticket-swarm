@@ -22,6 +22,9 @@ class Base(without_tests(test_swarm.Base)):
     def setUp(self):
         super().setUp()
         self.b, self.calls, self.finishes, self.fails = self.s.budget, [], False, set()
+        self.st["seen"]["digest"] = time.strftime(
+            "%Y-%m-%d"
+        )  # else a pass after 18:00 sends the summary and empties it
         self.programs = {os.getpid(): (1, 0, "?", "python3 tests")}
         self.s.cleanup.processes = lambda sw: self.programs
         self.sessions = {}
