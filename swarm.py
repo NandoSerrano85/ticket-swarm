@@ -666,7 +666,9 @@ def holds(st, pr, p, found, now):
     out = []
     if st["hold"].get(pr, 0) > now:
         out.append(("paused", f"paused until {time.strftime('%a %H:%M', time.localtime(st['hold'][pr]))}"))
-    waits = [k.split("/", 1)[1] for k, e in st["items"].items() if e.get("waits") and k.startswith(pr + "/")]
+    waits = [
+        k.split("/", 1)[1] for k, e in st["items"].items() if e.get("waits") == "docker" and k.startswith(pr + "/")
+    ]
     if waits:
         out.append(("docker", f"Docker was not running at the last check, and it is needed for {', '.join(waits)}"))
     if review.wanted(p) and not review.ready(sys.modules[__name__]):
@@ -678,7 +680,11 @@ def holds(st, pr, p, found, now):
         for key, x in (("max_open_prs", most), ("max_builders", builders))
         if not known(x)
     ]
-    out += [("limit", x) for x in dict.fromkeys(container.wrong(q) for q in cleanup.places(p)) if x]
+    wrong = list(dict.fromkeys(x for x in (container.wrong(q) for q in cleanup.places(p)) if x))
+    out += [("limit", x) for x in wrong]
+    if not wrong and not waits:
+        why = (container.not_ready(sys.modules[__name__], q)[0] for q in cleanup.places(p))
+        out += [("container", x) for x in dict.fromkeys(why) if x]
     n = sum(st["items"].get(f"{pr}/{i}", {}).get("state") == "pr" for i in found)
     if known(most) and n >= most:
         why = f"{n} pull requests are waiting, not counting any that are being fixed or merged. The limit is {most} (max_open_prs)"
@@ -1092,6 +1098,29 @@ def tick(st, now=None, dry=False, woken=False):
                 f"🐳 Docker is not running, and {pr} needs it for its tests. Start Docker. I go on by myself after that."
             )
 
+    def wait(pr, i, e, r):
+        """A step could not run what it needs. It goes on when that is there again."""
+        if r.get("midway"):  # Docker went off while a command ran. If that goes on, the command may be the reason
+            e["cut"] = e.get("cut", 0) + 1
+            if e["cut"] >= 3:
+                del e["cut"]
+                e["recheck"] = True
+                said.append(f"🐳 {pr}: Docker went off three times while {i} was tested. I try it again later.")
+                return park(pr, i, e, "Docker went off three times while it was tested", infra=True)
+        if r["waits"] == "docker":
+            return wait_for_docker(pr, i, e)
+        return e.update(waits=r["waits"], why=f"waiting: {r['why']}")  # below the owner hears what is missing
+
+    back = {}
+
+    def is_back(pr, p, e):
+        if e["waits"] == "docker":
+            return docker_back
+        key = (pr, p.get("repo_name"))
+        if key not in back:
+            back[key] = not container.not_ready(sys.modules[__name__], p)[0]
+        return back[key]
+
     if dry:
         said.append("dry run: nothing will be changed")
     if st["quota_until"] and now >= st["quota_until"] and not dry:
@@ -1167,7 +1196,7 @@ def tick(st, now=None, dry=False, woken=False):
         p = at(p, it)
         try:
             if e.get("waits"):
-                if docker_back:
+                if is_back(pr, p, e):
                     e.pop("waits")
                     e["why"] = ""
                     if e["state"] == "verifying":
@@ -1295,6 +1324,9 @@ def tick(st, now=None, dry=False, woken=False):
                         continue
                 if e.pop("idle", None):
                     e["why"] = ""
+                if r["ok"]:
+                    e.pop("cut", None)
+                    st["seen"].pop(f"{pr}-untested", None)
                 if kind == "verify":  # by now the bot's program has written down all it used
                     budget.note(sys.modules[__name__], p, pr, i, e)
                 unread = kind == "verify" and r["ok"] and p.get("code_review")
@@ -1302,7 +1334,7 @@ def tick(st, now=None, dry=False, woken=False):
                     # the work is done. It keeps its place, and the owner hears below what is missing
                     e.update(idle=True, why="waiting for the code reviewer to be installed")
                 elif not r["ok"] and r.get("waits"):
-                    wait_for_docker(pr, i, e)
+                    wait(pr, i, e, r)
                 elif kind == "prepare":
                     if r["ok"]:
                         start(pr, i, e, it, e.pop("feedback", ""))
@@ -1357,6 +1389,9 @@ def tick(st, now=None, dry=False, woken=False):
                     if r.get("infra"):
                         # what is finished stays finished, if only a container could not do its work
                         e["recheck"] = kind == "verify" or bool(r.get("keep"))
+                        if r.get("keep") and p.get("auto") and not st["seen"].get(f"{pr}-untested"):
+                            st["seen"][f"{pr}-untested"] = True  # it may need the owner, and trying again takes hours
+                            said.append(f"⚠️ {pr}: I could not test {i}: {r['why'][:300]}. I try it again later.")
                         park(pr, i, e, r["why"], infra=True, log=True)
                     elif same:
                         park(pr, i, e, f"the second attempt changed nothing. {r['why']}")
@@ -1619,6 +1654,8 @@ def tick(st, now=None, dry=False, woken=False):
         "reviewer": "👀 {} wants a code review, but the reviewer is not installed. New work is on hold. In your clone of "
         "ticket-swarm, run `git pull` and `python3 install.py --add-reviewer`, then `hermes gateway restart`.",
         "limit": "⚠️ {}: {why}, so nothing new starts there. Correct it in harness.json and run `swarm resume`.",
+        "container": "🐳 {}: {why}. Its proofs and checks run in a container, so nothing new starts there. I go on by myself when "
+        "that is in order.",
         "prs": "📬 {} has {most} pull requests waiting for you. New work is on hold.",
     }
     for pr, p in projs.items():

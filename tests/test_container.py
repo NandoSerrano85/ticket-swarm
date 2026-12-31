@@ -38,9 +38,13 @@ if a[0] == "run":
         with open(os.path.join(home, a[a.index("--name") + 1]), "w") as f:
             f.write(x)
     if has("no-sh"):
-        state("created 127")
-        print("exec sh not found", file=sys.stderr)
+        state("created 127 false")
+        print(open(os.path.join(home, "no-sh")).read(), file=sys.stderr)
         sys.exit(127)
+    if has("slow"):
+        state("created 0 false")
+        import time
+        time.sleep(30)
     mounts = [dict(x.partition("=")[::2] for x in m.split(",")) for k, m in zip(a, a[1:]) if k == "--mount"]
     at = a[a.index("--workdir") + 1]
     where = next(m["source"] for m in mounts if m["target"] == at)
@@ -48,19 +52,29 @@ if a[0] == "run":
         inside = os.path.join(where, os.path.relpath(m["target"], at))
         os.rmdir(inside)
         os.symlink(m["source"], inside)
+    if has("not-mine") and "swarm-try" in a[-1]:
+        state("exited 1 false")
+        sys.exit("cannot create swarm-try: Permission denied")
     env = {"PATH": os.environ["PATH"], "INSIDE": "yes", "AT": at, "BIN": home}
     env["NET"] = "none" if "--network" in a else "yes"
-    state("running 0")
+    state("running 0 false")
     code = subprocess.run(["sh", *a[-2:]], cwd=where, env=env).returncode
-    if has("dies"):  # Docker went away while it ran
+    if has("dies") and "swarm-try" not in a[-1]:  # Docker went away while it ran
         os.remove(os.path.join(home, "dies"))
         open(os.path.join(home, "off"), "w").close()
         print("Error waiting for container: the client connection is closing", file=sys.stderr)
         sys.exit(125)
+    if has("killed"):  # by somebody else, and only once
+        os.remove(os.path.join(home, "killed"))
+        state("exited 137 false")
+        sys.exit(137)
+    if has("no-memory"):
+        state("exited 137 true")
+        sys.exit(137)
     if has("restarts"):  # Docker ended the container, and is back already
-        state("exited 137")
+        state("exited 137 false")
         sys.exit(125)
-    state(f"exited {code}")
+    state(f"exited {code} false")
     sys.exit(code)
 """
 INSIDE = 'test "$INSIDE" = yes'
@@ -114,15 +128,16 @@ class Fake:
         with open(self.repo / ".git/info/exclude", "a") as f:
             f.write("node_modules\n")
         self.c = self.s.steps.container
-        self.s.steps.faults.SPARE = 0
+        self.s.steps.faults.SPARE = self.c.SPARE = 0
 
-    def flag(self, name, on=True):
-        (self.bin / name).write_text("") if on else (self.bin / name).unlink()
+    def flag(self, name, on=True, text=""):
+        (self.bin / name).write_text(text) if on else (self.bin / name).unlink()
 
     def calls(self, kind="run"):
+        """What Docker was asked for, without the short try before each step."""
         f = self.bin / "calls"
         got = [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
-        return [x for x in got if x[0] == kind]
+        return [x for x in got if x[0] == kind and x[-1] != self.c.TRY]
 
 
 class Run(Fake, without_tests(test_swarm.Base)):
@@ -185,7 +200,9 @@ class Run(Fake, without_tests(test_swarm.Base)):
             self.assertEqual([b for x, b in zip(a, a[1:]) if x == k], [v], k)
         self.assertIn("--init", a)
         self.assertNotIn("--memory", a)
-        self.assertEqual(self.calls("rm"), [["rm", "-f", a[a.index("--name") + 1]]])
+        self.assertEqual(self.calls("rm")[-1], ["rm", "-f", "-v", a[a.index("--name") + 1]])
+        for x in ("HTTP_PROXY", "https_proxy", "NO_PROXY"):  # Docker's settings can bring them along
+            self.assertIn(f"--env={x}=", a)
         self.verify(container={"image": "app:dev", "memory": "4g"})
         self.assertIn(["--memory", "4g"], [list(x) for x in zip(self.calls()[-1], self.calls()[-1][1:])])
         self.assertEqual(a[-5:], ["--entrypoint", "sh", "app:dev", "-c", INSIDE])
@@ -207,7 +224,7 @@ class Run(Fake, without_tests(test_swarm.Base)):
     def test_a_wrong_setting_never_falls_back_to_running_outside(self):
         for v in (True, {"image": "x", "extra": 1}):
             r = self.verify(proof="touch ../ran", container=v)
-            self.assertEqual((r["ok"], r["infra"], r["waits"]), (False, True, ""))
+            self.assertEqual((r["ok"], r["infra"], r["waits"]), (False, True, "container"))
             self.assertIn("container", r["why"])
             with self.assertRaises(self.c.Stopped):
                 self.c.run(self.s, {"container": v}, "touch ../ran", self.wt, 9)
@@ -229,6 +246,8 @@ class Run(Fake, without_tests(test_swarm.Base)):
         self.tick()
         e = self.st["items"]["p/x"]
         self.assertEqual((e["state"], e["why"]), ("verifying", "waiting for Docker to start"))
+        self.assertEqual([k for k, _ in self.s.holds(self.st, "p", self.s.projects()["p"], {}, 0)], ["docker"])
+        self.waits_quietly()
         self.flag("off", False)
         self.tick()
         self.tick()
@@ -264,23 +283,35 @@ class Run(Fake, without_tests(test_swarm.Base)):
         self.assertEqual(self.s.git(self.wt, "status", "--porcelain").stdout, "")
 
     def test_a_container_that_cannot_start_blames_nobody(self):
-        self.flag("no-sh")
+        help = "\nRun 'docker run --help' for more information"
+        self.flag("no-sh", text="no such file" + help)
+        self.assertTrue(self.verify()["why"].endswith("did not run to its end: no such file"), self.r)
+        self.flag(
+            "no-sh",
+            text="docker: Error response from daemon: exec sh not found, token ghp_" + "a1B2" * 9 + ".\nmore" + help,
+        )
         r = self.verify()
+        self.assertNotIn("a1B2", r["why"])
         self.assertEqual((r["ok"], r["infra"], r["waits"]), (False, True, ""))
-        self.assertIn("the container did not run to its end: exec sh not found", r["why"])
+        self.assertIn(
+            "the container did not run to its end: docker: Error response from daemon: exec sh not found, token [hidden].",
+            r["why"],
+        )
         self.assertEqual(r["sha"], self.s.git(self.wt, "rev-parse", "HEAD").stdout.strip())
 
     def test_docker_that_is_not_there_or_not_allowed(self):
         self.flag("denied")
         r = self.verify()
-        self.assertEqual((r["why"], r["waits"], r["infra"]), ("you may not use Docker on this computer", "", True))
+        self.assertEqual(
+            (r["why"], r["waits"], r["infra"]), ("you may not use Docker on this computer", "container", True)
+        )
         (self.bin / "docker").unlink()
         for env in (self.s.ENV, self.s.CLEAN_ENV):
             env["PATH"] = ":".join(
                 x for x in env["PATH"].split(":") if not os.path.exists(os.path.join(x, "docker")) or x == str(self.bin)
             )
         r = self.verify()
-        self.assertEqual((r["why"], r["waits"], r["infra"]), ("Docker is not installed", "", True))
+        self.assertEqual((r["why"], r["waits"], r["infra"]), ("Docker is not installed", "container", True))
 
     def test_nothing_that_a_command_writes_is_ever_used_outside(self):
         """Git, hooks and packages outside could run it."""
@@ -313,15 +344,45 @@ class Run(Fake, without_tests(test_swarm.Base)):
     def test_a_copy_that_cannot_be_made_blames_nobody(self):
         self.c.COPY = ["false"]
         r = self.verify()
+        self.assertIn("can be named in container.own", r["why"])
         self.assertEqual((r["ok"], r["infra"], r["waits"], self.calls()), (False, True, "", []))
         self.assertIn("could not copy the folder", r["why"])
         self.c.fill = lambda *a: (_ for _ in ()).throw(OSError(28, "No space left"))
         self.assertIn("could not prepare the folders for the container: No space left", self.verify()["why"])
+        self.c.SPARE = 2**80
+        self.assertIn("too little free disk space", self.verify()["why"])
+
+    def test_a_copy_is_only_made_if_there_is_space(self):
+        self.verify()
+        for x in ("lib/big", "kept/lib/big"):
+            (self.wt / x).parent.mkdir(parents=True)
+            (self.wt / x).write_bytes(b"x" * 2**21)
+        both, one = self.c.size(self.wt, []), self.c.size(self.wt, ["kept/lib"])
+        self.assertTrue(both - one >= 2**21 and one >= 2**21, (both, one))
+        real = self.c.shutil.disk_usage
+        self.addCleanup(setattr, self.c.shutil, "disk_usage", real)
+        self.c.shutil.disk_usage = lambda _: real("/")._replace(free=3 * 2**20)
+        with self.assertRaisesRegex(self.c.Stopped, "too little free disk space"):
+            self.c.run(self.s, self.settings(), "true", self.wt, 9)
+        p = self.settings(container={"image": "app:dev", "own": ["kept/lib"]})
+        self.assertEqual(self.c.run(self.s, p, "true", self.wt, 9).returncode, 0)
+        with open(self.repo / ".git/info/exclude", "a") as x:
+            x.write("lib\n")
+        f = self.s.steps.faults
+        with self.assertRaisesRegex(RuntimeError, "too little free disk space"):  # here each command copies the copy
+            f.copy(self.s, p, self.wt, "HEAD", lambda: 99)
+        self.c.shutil.disk_usage = real
+        (self.wt / "kept/lib2").mkdir()
+        (self.wt / "kept/lib2/a").write_text("")
+        with open(self.repo / ".git/info/exclude", "a") as x:
+            x.write("kept\n")
+        to = f.copy(self.s, p, self.wt, "HEAD", lambda: 99)
+        self.assertEqual([(to / x).exists() for x in ("lib/big", "kept/lib2/a", "kept/lib")], [True, True, False])
 
     def test_an_image_that_is_missing_blames_nobody(self):
         self.flag("no-image")
         r = self.verify()
-        self.assertEqual((r["ok"], r["waits"], r["infra"]), (False, "", True))
+        self.assertEqual((r["ok"], r["waits"], r["infra"]), (False, "container", True))
         self.assertIn("the Docker image app:dev is not on this computer", r["why"])
         self.assertEqual(self.calls(), [])
 
@@ -355,6 +416,13 @@ class Run(Fake, without_tests(test_swarm.Base)):
         self.assertEqual((r["ok"], r["infra"], len(self.calls())), (False, False, 5))
         self.assertIn("the container's setup failed (exit 1)", r["why"])
         self.assertEqual((self.wt / "app/a.txt").read_text(), "changed\n")
+        # what it is compared with is where the branch began, and not what main is by now
+        self.land("app/a.txt", "changed\n")
+        self.s.git(self.wt, "fetch", "-q", "origin")
+        self.assertFalse(self.verify(container={**box, "setup": "! grep changed app/a.txt"})["infra"])
+        # what the first run left does not make the others fail
+        left = "if test -e lib/bad; then exit 1; fi; grep changed app/a.txt && touch lib/bad && exit 1 || true"
+        self.assertFalse(self.verify(container={**box, "setup": left})["infra"])
         # a server that did not answer once
         once = 'test -e "$BIN/up" || { touch "$BIN/up"; exit 1; }'
         r = self.verify(container={**box, "setup": once})
@@ -390,7 +458,7 @@ class Run(Fake, without_tests(test_swarm.Base)):
         self.verify()
         r = self.c.run(self.s, self.settings(), "sleep 30", self.wt, 1)
         name = self.calls()[-1][self.calls()[-1].index("--name") + 1]
-        self.assertEqual((r.returncode, self.calls("rm")[-1]), (124, ["rm", "-f", name]))
+        self.assertEqual((r.returncode, self.calls("rm")[-1]), (124, ["rm", "-f", "-v", name]))
         self.assertIn("timed out", r.stderr)
 
     def test_docker_that_hangs_blames_nobody(self):
@@ -417,9 +485,97 @@ class Run(Fake, without_tests(test_swarm.Base)):
         self.assertEqual(self.s.git(self.repo, "worktree", "add", "-q", "--detach", f"{self.wt}.faults").returncode, 0)
         self.flag("left")
         self.verify()
-        self.assertEqual([x for x in self.calls("rm") if "abc" in x], [["rm", "-f", "abc"]] * 2)
+        self.assertEqual([x for x in self.calls("rm") if "abc" in x], [["rm", "-f", "-v", "abc"]] * 2)
         for folder, a in zip((f"{self.wt}.faults", self.wt), self.calls("ps")):
             self.assertIn(f"label=ticketswarm={folder}", a)
+
+    def test_a_long_reason_keeps_its_end(self):
+        got = self.c.short("docker: Error " + "x" * 900 + " permission denied")
+        self.assertTrue(got.startswith("docker: Error") and got.endswith("permission denied") and len(got) <= 300, got)
+        self.assertEqual(self.c.short("a b"), "a b")
+
+    def test_a_folder_without_any_rights(self):
+        """Tests for "permission denied" leave one behind."""
+        self.verify(container={"image": "app:dev", "own": ["lib"], "setup": "true"})
+        p, out = self.s.projects()["p"], self.d / "out"
+        out.mkdir()
+        out.chmod(0o755)
+        for x in ("q", "lib/q"):
+            r = self.c.run(self.s, p, f"mkdir -p {x}/r/s && ln -s {out} {x}/r/out && chmod 000 {x}/r {x}", self.wt, 9)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse(self.c.box(self.wt).exists())
+        self.assertEqual(self.c.install(self.s, p, self.wt).returncode, 0)
+        self.assertEqual(list((self.c.own(self.wt) / "lib").iterdir()), [])
+        self.assertEqual(out.stat().st_mode & 0o777, 0o755)  # a link in the folder is not followed
+
+    def test_what_is_left_and_cannot_be_removed_stops_the_step(self):
+        self.verify()
+        self.c.box(self.wt).mkdir()
+
+        def remove(path):
+            raise OSError(13, "Permission denied")
+
+        self.c.remove = remove
+        self.assertIn("could not remove what an earlier container left", self.verify()["why"])
+        self.assertTrue(self.r["infra"])
+        with self.assertRaisesRegex(self.c.Stopped, "could not empty the folders"):
+            self.c.install(
+                self.s, {**self.s.projects()["p"], "container": {"image": "x", "own": ["a"], "setup": "b"}}, self.wt
+            )
+
+    def test_only_you_can_read_the_copy(self):
+        self.assertTrue(self.verify(proof="test $(ls -ld . | cut -c1-10) = drwx------")["ok"], self.r)
+
+    def test_a_container_that_somebody_kills_is_tried_again(self):
+        self.verify()
+        p = self.s.projects()["p"]
+        for code in (0, 3):
+            self.flag("killed")
+            self.assertEqual(self.c.run(self.s, p, f"exit {code}", self.wt, 9).returncode, code)
+        n = len(self.calls())
+        self.assertEqual(self.c.run(self.s, p, "exit 137", self.wt, 9).returncode, 137)  # its own doing
+        self.assertEqual(len(self.calls()), n + 2)
+        self.flag("no-memory")
+        r = self.c.run(self.s, p, "true", self.wt, 9)
+        self.assertEqual(r.returncode, 137)
+        self.assertIn("the container ran out of memory", r.stderr)
+
+    def test_a_kill_does_not_show_that_the_proof_tests_the_change(self):
+        self.settings()
+        self.make(
+            "x", proof='grep -q new app/a.txt || test -e "$BIN/once" || touch "$BIN/killed" "$BIN/once"', area=["app"]
+        )
+        self.commit("x", "app/a.txt", "new\n")
+        self.commit("x", "app/a.test.txt", "new\n")
+        r = self.verify()
+        self.assertFalse(r["ok"])
+        self.assertIn("passes without", r["why"])
+
+    def test_a_container_that_does_not_start_in_time(self):
+        self.verify()
+        self.flag("slow")
+        with self.assertRaisesRegex(self.c.Stopped, "did not run to its end"):
+            self.c.run(self.s, self.s.projects()["p"], "true", self.wt, 1)
+
+    def test_a_docker_whose_containers_cannot_write_here(self):
+        self.flag("not-mine")
+        r = self.verify()
+        self.assertEqual((r["ok"], r["infra"], self.calls()), (False, True, []))
+        self.assertIn("a container cannot write into the folders that it gets here: cannot create swarm-try", r["why"])
+
+    def test_a_change_that_no_proof_would_see(self):
+        r = self.verify(container={"image": "app:dev", "own": ["app/lib", "ap"]}, path="app/lib/a.txt")
+        self.assertEqual((r["ok"], r["infra"]), (False, False))
+        self.assertIn("a folder that the container keeps for itself: app/lib/a.txt", r["why"])
+        self.assertEqual(self.c.hidden({"container": None}, ["a"]), [])
+        self.assertEqual(
+            self.c.hidden({"container": {"image": "x", "own": ["ap"]}}, ["app/a", "ap/a", "ap"]), ["ap/a", "ap"]
+        )
+        self.land("lib/a.txt")
+        p = self.settings(container={"image": "app:dev", "own": ["lib"]})
+        why, waits = self.c.not_ready(self.s, p)
+        self.assertEqual(waits, "container")
+        self.assertIn("files that git tracks, such as lib/a.txt", why)
 
     def test_nothing_is_kept_when_the_item_is_over(self):
         self.verify(container={"image": "app:dev", "own": ["node_modules"]})
@@ -448,7 +604,7 @@ class Run(Fake, without_tests(test_swarm.Base)):
         self.assertTrue(self.c.box(self.wt).exists())
         self.flag("stuck", False)
         self.s.cleanup.release(self.s, self.st, p, "p", "x", e)
-        self.assertIn(["rm", "-f", "abc"], self.calls("rm"))
+        self.assertIn(["rm", "-f", "-v", "abc"], self.calls("rm"))
         self.assertFalse(self.c.box(self.wt).exists())
 
     def test_what_is_left_of_the_copy_for_small_faults(self):
@@ -458,6 +614,15 @@ class Run(Fake, without_tests(test_swarm.Base)):
             f.mkdir()
             self.s.steps.faults.drop(self.s, self.s.projects()["p"], self.wt)
             self.assertFalse(f.exists())
+
+    def test_a_container_with_a_fault_in_it_that_cannot_be_ended_stops_the_step(self):
+        self.verify()
+        self.c.box(self.wt.with_name("swarm-x.faults")).mkdir()
+        self.flag("left")
+        self.flag("stuck")
+        n = len(self.calls("ps"))
+        self.assertIn("could not end a container", self.verify()["why"])
+        self.assertEqual((self.r["infra"], len(self.calls("ps"))), (True, n + 1))
 
     def test_the_copy_for_small_faults_counts_what_the_container_keeps(self):
         self.verify()
@@ -509,6 +674,14 @@ class Run(Fake, without_tests(test_swarm.Base)):
         self.assertEqual(self.c.run(self.s, self.settings(), "touch old; exit 3", self.wt, 9).returncode, 3)
         self.assertEqual(self.c.run(self.s, self.settings(), "test ! -e old -a ! -s .git", self.wt, 9).returncode, 0)
 
+    def waits_quietly(self):
+        """No step starts while what it needs is not there."""
+        real, started = self.s.spawn, []
+        self.s.spawn = lambda *a: started.append(a) or real(*a)
+        self.tick()
+        self.s.spawn = real
+        self.assertEqual(started, [])
+
     def publish(self):
         self.s.do_publish("p", "x")
         return self.s.load(self.s.ROOT / "jobs/p-x-publish.json", {})
@@ -517,17 +690,75 @@ class Run(Fake, without_tests(test_swarm.Base)):
         """A container that could not do its work at the end costs no new builder."""
         self.verify(auto=True)
         self.st["items"]["p/x"].update(state="publishing", pid=0, attempt=1, sha=self.r["sha"])
-        self.flag("no-image")
+        self.flag("no-sh")
         self.publish()
-        self.tick()
+        said = self.tick()
         e = self.st["items"]["p/x"]
         self.assertEqual((e["state"], e["attempt"], e["recheck"]), ("parked", 1, True))
+        self.assertIn("I could not test x: the container did not run", " ".join(said))
+        e.update(state="publishing")
+        self.assertNotIn("I could not test x", " ".join(self.tick()))  # once is enough
+        self.flag("no-sh", False)
+        self.s.do_verify("p", "x")
+        e.update(state="verifying")
+        self.tick()
+        self.assertFalse(self.st["seen"].get("p-untested"))
+
+    def test_an_image_that_is_missing_holds_the_project_and_not_the_item(self):
+        self.flag("no-image")
+        self.verify(auto=True)
+        self.st["items"]["p/x"].update(state="verifying", pid=0, attempt=1)
+        said = [" ".join(self.tick()) for _ in range(3)]
+        e = self.st["items"]["p/x"]
+        why = "the Docker image app:dev is not on this computer. Build it or pull it"
+        self.assertEqual(
+            (e["state"], e["waits"], e["why"], e["attempt"]), ("verifying", "container", f"waiting: {why}", 1)
+        )
+        self.assertEqual([x.count(why) for x in said], [1, 0, 0])
+        self.assertIn("nothing new starts there", said[0])
+        self.waits_quietly()
+        self.assertIn(("container", why), self.s.holds(self.st, "p", self.s.projects()["p"], {}, 0))
+        self.flag("no-image", False)
+        self.tick()
+        self.tick()
+        self.assertEqual(
+            (e["state"], e["attempt"], self.s.holds(self.st, "p", self.s.projects()["p"], {}, 0)), ("checking", 1, [])
+        )
+
+    def test_a_proof_that_stops_docker_does_not_run_for_ever(self):
+        self.verify(proof='test -e "$BIN/fine" || touch "$BIN/dies"', auto=True)
+        e = self.st["items"]["p/x"]
+        e.update(state="verifying", pid=0, attempt=1)
+        said = ""
+        for _ in range(12):
+            said += " ".join(self.tick())
+            if (self.bin / "off").exists():
+                self.flag("off", False)
+        self.assertEqual((e["state"], e["attempt"], e["recheck"], "cut" in e), ("parked", 1, True, False))
+        self.assertIn("Docker went off three times while x was tested", said)
+        self.assertEqual(len(self.calls()), 3)
+        e.update(state="verifying", cut=2)
+        self.flag("fine")
+        self.s.do_verify("p", "x")
+        self.tick()
+        self.assertNotIn("cut", e)
+
+    def test_a_check_is_not_left_out_after_docker_went_off(self):
+        """The merge was done by the first try, so the second one finds nothing new on main."""
+        self.verify(auto=True, checks=["test ! -e other.txt"])
+        self.land()
+        self.flag("dies")
+        self.assertEqual(self.publish()["waits"], "docker")
+        self.flag("off", False)
+        out = self.publish()
+        self.assertFalse(out["ok"])
+        self.assertIn("after merging main, a project check failed", out["why"])
 
     def test_what_a_killed_publish_left_is_ended(self):
         self.verify()
         self.flag("left")
         self.publish()
-        self.assertIn(["rm", "-f", "abc"], self.calls("rm"))
+        self.assertIn(["rm", "-f", "-v", "abc"], self.calls("rm"))
 
     def test_publish_runs_the_checks_inside_after_a_merge(self):
         self.verify(auto=True, checks=[INSIDE])
@@ -544,10 +775,11 @@ class Run(Fake, without_tests(test_swarm.Base)):
         self.assertIn("fails on main too", r["why"])
         self.assertEqual(len(self.calls()), 3 + 4)
 
-    def land(self, path="other.txt"):
+    def land(self, path="other.txt", text="{}\n"):
         self.s.git(self.repo, "checkout", "-q", "main")
-        (self.repo / path).write_text("{}\n")
-        for cmd in (["add", "."], ["commit", "-qm", "x"], ["push", "-q", "origin", "main"]):
+        (self.repo / path).parent.mkdir(exist_ok=True)
+        (self.repo / path).write_text(text)
+        for cmd in (["add", "."], ["commit", "-qm", "of somebody else"], ["push", "-q", "origin", "main"]):
             self.assertEqual(self.s.git(self.repo, *cmd).returncode, 0)
 
     def test_a_set_up_that_docker_broke_off_is_made_good_later(self):
@@ -570,8 +802,9 @@ class Run(Fake, without_tests(test_swarm.Base)):
         self.land()
         self.s.do_publish("p", "x")
         self.assertEqual(len(self.calls()), 5)
-        self.settings(container={**box, "setup": "exit 4"})
+        self.settings(container={**box, "setup": "echo ghp_" + "a1B2" * 9 + "; exit 4"})
         out = self.publish()
+        self.assertEqual(out["tail"].strip(), "[hidden]")
         self.assertEqual((out["ok"], out["infra"], out["keep"], len(self.calls())), (False, True, True, 6))
         self.assertIn("the container's setup failed after merging main (exit 4)", out["why"])
         self.flag("off")
@@ -655,7 +888,7 @@ class Merge(Fake, without_tests(test_swarm.Auto)):
 
     def test_what_was_left_is_ended_first(self):
         self.land_together(flag="left")
-        self.assertIn(["rm", "-f", "abc"], self.calls("rm"))
+        self.assertIn(["rm", "-f", "-v", "abc"], self.calls("rm"))
 
     def test_a_setup_that_fails_does_not_blame_main(self):
         said, broken = self.land_together(setup="test ! -f app/zzz.txt")
