@@ -18,6 +18,7 @@ Each project lives in `~/.hermes/swarm/projects/<name>/`. After changing a file 
 | `checks` | commands that must exit 0 on every change |
 | `protected` | paths no bot may change |
 | `risky` | paths that always get a second check |
+| `faults` | such as `5`: on `risky` paths, code puts [small faults](#small-faults-in-changed-lines) into the changed lines and looks if a test notices them. `true` means 10, and 50 is the most. Off if not set, and also if it is not a whole number |
 | `also_allowed` | paths any item may change, such as a lock file |
 | `dependency_check` | audit command, run when dependencies change |
 | `auto` | plan and start work without asking |
@@ -118,6 +119,25 @@ The first must show the note, and the second must print `[]`.
 ## Tokens
 
 `swarm score` starts with the [live scoreboard](evals.md#the-live-scoreboard). Below it, it shows what items cost, by bot, how much came from the cache, and how much went on work that never became a pull request. It shows what [a normal run](#stop-a-runaway-run) costs. It ends with the [problems that bots report](self-improvement.md#problems-that-bots-report) most often. Counts are weighted by price: output 5, cache writes 1.25, cache reads 0.1.
+
+### Small faults in changed lines
+
+The swarm always takes a change out and runs the proof again. That shows that a test notices the change, and not that it notices a mistake in it. With `"faults": 5` and at least one path in `risky`, code goes further. After all other checks have passed, it puts up to five small faults into the changed lines, one at a time. After each it runs the proof, and then the project's checks if the proof did not notice. The checker's card gets the numbers, and file, line, old and new code of each fault that the proof did not notice. Nothing is rejected by code for them.
+
+- **What is a fault:** `<` becomes `<=`, `==` becomes `!=`, `and` becomes `or`, a `not` goes, `True` becomes `False`, `+` becomes `-`, or a call on a line of its own is left out. There is at most one on each line, and they are spread over the change.
+- **Where:** only in new or changed lines of `risky` paths, and never in tests, in lines that start with a call to a logger or to print, or in types and text between tags as far as code can tell. It knows Python, JavaScript, TypeScript, Go, Java, Kotlin, C#, Rust, C and C++. It leaves strings and comments alone. For all but Python it finds them with patterns and not with a parser, so it can be wrong. A file where it sees that it cannot tell them from code is passed over, and the checker is told which.
+- **It happens in a copy.** That is a second worktree with all that git ignores, such as installed packages and `.env` files. It is removed afterwards. Links and text files among those, such as a virtual environment, can hold the full path of the bot's folder. In the copy that path is changed. Nothing locks the bot's folder, though: a command that finds it some other way, such as in a file that is not text, could still write there.
+- **Not in every project:** submodules are empty in the copy. If the proof needs them, no fault is tried, and the checker is told why.
+- **The faulty code really runs, as you.** A missing `not` can run what the change was careful not to run. So switch this on only where the tests use test data, and nothing that they can reach is real.
+- **A missed fault is not always a missing test.** Some change nothing that anyone can see. The checker is asked to look hardest at these lines, and to fail the change for one only if access, money or data would be at risk.
+- **If no fault in a file was noticed,** the whole file is broken once. If nothing fails then either, no test loads it, or the tests run code from another folder. The card says so.
+- **A fault that only a project check noticed is counted apart,** and is on the card with the name of that check. A check that runs no tests, such as one for format or types, can fail for reasons that have nothing to do with the rule that broke.
+- **A fault counts as noticed if a command fails for any reason,** also if the faulty code does not compile. If a command takes more than three times as long as in the copy without a fault, that is counted apart too. At the end the good code runs once more. If it no longer passes, the numbers are not counted, and the checker is told.
+- **It takes time and space:** one run of the proof and the checks in the copy, then at least one run of the proof for each fault. No command is started after ten minutes, and one that still runs is ended. What is left is the removal of the copy. A copy is only made if 10 GB of disk stay free, counted as if it shared no space. If something goes wrong, the work goes on, and the checker is told that not all faults were tried.
+
+The builder is told on its card where this applies. `swarm score` shows how many faults were tried, how many the proof noticed, and how many only a project check.
+
+Google does this in its code reviews, also only for changed code and with a limit for each line ([source 36](research.md#sources)). Its researchers report that developers who used it wrote more tests ([source 37](research.md#sources)). Nobody has measured what it does for bots.
 
 ### Stop a runaway run
 
