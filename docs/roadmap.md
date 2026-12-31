@@ -24,6 +24,7 @@ What exists, what comes next, and how we will know each piece is done.
 - Works with Hermes 0.19.0, which cannot read a card from a file or pause a board
 - The builder and the checker are told what the terminal blocks, and what to do instead
 - The next step starts within seconds of the last one, and not at the next two-minute round
+- A builder's run that costs many times the normal is stopped, if a project [asks for it](configuration.md#stop-a-runaway-run). No real project has used it yet
 - Install, upgrade and undo
 
 It has automated tests with fake bots. **It has no published record on real tickets yet.** Getting one comes first.
@@ -128,7 +129,6 @@ Built, and off by default. A separate bot reads each change and is told nothing 
 
 The reasons for some of these are in [gaps.md](gaps.md).
 
-- **Stop runaway runs** at a multiple of the normal cost.
 - **Small faults in changed lines** on risky paths, to test the tests.
 - **Isolation.** Run bots in a container or as a separate user. Today they run as you.
 - **Other runners.** Hermes Agent is the only one supported.

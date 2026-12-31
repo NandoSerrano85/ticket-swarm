@@ -50,6 +50,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import budget  # noqa: E402
 import cleanup  # noqa: E402
 import exam  # noqa: E402
 import frontend  # noqa: E402
@@ -261,6 +262,7 @@ def seal():
         ROOT / "lessons.py",
         ROOT / "review.py",
         ROOT / "cleanup.py",
+        ROOT / "budget.py",
         ROOT / "frontend.py",
         ROOT / "ui-check.mjs",
         ROOT / "steps.py",
@@ -808,6 +810,8 @@ def tick(st, now=None, dry=False, woken=False):
         # a failed attempt or a failed plan is the signal that the cheap model is not enough, never the model's own opinion
         strong = has_senior() and (n > 1 or e.get("depth", 0) > 0)
         e["senior"] = strong or e.get("senior", False)
+        by = "senior" if strong else "builder"
+        before = budget.spent(sys.modules[__name__], p, i, by)  # by its earlier runs in this folder
         body = build_body(p, pr, i, it, wt, feedback)
         if strong and n > 1:
             body += "\nThe earlier attempt's commits are on this branch. Find out why it failed, keep what is right and redo the rest.\n"
@@ -815,12 +819,12 @@ def tick(st, now=None, dry=False, woken=False):
             p,
             f"{i}: {it['goal']}"[:110],
             body,
-            "senior" if strong else "builder",
+            by,
             wt,
             f"swarm-{pr}-{i}-{e.get('round', 1)}-build-{n}",
         )
         e.setdefault("cards", []).append(e["card"])
-        e.update(state="building", attempt=n, started=e.get("started") or int(now), why="")
+        e.update(state="building", attempt=n, started=e.get("started") or int(now), why="", maker=by, spent=before)
 
     def again(pr, i, e, it, why, log=False):
         if e["attempt"] >= MAX_ATTEMPTS:
@@ -832,6 +836,22 @@ def tick(st, now=None, dry=False, woken=False):
         if asked(pr, i, e):
             why += "\n\nThis still has to be answered too:\n" + asked(pr, i, e)
         start(pr, i, e, it, why)
+
+    def runaway(pr, i, e, it):
+        """A run that costs many times the normal seldom ends well. It is a failed attempt, so the second one, or a new plan, is next."""
+        p, me = at(projs[pr], it), sys.modules[__name__]
+        times = budget.over(me, p, pr, i, it, e)
+        if not times or not cleanup.halt(me, p["board"], e["card"]):
+            return
+        budget.note(me, p, pr, i, it, e, stopped=True)
+        cleanup.stop_processes(me, worktree(p, i)[0])
+        st["digest"].append(f"✋ {pr}: I stopped a run of {i}. It had cost {times:.1f} times as much as a normal one.")
+        why = (
+            f"the run was stopped and not finished, because it had cost {times:.1f} times as much as a normal one here. What it did is "
+            "still in the worktree, perhaps not committed. Look at `git status` and `git log` first. Keep what is right, drop the "
+            "rest, and take the most direct way to the goal."
+        )
+        again(pr, i, e, it, why)
 
     def pr_review_text(pr, i):
         return load(ROOT / "jobs" / f"{pr}-{i}-pr-review.json", {}).get("text", "")
@@ -1174,6 +1194,7 @@ def tick(st, now=None, dry=False, woken=False):
                     said += lessons.finished(sys.modules[__name__], st, pr, p, i, e, text, now)
                     text = lessons.without(text)  # what is left may go on the pull request
                     if e["state"] == "building":
+                        budget.note(sys.modules[__name__], p, pr, i, it, e)
                         if e.get("fixing"):
                             e["answer"] = security.redact(text or "").strip()[:4000]
                         e.update(state="verifying", pid=spawn("verify", pr, i))
@@ -1197,6 +1218,8 @@ def tick(st, now=None, dry=False, woken=False):
                     wait_for_docker(pr, i, e)
                 elif c["status"] in ("blocked", "triage", "scheduled"):
                     park(pr, i, e, (last["summary"] or c["error"] or "the bot stopped and asked for help"))
+                elif c["status"] == "running" and e["state"] == "building":
+                    runaway(pr, i, e, it)
                 elif (
                     c["status"] != "running" and sum(r["outcome"] not in (None, "rate_limited") for r in c["runs"]) >= 2
                 ):
