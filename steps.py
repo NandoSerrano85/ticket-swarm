@@ -9,6 +9,8 @@ import cleanup
 import frontend
 import security
 
+NOTHING = "no committed change"
+
 
 def check_change(sw, p, it, wt):
     """Path checks: judge the diff itself, never the builder's own account of it."""
@@ -23,7 +25,7 @@ def check_change(sw, p, it, wt):
     ]
     files = [r[-1] for r in rows]
     if not files:
-        return "no committed change", files
+        return NOTHING, files
     outside = [f for f in files if not any(sw.within(f, a) for a in it["area"] + p.get("also_allowed", []))]
     if outside:
         return "changed files outside the item's area: " + ", ".join(outside[:5]), files

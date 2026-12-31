@@ -811,7 +811,7 @@ def tick(st, now=None, dry=False, woken=False):
         strong = has_senior() and (n > 1 or e.get("depth", 0) > 0)
         e["senior"] = strong or e.get("senior", False)
         by = "senior" if strong else "builder"
-        before = budget.spent(sys.modules[__name__], p, i, by)  # by its earlier runs in this folder
+        run = budget.begin(sys.modules[__name__], p, i, it, by, n)
         body = build_body(p, pr, i, it, wt, feedback)
         if strong and n > 1:
             body += "\nThe earlier attempt's commits are on this branch. Find out why it failed, keep what is right and redo the rest.\n"
@@ -824,9 +824,11 @@ def tick(st, now=None, dry=False, woken=False):
             f"swarm-{pr}-{i}-{e.get('round', 1)}-build-{n}",
         )
         e.setdefault("cards", []).append(e["card"])
-        e.update(state="building", attempt=n, started=e.get("started") or int(now), why="", maker=by, spent=before)
+        e.update(state="building", attempt=n, started=e.get("started") or int(now), why="", run=run)
+        e.pop("stop", None)
 
-    def again(pr, i, e, it, why, log=False):
+    def again(pr, i, e, it, why, log=False, tip=""):
+        """`tip` is for the next builder only, and not for the planner or the owner."""
         if e["attempt"] >= MAX_ATTEMPTS:
             return park(pr, i, e, f"two attempts failed. Last: {why}", log=log)
         if not e.get("fixing"):  # a builder writes new code that no reviewer has seen, so none counts any more
@@ -835,23 +837,36 @@ def tick(st, now=None, dry=False, woken=False):
                 del e["deep"]  # so the pull request is read again
         if asked(pr, i, e):
             why += "\n\nThis still has to be answered too:\n" + asked(pr, i, e)
-        start(pr, i, e, it, why)
+        start(pr, i, e, it, f"{why}\n{tip}" if tip else why)
 
-    def runaway(pr, i, e, it):
-        """A run that costs many times the normal seldom ends well. It is a failed attempt, so the second one, or a new plan, is next."""
+    def runaway(pr, i, e, it, times):
+        """A run that costs many times the normal is a failed attempt, so the second one, or a new plan, is next. That starts
+        only when the bot has really ended, because it works in the same folder. False if the bot was done after all."""
         p, me = at(projs[pr], it), sys.modules[__name__]
-        times = budget.over(me, p, pr, i, it, e)
-        if not times or not cleanup.halt(me, p["board"], e["card"]):
-            return
-        budget.note(me, p, pr, i, it, e, stopped=True)
+        e.setdefault("stop", {"times": times, "at": int(now)})
+        how = cleanup.halt(me, p["board"], e["card"])
+        if how == "done":
+            del e["stop"]
+            return False
+        if how == "waits":
+            st["closing"].append(e["card"])
+            if now - e["stop"]["at"] > 600 and not e["stop"].get("told"):
+                e["stop"]["told"] = True
+                said.append(
+                    f"⚠️ {pr}: a run of {i} has cost {times:.1f} times as much as a normal one, and I could not stop it. I go on "
+                    f"trying. Its card is {e['card']} on the board {p['board']}."
+                )
+            return True
+        budget.note(me, p, pr, i, e, stopped=True)
         cleanup.stop_processes(me, worktree(p, i)[0])
         st["digest"].append(f"✋ {pr}: I stopped a run of {i}. It had cost {times:.1f} times as much as a normal one.")
-        why = (
-            f"the run was stopped and not finished, because it had cost {times:.1f} times as much as a normal one here. What it did is "
-            "still in the worktree, perhaps not committed. Look at `git status` and `git log` first. Keep what is right, drop the "
-            "rest, and take the most direct way to the goal."
+        tip = (
+            "What it did is still in the worktree, perhaps not committed. Look at `git status` and `git log` first. Keep what is right, "
+            "drop the rest, and take the most direct way to the goal."
         )
-        again(pr, i, e, it, why)
+        why = f"the run was stopped and not finished, because it had cost {times:.1f} times as much as a normal one"
+        again(pr, i, e, it, why, tip=tip)
+        return True
 
     def pr_review_text(pr, i):
         return load(ROOT / "jobs" / f"{pr}-{i}-pr-review.json", {}).get("text", "")
@@ -1148,6 +1163,14 @@ def tick(st, now=None, dry=False, woken=False):
                 c = board_card(p["board"], e["card"])
                 if e["card"] in st["held"]:
                     continue
+                if e["state"] == "building" and c:
+                    budget.started(sys.modules[__name__], p, i, e, len(c["runs"]))
+                    times = e["stop"]["times"] if e.get("stop") else 0
+                    if not times and c["status"] == "running":
+                        times = budget.over(sys.modules[__name__], p, pr, i, e)
+                    if times and runaway(pr, i, e, it, times):
+                        continue
+                    c = board_card(p["board"], e["card"]) if times else c  # it was done just before it could be stopped
                 if c is None or c["status"] == "archived":
                     park(pr, i, e, "its card was removed from the board", infra=True)
                     continue
@@ -1194,7 +1217,6 @@ def tick(st, now=None, dry=False, woken=False):
                     said += lessons.finished(sys.modules[__name__], st, pr, p, i, e, text, now)
                     text = lessons.without(text)  # what is left may go on the pull request
                     if e["state"] == "building":
-                        budget.note(sys.modules[__name__], p, pr, i, it, e)
                         if e.get("fixing"):
                             e["answer"] = security.redact(text or "").strip()[:4000]
                         e.update(state="verifying", pid=spawn("verify", pr, i))
@@ -1218,8 +1240,6 @@ def tick(st, now=None, dry=False, woken=False):
                     wait_for_docker(pr, i, e)
                 elif c["status"] in ("blocked", "triage", "scheduled"):
                     park(pr, i, e, (last["summary"] or c["error"] or "the bot stopped and asked for help"))
-                elif c["status"] == "running" and e["state"] == "building":
-                    runaway(pr, i, e, it)
                 elif (
                     c["status"] != "running" and sum(r["outcome"] not in (None, "rate_limited") for r in c["runs"]) >= 2
                 ):
@@ -1250,6 +1270,10 @@ def tick(st, now=None, dry=False, woken=False):
                         continue
                 if e.pop("idle", None):
                     e["why"] = ""
+                if kind == "verify":  # by now the bot's program has written down all it used
+                    if r.get("why") == steps.NOTHING:
+                        e.pop("run", None)
+                    budget.note(sys.modules[__name__], p, pr, i, e)
                 unread = kind == "verify" and r["ok"] and p.get("code_review")
                 if unread and not review.ready(sys.modules[__name__]):
                     # the work is done. It keeps its place, and the owner hears below what is missing

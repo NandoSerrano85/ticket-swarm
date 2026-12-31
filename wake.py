@@ -47,8 +47,11 @@ def closed(sw, card, ended):
     """The bot's own program has ended too. Until then it may still write in the folder that the next step tests.
 
     Hermes 0.19.0 starts a bot with `work kanban task <card>`, and forgets its process number when the card ends."""
-    if time.time() - ended >= CLOSING:
-        return True
+    return time.time() - ended >= CLOSING or gone(sw, card)
+
+
+def gone(sw, card):
+    """No program works on this card. If the list of programs cannot be read, nobody knows."""
     table = sw.cleanup.processes(sw)
     return os.getpid() in table and not any(card in x[3].split() for x in table.values())
 

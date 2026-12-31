@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import signal
+import sqlite3
 import time
 from pathlib import Path
 
@@ -110,12 +111,20 @@ def end_card(sw, board, card):
 
 
 def halt(sw, board, card):
-    """Stop a bot that still works. False if it was done just before, or if it could not be stopped."""
-    sw.sh(["hermes", "kanban", "--board", board, "reclaim", card, "--reason", "swarm: it cost too much"])
-    if (sw.board_card(board, card) or {}).get("status") != "ready":
-        return False
-    sw.sh(["hermes", "kanban", "--board", board, "archive", card])  # else it would be started again
-    return True
+    """Stop a bot that still works. `stopped` once its card cannot be started again and its program has ended, `done` if it
+    finished just before, and else `waits`: then it is tried again on the next pass."""
+    try:
+        if (sw.board_card(board, card) or {}).get("status") == "running":
+            sw.sh(["hermes", "kanban", "--board", board, "reclaim", card, "--reason", "swarm: it cost too much"])
+        c = sw.board_card(board, card)
+        if c and c["status"] in ("ready", "scheduled"):  # Hermes would start it again
+            sw.sh(["hermes", "kanban", "--board", board, "archive", card])
+            c = sw.board_card(board, card)
+    except sqlite3.Error:
+        return "waits"
+    if c and c["status"] not in ("running", "ready", "scheduled", "archived"):
+        return "done"
+    return "waits" if c and c["status"] != "archived" or not sw.wake.gone(sw, card) else "stopped"
 
 
 def stop_card(sw, p, e):
