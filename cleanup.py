@@ -172,6 +172,7 @@ def release(sw, st, p, pr, i, e):
     not merged stays for KEEP_DAYS."""
     for q in places(p):
         wt, branch = folder(q, i), branch_of(q, i)
+        sw.steps.faults.drop(sw, q, wt)  # left by a check that was killed
         if wt.exists():
             sw.steps.restore(sw, wt)
             stop_processes(sw, wt)
