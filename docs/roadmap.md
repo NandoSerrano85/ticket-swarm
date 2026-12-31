@@ -120,6 +120,7 @@ Built, and off by default. A separate bot reads each change and is told nothing 
 - [x] An exam with planted faults compares the checker alone with the checker and the reviewer
 - [x] Good changes that it rejects are counted in the same exam
 - [x] It can read the open pull request in depth. What it finds is a comment there, and a builder fixes it on the same pull request
+- [x] It can do so two or three times, each time in a new session, so that the first answer is read with fresh eyes too
 - [x] Where code merges, nothing merges before that review, and a pull request it could not read is left to the owner
 - [ ] First scores published
 
