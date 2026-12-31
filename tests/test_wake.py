@@ -129,6 +129,22 @@ class Over(Base):
         self.s.save(f, {**self.s.load(f, {}), "enabled": False})
         self.assertFalse(self.over())
 
+    def test_a_step_that_waits_wakes_nobody(self):
+        self.job(5, ok=True)
+        self.st["items"]["p/x"]["waits"] = "docker"
+        self.assertFalse(self.over())
+
+    def test_a_board_that_cannot_be_read_hides_no_other_bot(self):
+        self.card(5)
+        d = self.d / "kanban/boards/broken"
+        d.mkdir()
+        (d / "kanban.db").write_text("")
+        self.s.save(self.s.home("a") / "harness.json", {"enabled": True, "repo": str(self.repo), "board": "broken"})
+        self.st["items"] = {"a/z": {"state": "building", "card": "t9"}, **self.st["items"]}
+        with self.assertRaises(sqlite3.Error):
+            self.s.board_card("broken", "t9")
+        self.assertTrue(self.over())
+
     def test_the_pass_that_saw_it_ends_the_waking(self):
         """Else it would go round and round for as long as something ended stays as it is."""
         self.card(0)
@@ -213,6 +229,12 @@ class Pass(Base):
         self.card(None, "running")
         self.assertIn("OSError: boom", self.main("tick"))
         self.assertEqual(self.main("tick"), "")
+        key = "ghp_" + "a" * 36
+        self.w.start = lambda sw, mark: f"OSError: {key}"
+        self.st["seen"]["watcher"] = 0
+        said = self.main("tick")
+        self.assertIn("OSError", said)
+        self.assertNotIn(key, said)
 
     def test_a_woken_pass_leaves_a_bot_that_is_still_closing_down(self):
         """Another item woke it. The folder of this one may still change, so testing it has to wait."""
@@ -233,25 +255,40 @@ class Pass(Base):
         self.assertEqual(self.st["items"]["p/y"]["state"], "verifying")
         self.assertEqual(self.st["closing"], [])
 
-    def hold(self, seconds):
+    def test_a_regular_pass_takes_such_a_bot_as_before(self):
+        self.card(0)
+        self.programs[7] = (1, 0, "?", "python3 hermes -p builder --cli chat -q work kanban task t0")
+        self.main("tick")
+        self.assertEqual(self.st["items"]["p/x"]["state"], "verifying")
+
+    def test_a_bot_whose_item_is_over_is_stopped_after_a_woken_pass_too(self):
+        """Its files are free at once, so other work could start on them. It also spends tokens."""
+        self.st["seen"]["swept"] = "never"
+        self.card(None, "running")
+        self.st["items"]["p/x"].update(state="parked", ended=1)
+        self.main("tick", "--woken")
+        self.assertEqual(self.cleaned, [1])
+
+    def hold(self):
         lock = open(self.s.ROOT / "state.lock", "w")
+        self.addCleanup(lock.close)
         fcntl.flock(lock, fcntl.LOCK_EX)
-        t = threading.Timer(seconds, lock.close)
-        t.start()
-        self.addCleanup(t.join)
+        return lock
 
     def test_a_regular_pass_waits_for_a_woken_one(self):
         self.st["unsaid"] = ["one"]
-        self.hold(0.4)
+        t = threading.Timer(0.4, self.hold().close)
+        t.start()
+        self.addCleanup(t.join)
         self.assertEqual(self.main("tick"), "one\n")
 
     def test_but_not_for_ever_and_a_woken_one_not_at_all(self):
         self.st["unsaid"] = ["one"]
-        self.s.LOCK_WAIT = 0.3
-        self.hold(1.5)
-        t0 = time.time()
+        self.hold()
+        self.s.LOCK_WAIT, began = 60, time.time()
         self.main("tick", "--woken")
-        self.assertLess(time.time() - t0, 0.3)
+        self.assertLess(time.time() - began, 30)
+        self.s.LOCK_WAIT = 0.3
         self.assertEqual(self.main("tick"), "")
         self.assertEqual(self.st["unsaid"], ["one"])
 
@@ -314,6 +351,13 @@ class Watch(Base):
         self.w.watch(self.s, old)
         self.assertEqual(self.rounds, 0)
 
+    def test_it_still_looks_when_the_next_regular_pass_is_late(self):
+        old = f"{time.time() - 200:.6f}"
+        self.save(watcher=old)
+        self.each = lambda: self.rounds == 3 and self.save(watcher="another")
+        self.w.watch(self.s, old)
+        self.assertEqual(self.rounds, 3)
+
     def test_a_pass_that_crashes_is_not_tried_again_and_again(self):
         """The regular pass then crashes too, and its error reaches the owner."""
         self.job(5, ok=True)
@@ -322,10 +366,10 @@ class Watch(Base):
         self.w.watch(self.s, self.mark)
         self.assertEqual(len(self.passes), 1)
 
-    def test_a_board_that_is_just_being_written_is_looked_at_again(self):
+    def test_a_file_that_is_just_being_written_is_looked_at_again(self):
         self.job(5, ok=True)
         self.save()
-        real, faults = self.w.over, [sqlite3.OperationalError("locked"), ValueError("half a file"), OSError("gone")]
+        real, faults = self.w.over, [ValueError("half a file"), OSError("gone")]
 
         def over(sw, st):
             if faults:
@@ -333,7 +377,7 @@ class Watch(Base):
             return real(sw, st)
 
         self.w.over = over
-        self.each = lambda: self.rounds == 3 and self.save(watcher="another")
+        self.each = lambda: self.rounds == 2 and self.save(watcher="another")
         self.w.watch(self.s, self.mark)
         self.assertEqual((len(self.passes), faults), (1, []))
 

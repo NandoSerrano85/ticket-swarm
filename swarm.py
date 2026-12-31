@@ -23,7 +23,8 @@
   swarm.py ui <project> <id>         check one item's screens for accessibility, size, speed and focus
   swarm.py tickets <project>         which ticket files can start now, and what holds up the rest
   swarm.py score [project]           results so far, per project
-  swarm.py tick [--dry-run]          one scheduler pass (run by cron every 2 minutes, and by wake.py)
+  swarm.py tick [--dry-run]          one scheduler pass (run by cron every 2 minutes, and by wake.py). By hand,
+                                     what it says comes here and not in your chat, also what was kept for it
 
 Each project has its own harness in projects/<project>/: harness.json, rules.md, items, eval and runs.
 The scheduler is shared because every project uses the same machine and the same model quota. All state lives in state.json, which only this
@@ -78,7 +79,9 @@ MAX_FIXES = 3  # rounds of fixes on an open pull request before it is left to a 
 BILLING = "Look under Billing & plans in GitHub's settings, then run the checks again."
 PROOF_TIMEOUT = 20 * 60
 PUBLISH_TIMEOUT = 45 * 60
-LOCK_WAIT = 60  # seconds that a regular pass waits for a woken one, or for a command, to end
+LOCK_WAIT = (
+    60  # seconds that a regular pass waits for another one or a command. Hermes 0.19.0 lets a script run for an hour
+)
 QUOTA = re.compile(r"rate.?limit|quota|usage limit|\b429\b", re.I)
 # Only a hint. It counts when Docker also does not answer, so a change that prints this cannot dodge its failure.
 DOCKER = re.compile(
@@ -1751,7 +1754,10 @@ def main(a):
         me, st["passed"] = sys.modules[__name__], began
         said = st.pop("unsaid", []) + said
         if woken:  # only what a regular pass prints reaches the owner
-            return save(ROOT / "state.json", {**st, "unsaid": said})
+            save(ROOT / "state.json", {**st, "unsaid": said})
+            if st["enabled"] and any(what == "stop" for _, what in cleanup.todo(me, st, time.time())):
+                clean_up()  # a bot whose item is over must not go on. The rest waits for a regular pass
+            return None
         running = st["enabled"] and any(True for look in (wake.cards, wake.steps) for _ in look(me, st))
         st["watcher"] = f"{began:.6f}" if running else ""
         save(ROOT / "state.json", st)

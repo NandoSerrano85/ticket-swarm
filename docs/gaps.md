@@ -87,4 +87,4 @@ In this order. The first two decide whether the rest is worth doing.
 - **More builders at once.** See "When not to use a swarm" in [research.md](research.md).
 - **Changing when Hermes compresses a session.** `threshold: 0.65` in the bots' config does nothing for models under a 512K window, because Hermes raises it to 0.75. It is harmless, so it stays until an exam shows a better value.
 
-Hermes behaviour was read from the published `hermes-agent` 0.19.0 package, and the parts used here were run against it.
+Hermes behaviour was read from the published `hermes-agent` 0.19.0 package, and the parts used here were run against it. Two things were only read: how a bot's program is started, which is how `wake.py` knows that it still runs, and how the output of a scheduled script is sent.
