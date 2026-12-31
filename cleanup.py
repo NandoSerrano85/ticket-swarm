@@ -11,6 +11,8 @@ import sqlite3
 import time
 from pathlib import Path
 
+import container
+
 DAY = 86400
 OVER = ("merged", "set aside", "replaced", "dropped")
 PARKED_DAYS = 3  # a parked item may be tried again soon, so its folder stays a while
@@ -177,6 +179,7 @@ def release(sw, st, p, pr, i, e):
             sw.steps.faults.drop(sw, q, wt)  # left by a check that was killed
         except Exception as x:  # all else is still cleaned, and this is tried again
             trouble = x
+        container.drop(sw, q, wt)
         if wt.exists():
             sw.steps.restore(sw, wt)
             stop_processes(sw, wt)
