@@ -263,6 +263,7 @@ def seal():
         ROOT / "review.py",
         ROOT / "cleanup.py",
         ROOT / "budget.py",
+        ROOT / "faults.py",
         ROOT / "frontend.py",
         ROOT / "ui-check.mjs",
         ROOT / "steps.py",

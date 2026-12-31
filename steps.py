@@ -6,6 +6,7 @@ import re
 import time
 
 import cleanup
+import faults
 import frontend
 import security
 
@@ -113,9 +114,9 @@ def undone(sw, wt, base, files):
                 (wt / f).unlink(missing_ok=True)
 
 
-def probe(sw, cmd, wt):
+def probe(sw, cmd, wt, timeout=None):
     # no bytecode is kept, so nothing compiled from the old code can be picked up later
-    return sw.sh("export PYTHONDONTWRITEBYTECODE=1\n" + cmd, cwd=wt, timeout=sw.PROOF_TIMEOUT)
+    return sw.sh("export PYTHONDONTWRITEBYTECODE=1\n" + cmd, cwd=wt, timeout=timeout or sw.PROOF_TIMEOUT)
 
 
 def tests_the_change(sw, it, wt, base, files, diff):
@@ -178,8 +179,11 @@ def do_verify(sw, project, i):
         )
         if stop:
             why, tail = "security: " + "; ".join(stop[:5]), ""
+    took = {}  # the commands that passed, and how long each needed
     if not why:
+        t1 = time.time()
         r = sw.sh(it["proof"], cwd=wt, timeout=sw.PROOF_TIMEOUT)
+        took[it["proof"]] = time.time() - t1
         tail = shorten(r.stdout + r.stderr)
         fork = sw.git(wt, "merge-base", base, "HEAD").stdout.strip()
         if r.returncode:
@@ -189,7 +193,9 @@ def do_verify(sw, project, i):
             hints += [hint] if hint else []
             tail = "" if why else tail
         for c in [] if why else p.get("checks", []):  # this project's own checks
+            t1 = time.time()
             r = sw.sh(c, cwd=wt, timeout=sw.PROOF_TIMEOUT)
+            took[c] = time.time() - t1
             if not r.returncode:
                 continue
             tail = shorten(r.stdout + r.stderr)
@@ -204,6 +210,8 @@ def do_verify(sw, project, i):
                     if probe(sw, c, wt).returncode:  # not this bot's fault, so it does not cost an attempt
                         why, broken = f"`{c}` fails on main too, without this change", c
             break
+    if not why and not sw.git(wt, "status", "--porcelain").stdout.strip():
+        hints += faults.check(sw, p, wt, fork, files, took)
     screens, seen = frontend.resolve(sw, p, files), ""
     ui = bool(screens)
     if not why and ui:
