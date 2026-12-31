@@ -377,6 +377,18 @@ def look_through(wt, names, left):
     return size, links, texts, here
 
 
+def without(wt, names, skip):
+    """These names, and for a folder that holds one of `skip` what else is in it."""
+    out, todo = [], list(names)
+    while todo:
+        x = todo.pop()
+        if any(s.startswith(x + "/") for s in skip) and (wt / x).is_dir() and not (wt / x).is_symlink():
+            todo += [f"{x}/{y}" for y in os.listdir(wt / x)]
+        elif x not in skip:
+            out.append(x)
+    return out
+
+
 def copy(sw, p, wt, sha, left):
     """A checkout of its own at the same commit, with the installed packages and all else that git ignores.
 
@@ -396,8 +408,9 @@ def copy(sw, p, wt, sha, left):
     # not `__pycache__`: Python would take what it has compiled from the good code
     boxed, kept = container.setting(p), container.own(wt)
     if boxed:  # the container has these folders of its own
-        names = [x for x in names if x not in boxed.get("own", [])]
+        names = without(wt, names, boxed.get("own", []))
     size, links, texts, here = look_through(wt, names, left)
+    size *= 2 if boxed else 1  # each command gets a copy of the copy
     if boxed and kept.exists():
         size += look_through(kept, os.listdir(kept), left)[0]
     if shutil.disk_usage(wt).free - size < SPARE:

@@ -166,7 +166,16 @@ def contained(kind):
             except container.Stopped as x:
                 wt, _ = sw.worktree(sw.at(sw.projects()[project], sw.items(project)[i]), i)
                 more = {"sha": sw.git(wt, "rev-parse", "HEAD").stdout.strip()} if kind == "verify" else {}
-                r = {"ok": False, "why": str(x), "tail": "", "waits": x.waits, "infra": True, "keep": True, **more}
+                r = {
+                    "ok": False,
+                    "why": str(x),
+                    "tail": "",
+                    "waits": x.waits,
+                    "midway": x.midway,
+                    "infra": True,
+                    "keep": True,
+                    **more,
+                }
                 return sw.save(sw.ROOT / "jobs" / f"{project}-{i}-{kind}.json", r)
 
         return run
@@ -192,8 +201,12 @@ def do_verify(sw, project, i):
     p = sw.at(sw.projects()[project], it)
     wt, _ = sw.worktree(p, i)
     cleanup.stop_processes(sw, wt)  # a dev server the builder forgot would disturb the checks
-    with contextlib.suppress(Exception):  # and so would one with a fault in it, left by a check that was killed
+    try:  # and so would one with a fault in it, left by a check that was killed
         faults.drop(sw, p, wt)
+    except container.Stopped:
+        raise
+    except Exception:
+        pass
     container.begin(sw, p, wt)
     sha, t0 = sw.git(wt, "rev-parse", "HEAD").stdout.strip(), time.time()
     ready = sw.ROOT / "jobs" / f"{project}-{i}-prepare.json"
@@ -203,6 +216,10 @@ def do_verify(sw, project, i):
         if not r["ok"]:
             return sw.save(out, {**r, "sha": sha, "infra": True})
     why, files = check_change(sw, p, it, wt)
+    if not why and container.hidden(p, files):  # else no proof would ever see them
+        why = "changed files in a folder that the container keeps for itself: " + ", ".join(
+            container.hidden(p, files)[:5]
+        )
     tail, notes, hints, broken, waits, infra = "", [], [], "", "", False
     base = f"origin/{p.get('main', 'main')}"
     diff = sw.git(wt, "diff", "--no-color", "--no-ext-diff", f"{base}...HEAD").stdout
@@ -342,7 +359,8 @@ def do_publish(sw, project, i):
                 "waits": needs(sw, r),
             },
         )
-    for c in p.get("checks", []) if p.get("auto") and head != before else []:  # main moved, so check the combined code
+    # main moved, now or in an earlier try that was broken off, so check the combined code
+    for c in p.get("checks", []) if p.get("auto") and head != verified else []:
         r = container.run(sw, p, c, wt, sw.PROOF_TIMEOUT)
         if r.returncode:
             return sw.save(
