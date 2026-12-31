@@ -16,6 +16,14 @@ WEIGHT = {"input_tokens": 1, "cache_write_tokens": 1.25, "cache_read_tokens": 0.
 
 
 def tokens(sw, bot, where, args):
+    """As `read_tokens`, and {} too when they cannot be read."""
+    try:
+        return read_tokens(sw, bot, where, args)
+    except sqlite3.Error:
+        return {}
+
+
+def read_tokens(sw, bot, where, args):
     """Token counts from Hermes's own records for the sessions that match. {} when there are none."""
     db = sw.HERMES / "profiles" / bot / "state.db"
     if not db.exists():
@@ -28,8 +36,6 @@ def tokens(sw, bot, where, args):
             f"SELECT count(*), {', '.join(f'coalesce(sum({c}),0)' for c in cols)} FROM sessions WHERE {where}", args
         ).fetchone()
         return {"sessions": row[0], **dict(zip(cols, row[1:]))} if row[0] else {}
-    except sqlite3.Error:
-        return {}
     finally:
         con.close()
 
@@ -38,16 +44,18 @@ def weigh(t):
     return round(sum(t.get(c, 0) * w for c, w in WEIGHT.items()))
 
 
+def folder(p, i):
+    """What finds the sessions of one item. Every bot works on it in the same folder, so that is what ties them together."""
+    wt = Path(p["repo"]).expanduser() / ".worktrees" / f"swarm-{i}"
+    places = sorted({str(wt), str(wt.resolve())})
+    return f"cwd IN ({','.join('?' * len(places))})", places
+
+
 def used(sw, project, i):
-    """What one item has cost so far, by bot. Every bot works on it in the same folder, so that is what ties them together."""
+    """What one item has cost so far, by bot."""
     try:
-        p = sw.at(sw.projects()[project], sw.items(project)[i])
-        wt = Path(p["repo"]).expanduser() / ".worktrees" / f"swarm-{i}"
-        places = sorted({str(wt), str(wt.resolve())})
-        got = {
-            b: tokens(sw, b, f"cwd IN ({','.join('?' * len(places))})", places)
-            for b in ("builder", "senior", review.BOT, "checker")
-        }
+        where, places = folder(sw.at(sw.projects()[project], sw.items(project)[i]), i)
+        got = {b: tokens(sw, b, where, places) for b in ("builder", "senior", review.BOT, "checker")}
         return {b: t for b, t in got.items() if t}
     except (KeyError, OSError, sqlite3.Error):
         return {}
@@ -264,8 +272,9 @@ def score(sw, project, st=None, now=None):
     prs = [r for r in rows if r["result"] == "pr"]
     parked = sum(r["result"] == "parked" for r in rows)
     board = scoreboard(sw, project, st if st is not None else sw.load(sw.ROOT / "state.json", {}), now or time.time())
+    usual = sw.budget.lines(sw, project)
     if not prs and not parked:
-        return "\n".join([f"{project}: no finished items yet", *board])
+        return "\n".join([f"{project}: no finished items yet", *board, *usual])
     lines = [f"{project}:", f"  Pull requests opened: {len(prs)}", f"  Times parked: {parked}"]
     last = {r["id"]: r for r in rows if r.get("senior")}
     if last:
@@ -282,7 +291,7 @@ def score(sw, project, st=None, now=None):
         hours = [(r["at"] - r["started"]) / 3600 for r in prs if r["started"] is not None]
         if hours:
             lines.append(f"  Median hours from start to pull request: {statistics.median(hours):.1f}")
-    return "\n".join(lines + board + costs(rows))
+    return "\n".join(lines + board + costs(rows) + usual)
 
 
 def security_report(sw, project):

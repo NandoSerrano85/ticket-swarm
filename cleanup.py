@@ -109,6 +109,15 @@ def end_card(sw, board, card):
         sw.sh(["hermes", "kanban", "--board", board, "archive", card])
 
 
+def halt(sw, board, card):
+    """Stop a bot that still works. False if it was done just before, or if it could not be stopped."""
+    sw.sh(["hermes", "kanban", "--board", board, "reclaim", card, "--reason", "swarm: it cost too much"])
+    if (sw.board_card(board, card) or {}).get("status") != "ready":
+        return False
+    sw.sh(["hermes", "kanban", "--board", board, "archive", card])  # else it would be started again
+    return True
+
+
 def stop_card(sw, p, e):
     c = sw.board_card(p["board"], e["card"])
     if c and c["status"] in ("running", "ready"):

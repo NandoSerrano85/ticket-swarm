@@ -18,6 +18,7 @@ python3 -B tests/test_demo_frontend.py
 python3 -B tests/test_demo_frontend_checker.py
 python3 -B tests/test_recovery.py
 python3 -B tests/test_wake.py
+python3 -B tests/test_budget.py
 python3 -B tests/test_install.py
 python3 -B tests/test_terminal_lines.py
 pip install ruff==0.17.8 && ruff check . && ruff format --check .
@@ -47,7 +48,7 @@ No private code, names, paths, keys or exam tasks from a private repo.
 | Path | What |
 |---|---|
 | `swarm.py` | State, scheduler, commands |
-| `intake.py`, `steps.py`, `exam.py`, `improve.py`, `trial.py`, `lessons.py`, `review.py`, `officer.py`, `memory.py`, `security.py`, `frontend.py`, `cleanup.py`, `reports.py`, `upgrade.py`, `wake.py` | One job each; see the architecture page |
+| `intake.py`, `steps.py`, `exam.py`, `improve.py`, `trial.py`, `lessons.py`, `review.py`, `officer.py`, `memory.py`, `security.py`, `frontend.py`, `cleanup.py`, `budget.py`, `reports.py`, `upgrade.py`, `wake.py` | One job each; see the architecture page |
 | `ui-check.mjs` | Browser check, the one file that needs Node. It uses the checked project's Playwright |
 | `staged/profiles/<bot>/SOUL.md` | A bot's instructions |
 | `skills/work-items/SKILL.md` | How items are written |
