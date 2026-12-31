@@ -33,7 +33,7 @@ class Base(without_tests(test_swarm.Base)):
             self.addCleanup(c.close)
             c.execute("create table sessions(id,cwd,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens)")
             self.sessions[bot] = c
-        real = self.s.sh
+        real, make, keys = self.s.sh, self.s.make_card, {}
 
         def sh(cmd, cwd=None, timeout=120):
             if cmd[0] == "hermes" and cmd[4] in ("reclaim", "archive"):
@@ -49,7 +49,11 @@ class Base(without_tests(test_swarm.Base)):
                 return subprocess.CompletedProcess(cmd, 0, "", "")
             return real(cmd, cwd, timeout)
 
-        self.s.sh = sh
+        def make_card(p, title, body, who, wd, key, runtime="60m"):  # Hermes makes one card for each key
+            keys[key] = keys.get(key) or make(p, title, body, who, wd, key, runtime)
+            return keys[key]
+
+        self.s.sh, self.s.make_card = sh, make_card
 
     def set(self, **k):
         f = self.s.home("p") / "harness.json"
@@ -59,8 +63,8 @@ class Base(without_tests(test_swarm.Base)):
     def past(self, n=10, cost=1000, **k):
         """So many finished runs of a small item by the builder."""
         f = self.s.home("p") / "costs.jsonl"
-        row = {"at": 1, "id": "old", "repo": "", "bot": "builder", "model": "small-one", "size": "S", "attempt": 1}
-        row.update({"cost": cost, "fix": False, "part": False, "stopped": False, **k})
+        row = {"at": 1, "id": "old", "repo": "", "bot": "builder", "model": "small-one", "size": "S", "first": True}
+        row.update({"cost": cost, "stopped": False, **k})
         with open(f, "a") as out:
             out.writelines(json.dumps(row) + "\n" for _ in range(n))
 
@@ -85,6 +89,10 @@ class Base(without_tests(test_swarm.Base)):
         self.finish(n)
         for _ in range(2):
             self.tick()
+
+    def passes(self, n=2, **k):
+        """After the one that saw it: one that stops the bot, and one that goes on once its program has ended."""
+        return [x for _ in range(n) for x in self.tick(**k)]
 
     def running(self, **k):
         """x is with the builder, and its bot works."""
@@ -112,11 +120,15 @@ class Stop(Base):
         self.assertEqual(e["attempt"], 1)
         self.spend(200)
         self.tick()
-        self.assertEqual(self.calls, [("reclaim", "t0"), ("archive", "t0")])
+        self.assertEqual(self.calls, [])  # first it is written down, so that a pass that is cut off leaves no doubt
+        self.assertIn("being stopped, because it has cost 3.1 times", e["why"])
+        self.tick()
+        self.assertEqual((self.calls, e["card"]), ([("reclaim", "t0"), ("archive", "t0")], "t0"))
+        self.tick()
         self.assertEqual((e["state"], e["attempt"], e["card"]), ("building", 2, "t1"))
-        for part in ("3.1 times", "git status", "not finished"):
+        for part in ("3.1 times", "git status", "before it was done"):
             self.assertIn(part, self.cards[-1][1])
-        self.assertNotIn("stop", e)
+        self.assertNotIn("stop", e["run"])
         self.assertIn("3.1 times", " ".join(self.st["digest"]))
         self.assertTrue(self.rows()[-1]["stopped"])
 
@@ -127,7 +139,7 @@ class Stop(Base):
         for _ in range(2):
             self.db.execute("update tasks set status='running' where status='ready'")
             self.spend(3100)
-            self.tick()
+            self.passes(3)
         self.assertEqual((e["state"], [c[2] for c in self.cards].count("builder")), ("replanning", 2))
         self.assertNotIn("git status", e["why"] + self.cards[-1][1])  # that is for a builder
 
@@ -136,7 +148,7 @@ class Stop(Base):
         self.past()
         e = self.running()
         self.spend(3100)
-        self.tick()
+        self.passes(3)
         self.db.execute("update tasks set status='running' where id='t1'")
         self.spend(2900)
         self.tick()
@@ -147,7 +159,7 @@ class Stop(Base):
         self.past(9)
         self.past(20, bot="senior")
         self.past(20, size="M")
-        self.past(20, fix=True)
+        self.past(20, first=False)
         e = self.running()
         self.spend(1_000_000)
         self.tick()
@@ -162,7 +174,7 @@ class Stop(Base):
         self.tick()
         self.assertEqual(e["attempt"], 1)
         self.spend(2000)
-        self.tick()
+        self.passes(3)
         self.assertEqual(e["attempt"], 2)
 
     def test_the_strong_builder_is_measured_against_itself(self):
@@ -180,7 +192,7 @@ class Stop(Base):
         self.tick()
         self.assertEqual(self.calls, [])
         self.spend(2000, bot="senior")
-        self.tick()
+        self.passes()
         self.assertEqual(self.calls[0], ("reclaim", "t1"))
 
     def test_a_round_of_fixes_after_the_strong_builder_is_the_builders_again(self):
@@ -194,7 +206,7 @@ class Stop(Base):
         self.assertEqual((e["state"], self.cards[-1][2], e["senior"]), ("building", "builder", True))
         self.db.execute("update tasks set status='running' where id='t1'")
         self.spend(3100)
-        self.tick()
+        self.passes()
         self.assertEqual(self.calls[0], ("reclaim", "t1"))
 
     def test_a_bot_that_was_just_done_is_not_stopped(self):
@@ -204,9 +216,9 @@ class Stop(Base):
         self.commit("x")
         self.spend(3100)
         self.finishes = True
-        self.tick()
+        self.passes()
         self.assertEqual((self.calls, e["attempt"], len(self.cards)), ([("reclaim", "t0")], 1, 1))
-        self.assertNotEqual(e["state"], "building")  # its work is taken as usual, in the same pass
+        self.assertEqual((e["state"], e["why"]), ("verifying", ""))  # its work is taken as usual, in the same pass
         self.assertEqual(e["attempt"], 1)
 
     def test_one_that_cannot_be_stopped_goes_on_and_the_owner_hears_it_once(self):
@@ -215,14 +227,14 @@ class Stop(Base):
         e = self.running()
         self.spend(3100)
         self.fails = {"reclaim"}
-        self.assertEqual(self.tick(), [])
+        self.assertEqual(self.passes(), [])
         self.assertEqual((e["state"], e["attempt"], len(self.cards)), ("building", 1, 1))
         said = self.tick(now=time.time() + 700)
         self.assertIn("could not stop", " ".join(said))
         self.assertIn("t0", " ".join(said))
         self.assertEqual(self.tick(now=time.time() + 1400), [])
         self.fails = set()
-        self.tick()
+        self.passes()
         self.assertEqual((e["attempt"], e["card"]), (2, "t1"))
 
     def test_no_second_bot_while_the_first_card_can_start_again(self):
@@ -231,13 +243,13 @@ class Stop(Base):
         e = self.running()
         self.spend(3100)
         self.fails = {"archive"}
-        self.tick()
+        self.passes()
         self.assertEqual((self.s.board_card("b", "t0")["status"], len(self.cards)), ("ready", 1))
         self.db.execute("update tasks set status='running'")  # Hermes was quicker and started it again
         self.tick()
         self.assertEqual(len(self.cards), 1)
         self.fails = set()
-        self.tick()
+        self.passes()
         self.assertEqual((self.s.board_card("b", "t0")["status"], e["card"], e["attempt"]), ("archived", "t1", 2))
 
     def test_no_second_bot_while_the_first_program_still_runs(self):
@@ -246,8 +258,8 @@ class Stop(Base):
         e = self.running()
         self.spend(3100)
         self.programs[4242] = (1, 0, "?", "hermes work kanban task t0")
-        self.tick()
-        self.assertEqual((len(self.cards), self.st["closing"]), (1, ["t0"]))
+        self.passes(3)
+        self.assertEqual((len(self.cards), self.st["closing"]), (1, []))
         said = self.tick(now=time.time() + 700)
         self.assertEqual(len(self.cards), 1)
         self.assertIn("could not stop", " ".join(said))
@@ -264,14 +276,15 @@ class Stop(Base):
 
         def board_card(board, card):
             seen.append(card)
-            if len(seen) == 3:
+            if len(seen) == 4:
                 raise sqlite3.OperationalError("database is locked")
             return real(board, card)
 
         self.s.board_card = board_card
-        self.tick()
+        self.passes()
         self.assertEqual((e["state"], e["attempt"], len(self.cards)), ("building", 1, 1))
-        self.tick()
+        self.assertGreater(len(seen), 3)
+        self.passes()
         self.assertEqual((e["state"], e["attempt"], len(self.cards)), ("building", 2, 2))
 
     def test_what_the_stopped_run_left_running_is_ended(self):
@@ -281,7 +294,7 @@ class Stop(Base):
         self.spend(3100)
         ended = []
         self.s.cleanup.stop_processes = lambda sw, wt: ended.append(Path(wt).name)
-        self.tick()
+        self.passes(3)
         self.assertEqual(ended, ["swarm-x"])
 
     def test_a_start_after_a_usage_limit_is_measured_by_itself(self):
@@ -301,8 +314,9 @@ class Stop(Base):
         self.tick(now=later)
         self.assertEqual((e["attempt"], self.calls), (1, []))
         self.spend(2000)
-        self.tick(now=later)
+        self.passes(3, now=later)
         self.assertEqual((e["attempt"], self.calls[0]), (2, ("reclaim", "t0")))
+        self.assertFalse(self.rows()[-1]["first"])
 
     def test_each_repo_has_its_own_limit_and_its_own_normal(self):
         f = self.s.home("p") / "harness.json"
@@ -313,7 +327,7 @@ class Stop(Base):
         self.past(repo="b", cost=9000)
         e = self.running(repo="a")
         self.spend(3100)
-        self.tick()
+        self.passes(3)
         self.assertEqual(e["attempt"], 2)
         got = self.s.score("p")
         self.assertIn("builder, S in a: 1,000 (11 runs), stopped above 3,000", got)
@@ -341,7 +355,7 @@ class Stop(Base):
         self.tick()
         self.assertEqual((e["state"], e["attempt"]), ("building", 1))
         self.past(1)
-        self.tick()
+        self.passes(3)
         self.assertEqual(e["attempt"], 2)
 
     def test_a_record_that_cannot_be_read_stops_nothing(self):
@@ -369,6 +383,164 @@ class Stop(Base):
         self.built()
         self.assertEqual((self.calls, len(self.rows())), ([], 10))
 
+    def test_a_pass_that_is_cut_off_after_the_stop_makes_no_third_card(self):
+        self.set(stop_at=3, auto=True)
+        self.past()
+        self.running()
+        self.spend(3100)
+        self.passes(2)
+        for _ in range(2):  # the state is saved only at the end of a pass, so the next one begins with the old one
+            before = json.loads(json.dumps(self.st))
+            self.tick()
+            self.st.clear()
+            self.st.update(before)
+        self.tick()
+        e = self.st["items"]["p/x"]
+        self.assertEqual((e["state"], e["attempt"], e["card"], e.get("round", 1)), ("building", 2, "t1", 1))
+        self.assertEqual([c[2] for c in self.cards], ["builder", "builder"])
+
+    def test_work_that_was_all_committed_is_looked_at(self):
+        self.set(stop_at=3)
+        self.past()
+        e = self.running()
+        self.commit("x")
+        self.spend(3100)
+        self.passes(3)
+        self.assertEqual((e["state"], e["attempt"], len(self.cards), e["why"]), ("verifying", 1, 1, ""))
+        self.assertIn("is committed", " ".join(self.st["digest"]))
+        self.tick()
+        self.assertEqual((e["state"], self.cards[-1][2]), ("publishing", "builder"))  # its tests pass
+        self.assertEqual([r["stopped"] for r in self.rows()[10:]], [True])  # written down once
+
+    def test_the_answer_of_an_earlier_attempt_is_not_this_ones(self):
+        self.set(stop_at=3)
+        self.past()
+        e = self.running()
+        e.update(fixing=True, fixes=1, url="https://github.com/o/r/pull/7", answer="point 2 is wrong")
+        self.commit("x")
+        self.spend(3100)
+        self.passes(3)
+        self.assertEqual((e["state"], e.get("answer")), ("verifying", None))
+
+    def test_work_that_was_committed_in_part_is_a_failed_attempt(self):
+        self.set(stop_at=3)
+        self.past()
+        e = self.running()
+        self.commit("x")
+        (self.repo / ".worktrees/swarm-x/app/x/more.txt").write_text("half")
+        self.spend(3100)
+        self.passes(3)
+        self.assertEqual((e["state"], e["attempt"]), ("building", 2))
+
+    def test_the_watcher_wakes_a_pass_only_if_it_is_of_use(self):
+        self.set(stop_at=3)
+        self.past()
+        self.running()
+        self.starts()
+        over = lambda: self.s.wake.over(self.s, self.st)  # noqa: E731
+        self.assertFalse(over())
+        self.spend(3100)
+        self.tick()
+        self.assertTrue(over())  # to stop it
+        self.st["held"] = {"t0": "b"}
+        self.assertFalse(over())  # but not while everything waits for a usage limit
+        self.st["held"] = {}
+        self.programs[4242] = (1, 0, "?", "hermes work kanban task t0")
+        self.db.execute("update task_runs set outcome='reclaimed', ended_at=?", (int(time.time()) - 60,))
+        self.tick()
+        self.st["passed"] = 0
+        self.assertFalse(over())  # its program is still there
+        del self.programs[4242]
+        self.assertTrue(over())
+        self.db.execute("update tasks set status='ready'")
+        self.assertFalse(over())  # its card could not be put away
+
+    def test_a_person_who_looks_at_the_card_holds_nothing_up(self):
+        self.set(stop_at=3)
+        self.past()
+        e = self.running()
+        self.spend(3100)
+        self.programs[4242] = (1, 0, "pts/3", "hermes kanban tail t0")
+        self.passes(3)
+        self.assertEqual((e["card"], e["attempt"]), ("t1", 2))
+
+    def test_the_cost_is_read_again_after_a_moment_without(self):
+        self.set(stop_at=3)
+        self.past()
+        real = self.s.reports.read_tokens
+        self.addCleanup(setattr, self.s.reports, "read_tokens", real)
+
+        def broken(*a):
+            raise OSError("too many open files")
+
+        self.s.reports.read_tokens = broken
+        e = self.running()
+        self.s.reports.read_tokens = real
+        self.tick()
+        self.spend(2000)
+        self.starts()
+        self.starts()  # it was started again after a crash
+        self.s.reports.read_tokens = broken
+        self.tick()
+        self.assertEqual((e["run"]["starts"], e["run"]["spent"]), (1, 0))
+        self.s.reports.read_tokens = real
+        self.tick()
+        self.assertEqual((e["run"]["starts"], e["run"]["spent"]), (2, 2000))
+        self.spend(3100)
+        self.passes(3)
+        self.assertEqual(e["attempt"], 2)
+
+    def test_what_belongs_to_an_earlier_card_is_ignored(self):
+        """An older version makes the next card and leaves these on the item."""
+        self.set(stop_at=3)
+        self.past()
+        e = self.running()
+        self.spend(3100)
+        self.tick()
+        e["run"]["card"] = "t99"
+        self.passes(3)
+        self.assertEqual((self.calls, e["attempt"], e["card"]), ([], 1, "t0"))
+        self.built()
+        self.assertEqual(len(self.rows()), 10)
+
+    def test_a_usage_limit_does_not_undo_a_stop(self):
+        self.set(stop_at=3)
+        self.past()
+        e = self.running()
+        self.starts()
+        self.spend(3100)
+        self.tick()
+        self.db.execute("update task_runs set outcome='rate_limited', ended_at=?", (int(time.time()),))
+        self.db.execute("update tasks set status='blocked'")
+        self.passes()
+        self.assertEqual((self.calls, e["attempt"]), ([("archive", "t0")], 2))
+
+    def test_switching_it_off_ends_a_stop_that_waits(self):
+        self.set(stop_at=3)
+        self.past()
+        e = self.running()
+        self.spend(3100)
+        self.fails = {"reclaim"}
+        self.passes(3)
+        self.assertIn("being stopped", e["why"])
+        self.set(stop_at=False)
+        self.fails = set()
+        self.passes()
+        self.assertEqual((self.calls, e["attempt"], e["why"]), ([], 1, ""))
+
+    def test_a_stop_is_written_down_also_if_the_bot_was_started_again(self):
+        self.set(stop_at=3)
+        self.past()
+        self.running()
+        self.starts()
+        self.spend(3100)
+        self.fails = {"archive"}
+        self.passes()
+        self.starts()
+        self.fails = set()
+        self.passes()
+        self.assertEqual([(r["cost"], r["stopped"]) for r in self.rows()[10:]], [(3100, True)])
+
     def test_a_checker_is_never_stopped(self):
         self.set(stop_at=3)
         self.past()
@@ -387,7 +559,7 @@ class Stop(Base):
         e = self.running()
         e.update(fixing=True, fixes=1, url="https://github.com/o/r/pull/7", attempt=2)
         self.spend(3100)
-        said = self.tick()
+        said = self.passes(3)
         self.assertIn("still needs you", " ".join(said))
         self.assertEqual((e["state"], e["fixes"]), ("pr", self.s.MAX_FIXES + 1))
 
@@ -399,8 +571,8 @@ class Normal(Base):
         self.spend(200, out=100)  # output counts five times
         self.built()
         [r] = self.rows()
-        want = {"id": "x", "repo": "", "bot": "builder", "model": "small-one", "size": "S", "cost": 700, "attempt": 1}
-        want.update(fix=False, part=False, stopped=False)
+        want = {"id": "x", "repo": "", "bot": "builder", "model": "small-one", "size": "S", "cost": 700}
+        want.update(first=True, stopped=False)
         self.assertEqual({k: r[k] for k in want}, want)
         self.assertLess(time.time() - r["at"], 60)
 
@@ -409,7 +581,7 @@ class Normal(Base):
         e["fixing"] = True
         self.spend(700)
         self.built()
-        self.assertTrue(self.rows()[0]["fix"])
+        self.assertFalse(self.rows()[0]["first"])
 
     def test_tokens_that_come_just_after_the_card_ended_are_counted(self):
         self.running()
@@ -442,14 +614,58 @@ class Normal(Base):
         self.assertNotIn(e["state"], ("building", "parked"))
         self.assertIn("p:", self.s.score("p"))
 
-    def test_second_attempts_and_broken_runs_are_not_the_normal(self):
-        """They are often smaller, and would make an ordinary first attempt look like a runaway."""
+    def test_only_the_first_run_of_a_bot_on_an_item_counts(self):
+        """Later ones are often smaller, and would make an ordinary one look like a runaway."""
         self.past(14)
-        self.past(16, cost=300, attempt=2)
-        self.past(16, cost=300, part=True)
-        self.past(14, cost=5000, bot="senior", attempt=2)
+        self.past(16, cost=300, first=False)
         self.assertEqual(self.usual(), (1000, 14))
-        self.assertEqual(self.usual(bot="senior"), (5000, 14))
+        self.assertNotIn("M", self.s.score("p").split("normal run")[1])
+        self.past(3, size="M", first=False)
+        self.assertNotIn("builder, M", self.s.score("p"))
+
+    def test_a_new_round_on_old_commits_is_not_a_first_run(self):
+        e = self.running()
+        self.spend(5000)
+        self.commit("x", "app/x/half.txt")
+        e.update(state="parked", retry_at=1)  # its bot ended twice without a result
+        self.tick()
+        self.tick()
+        e = self.st["items"]["p/x"]
+        self.assertEqual((e["state"], e["round"], e["attempt"]), ("building", 2, 1))
+        self.spend(30)
+        self.built(1)
+        self.assertEqual([(r["cost"], r["first"]) for r in self.rows()], [(30, False)])
+
+    def test_the_strong_builder_counts_only_if_it_committed_something(self):
+        self.s.has_senior = lambda: True
+        e = self.running()
+        self.commit("x", "elsewhere.txt")  # outside its area
+        self.finish(0)
+        for _ in range(3):
+            self.tick()
+        self.assertEqual((e["state"], self.cards[-1][2]), ("building", "senior"))
+        self.spend(40, bot="senior")
+        self.built(1, commit=False)
+        self.assertEqual(self.rows(), [])
+
+    def test_the_first_run_of_the_strong_builder_counts(self):
+        self.s.has_senior = lambda: True
+        self.running()
+        self.finish(0)
+        for _ in range(3):
+            self.tick()
+        self.spend(40, bot="senior")
+        self.built(1)
+        self.assertEqual([(r["bot"], r["first"]) for r in self.rows()], [("senior", True)])
+
+    def test_files_that_were_not_committed_are_no_finished_run(self):
+        self.running()
+        self.spend(200)
+        f = self.repo / ".worktrees/swarm-x/app/x/new.txt"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("new")
+        self.built(commit=False)
+        self.assertEqual(self.rows(), [])
 
     def test_a_run_with_no_cost_is_not_noted(self):
         self.running()
