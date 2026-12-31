@@ -9,14 +9,26 @@ import security
 
 BOT = "swarm-reviewer"  # not just "reviewer", because the owner may have a Hermes profile with that name
 MARK = "<!-- ticket-swarm: code review -->"  # on the swarm's own comment, so it is never taken for a person's request
+# With `"pr_review": 2`, an answered review is followed by "due" again until there were two. `read_rounds` counts them.
 # A pull request's review is due, then passed, or fix (found something), fixing (a builder has it) and fixed. It is failed
 # when the reviewer could not read it, and left when a person has to decide: no round of fixes was left, a fix failed,
 # someone pushed to it, or the worktree is not what was pushed.
 WAITS = ("due", "fix", "fixing", "failed", "left")  # in these, code must not merge it
+MOST = 3  # reviews of one pull request, as many as there are rounds of fixes
 
 
 def wanted(p):
     return any(q.get(k) for q in (p, *(p.get("repos") or {}).values()) for k in ("code_review", "pr_review"))
+
+
+def rounds(p):
+    """How many reviews an open pull request gets, each by a new bot. `true` is one. An odd value is on, so it is one too."""
+    if not p.get("pr_review"):
+        return 0
+    try:
+        return min(max(int(p["pr_review"]), 1), MOST)
+    except (TypeError, ValueError, OverflowError):
+        return 1
 
 
 def ready(sw):
@@ -52,23 +64,25 @@ def deep(sw, p, project, it, e, wt):
     return (
         f"Goal: {it['goal']}\n"
         + (f"\nThe original request is in {src}. This change may be one part of it.\n" if src else "")
-        + f"\nProject rules: {p['rules']}\n\nA pull request is open for this change. Review it in depth before it is merged.\n\n"
+        + f"\nProject rules: {p['rules']}\n\nA pull request is open for this change. Review it in depth before it is merged. "
+        "Be very critical, dig deep and name every issue you find.\n\n"
         f"The code is in {wt}. Read the whole change with:\n\ngit diff origin/{p.get('main', 'main')}...{e['head']}\n\n"
         "Then read the code around it: who calls what changed, what it calls, and its tests. Look for wrong results, lost or "
         "changed data, errors that are hidden, missing access checks, callers that now break, and tests that would still pass "
         "with the logic wrong. For each finding give the file and line, the input or state that breaks it, what happens, and "
-        "the smallest fix. Check each finding against the code before you write it down. Leave out style and taste.\n\n"
+        "the smallest fix. Put the most serious first, and mark the small ones `small`. Check each finding against the code "
+        "before you write it down, and invent none to fill the list. Leave out style and taste.\n\n"
         "What you find is written on the pull request, and a builder fixes it there. Do not change any file. Finish with "
-        "kanban_complete and a summary that starts `VERDICT: PASS` if nothing must be fixed, or `VERDICT: FAIL` and then the "
-        "findings.\n"
+        "kanban_complete and a summary that starts `VERDICT: FAIL` if something must be fixed, or else `VERDICT: PASS`. After "
+        "either, list what you found, also the small things.\n"
     )
 
 
-def comment(text, found, fixed=True):
+def comment(text, found, fixed=True, nth=""):
     """What goes on the pull request. A bot's text goes in a code block, where GitHub acts on no mention or keyword.
     It starts with /swarm only when a builder will act on it."""
     text = security.redact(re.sub(r"\A\W*" + SAID + r"[^\n]*\n?", "", text or "")).strip()[:6000].replace("```", "~~~")
-    head = "The code reviewer read this pull request with fresh eyes and found "
+    head = f"The code reviewer read this pull request with fresh eyes{nth} and found "
     if found and fixed:
         head = "/swarm\n" + head + "the following. A builder fixes it here."
     elif found:

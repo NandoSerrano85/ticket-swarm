@@ -431,10 +431,10 @@ class PullRequest(Review):
     def merges(self):
         return [c for c in self.gh if c[1:3] == ["pr", "merge"]]
 
-    def fixed(self):
+    def fixed(self, text="fixed\n"):
         """The builder answers what was found, and the checker passes it."""
         self.until("building")
-        self.commit("x", text="fixed\n")
+        self.commit("x", text=text)
         self.finish(self.last())
         self.until("checking")
         return self.says("VERDICT: PASS")
@@ -948,6 +948,170 @@ class LocalPullRequest(without_tests(test_swarm.Local)):
         d.mkdir(parents=True)
         (d / ".ticket-swarm").write_text("")
         test_swarm.Local.test_local_repo_merges_without_github(self)
+
+
+class TwoRounds(without_tests(PullRequest)):
+    """`"pr_review": 2`: after the first review is answered, another reads the pull request with fresh eyes."""
+
+    PASS = "VERDICT: PASS\nread it all"
+
+    def setUp(self):
+        super().setUp()
+        self.set(pr_review=2)
+
+    def second(self, review=True, text=PASS):
+        """The second review runs. Returns what the owner heard since the first one began."""
+        self.reading(review)
+        said = self.says(text)
+        if text == self.FOUND:
+            said += self.fixed()
+            for _ in range(8):
+                if self.state("x") == "pr":
+                    break
+                said += self.tick()
+        said += self.poll()
+        self.assertEqual((self.state("x"), self.who()[-1], self.who().count(BOT)), ("checking", BOT, 2))
+        return said
+
+    def ready_for_you(self, said):
+        return [x for x in said if "ready for you" in x]
+
+    def test_the_answer_to_the_first_is_read_by_a_second(self):
+        said = self.second(text=self.FOUND)
+        self.assertEqual(self.ready_for_you(said), [])
+        e, card = self.st["items"]["p/x"], self.cards[-1][1]
+        self.assertIn(f"...{e['head']}", card)  # the fixed version
+        for part in ("an empty name", "read this pull request", "first review", "earlier"):  # fresh eyes
+            self.assertNotIn(part, card)
+        said = self.says(self.PASS)
+        for _ in range(3):
+            said += self.poll()
+        self.assertEqual(len(self.ready_for_you(said)), 1, said)
+        self.assertEqual((self.state("x"), self.who().count(BOT), self.merges()), ("pr", 2, []))
+        first, second = self.comments()
+        self.assertTrue(first.startswith("/swarm\n"))
+        self.assertFalse(second.startswith("/swarm"))
+        self.assertIn("review 1 of 2", first)
+        self.assertIn("review 2 of 2", second)
+
+    def test_what_the_second_finds_is_fixed_too_and_that_is_the_end(self):
+        self.second(text=self.FOUND)
+        self.says("VERDICT: FAIL\napp/x/new.txt:1: two at once lose a row.")
+        said = self.fixed("fixed again\n")
+        self.assertIn("two at once", self.cards[-2][1])
+        self.assertNotIn("an empty name", self.cards[-2][1])
+        for _ in range(4):
+            said += self.tick()
+        for _ in range(3):
+            said += self.poll()
+        self.assertEqual((self.state("x"), self.who().count(BOT)), ("pr", 2))
+        self.assertEqual(len(self.ready_for_you(said)), 1, said)
+        self.assertEqual([c.startswith("/swarm\n") for c in self.comments()], [True, True])
+
+    def test_a_first_pass_does_not_save_the_second(self):
+        self.assertEqual(self.ready_for_you(self.second()), [])
+        self.assertEqual(len(self.ready_for_you(self.says(self.PASS))), 1)
+
+    def test_where_code_merges_nothing_merges_before_the_second_is_answered(self):
+        for first in (self.PASS, self.FOUND):
+            for last in (self.PASS, self.FOUND):
+                with self.subTest(first=first, last=last):
+                    self.setUp()
+                    self.second(review=False, text=first)
+                    self.assertEqual(self.merges(), [])
+                    self.says(last)
+                    if last == self.FOUND:
+                        self.assertEqual(self.merges(), [])
+                        self.fixed("fixed again\n")
+                    self.until("merged")
+                    self.assertEqual((len(self.merges()), self.who().count(BOT)), (1, 2))
+
+    def test_failed_tries_of_the_first_do_not_shorten_the_second(self):
+        e = self.opened()
+        for text in ["no verdict"] * 4 + [self.PASS] + ["no verdict"] * 4:
+            self.poll()
+            self.assertEqual(self.state("x"), "checking")
+            self.says(text)
+        self.assertEqual(e["deep"], "due")
+        self.poll()
+        self.says("no verdict")
+        self.assertEqual((e["deep"], self.who().count(BOT)), ("failed", 10))
+
+    def test_new_code_after_a_refused_merge_gets_both_again(self):
+        self.second(review=False)
+        self.says(self.PASS)
+        self.tick()
+        self.view = {"statusCheckRollup": [{"name": "unit", "status": "COMPLETED", "conclusion": "FAILURE"}]}
+        self.until("building")
+        self.view = {}
+        self.fixed()
+        self.until("pr")
+        for n in (3, 4):
+            self.poll()
+            self.assertEqual((self.state("x"), self.who().count(BOT), self.merges()), ("checking", n, []))
+            self.says(self.PASS)
+        self.until("merged")
+
+    def test_a_red_check_between_the_two_is_fixed_first(self):
+        self.reading(review=False)
+        self.says(self.PASS)
+        self.view = {"statusCheckRollup": [{"name": "unit", "status": "COMPLETED", "conclusion": "FAILURE"}]}
+        self.poll()
+        self.assertEqual((self.state("x"), self.who()[-1]), ("building", "builder"))
+        self.view = {}
+        self.fixed()
+        self.until("pr")
+        self.poll()
+        self.assertEqual((self.state("x"), self.who().count(BOT), self.merges()), ("checking", 2, []))
+
+    def test_with_the_setting_lowered_between_the_two_it_goes_on(self):
+        for setting in (True, 1, False):
+            for review, want in ((False, "merged"), (True, "pr")):
+                with self.subTest(setting=setting, review=review):
+                    self.setUp()
+                    self.reading(review)
+                    self.says(self.PASS)
+                    self.set(pr_review=setting)
+                    said = self.poll()
+                    self.until(want)
+                    for _ in range(2):
+                        said += self.poll()
+                    self.assertEqual((self.state("x"), self.who().count(BOT)), (want, 1))
+                    self.assertEqual(len(self.ready_for_you(said)), int(review), said)
+
+    def test_which_settings_mean_how_many(self):
+        rounds = lambda x: self.s.review.rounds({"pr_review": x})  # noqa: E731
+        for setting, n in ((None, 0), (False, 0), (0, 0), (True, 1), (1, 1), (2, 2), ("2", 2), (3, 3)):
+            self.assertEqual(rounds(setting), n, setting)
+        self.assertEqual(rounds(50), 3)  # as many as there are rounds of fixes
+        for odd in ("yes", -1, [2], float("inf"), {"a": 1}):  # it was on, so it stays on
+            self.assertEqual(rounds(odd), 1, odd)
+
+    def test_true_is_one_as_before(self):
+        self.set(pr_review=True)
+        self.reading()
+        self.assertEqual(len(self.ready_for_you(self.says(self.PASS))), 1)
+        for _ in range(3):
+            self.poll()
+        self.assertEqual(self.who().count(BOT), 1)
+        self.assertNotIn(" of ", self.comments()[0])
+
+    def test_one_that_was_being_fixed_during_an_upgrade_is_not_read_twice(self):
+        """An earlier version kept no count."""
+        self.set(pr_review=True)
+        e = self.reading()
+        self.says(self.FOUND)
+        self.until("building")
+        del e["read_rounds"]
+        self.fixed()
+        self.until("pr")
+        self.poll()
+        self.assertEqual((self.state("x"), self.who().count(BOT)), ("pr", 1))
+
+    def test_it_is_told_to_name_every_issue(self):
+        self.reading()
+        for part in ("very critical", "dig deep", "every issue", "most serious first", "`small`"):
+            self.assertIn(part, self.cards[-1][1])
 
 
 class Profile(unittest.TestCase):

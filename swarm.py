@@ -724,7 +724,7 @@ def tick(st, now=None, dry=False, woken=False):
         n = e.get("glitches", 0)
         if e.get("reading") == "pr":  # the reviewer of an open pull request. It stays open, whatever went wrong
             e.update(state="pr", reading=False, why=why[:600])
-            k = e.get("reads", 1)
+            k = e.get("reads", 1) - e.get("reads_before", 0)  # since the last review that had a verdict
             if infra and k < 5:  # nobody's fault, so it is read again later, four times at most
                 return e.update(polled=int(now + 1800 * 2 ** (k - 1)) - 600)
             e["deep"] = "failed"
@@ -827,6 +827,7 @@ def tick(st, now=None, dry=False, woken=False):
             return park(pr, i, e, f"two attempts failed. Last: {why}", log=log)
         if not e.get("fixing") and e.get("deep") in ("passed", "fixed"):
             del e["deep"]  # a builder writes new code that the reviewer has not seen, so the pull request is read again
+            e.pop("read_rounds", None)
         start(pr, i, e, it, why)
 
     def theirs(e):
@@ -902,11 +903,13 @@ def tick(st, now=None, dry=False, woken=False):
         fail to a builder, and after a pass lets a project where code merges anyway go on to the merge queue."""
         p = at(projs[pr], it)
         found, rounds = v == "FAIL", e.get("fixes", 0) < MAX_FIXES
-        e.update(state="pr", reading=False, polled=0, why="")
-        e.update(deep="passed" if not found else "fix" if rounds else "left")
+        nth, of = e.get("read_rounds", 0) + 1, review.rounds(p)
+        e.update(state="pr", reading=False, polled=0, why="", read_rounds=nth, reads_before=e["reads"])
+        e.update(deep=("fix" if rounds else "left") if found else "due" if nth < of else "passed")
+        which = f" (review {nth} of {of})" if 1 < of >= nth else ""
         e.update(reviews=e.get("reviews", 0) + 1, review_fails=e.get("review_fails", 0) + found)
         save(ROOT / "jobs" / f"{pr}-{i}-pr-review.json", {"head": e.get("head"), "text": text})
-        r = sh(["gh", "pr", "comment", e["url"], "--body", review.comment(text, found, rounds)], cwd=p["repo"])
+        r = sh(["gh", "pr", "comment", e["url"], "--body", review.comment(text, found, rounds, which)], cwd=p["repo"])
         if r.returncode:
             said.append(
                 f"⚠️ {i}: I could not write the code review on {e['url']}."
@@ -915,7 +918,7 @@ def tick(st, now=None, dry=False, woken=False):
         if found and not rounds:
             record(pr, i, e, "left for you", told=True)
             said.append(f"🙋 {i}: the code reviewer found something and no round of fixes is left: {e['url']}")
-        elif not found and not (p.get("auto") and not p.get("review")):
+        elif e["deep"] == "passed" and not (p.get("auto") and not p.get("review")):
             said.append(f"✅ {i} is ready for you to review: {e['url']} The code reviewer found nothing to fix.")
 
     def reviewed(pr, i, e, it, text):
@@ -1264,7 +1267,11 @@ def tick(st, now=None, dry=False, woken=False):
                     back = e.pop("back", False) and not again_for_you
                     e.update(state="pr", url=r["url"], opened=int(now), head=r.get("sha"), why="")
                     if again_for_you and e.get("deep") == "fixing":
-                        e["deep"] = "fixed"  # the builder answered the review, and the checker passed that
+                        # the builder answered the review, and the checker passed that
+                        if e.get("read_rounds", 1) < review.rounds(p):
+                            e.update(deep="due", polled=int(now) - 540)  # a new reviewer reads the answer
+                        else:
+                            e["deep"] = "fixed"
                     unread = p.get("pr_review") and not p.get("local") and not e.get("deep")
                     if unread:
                         e.update(deep="due", polled=int(now) - 540)  # read in a minute, when GitHub has the push
@@ -1332,9 +1339,13 @@ def tick(st, now=None, dry=False, woken=False):
                     continue
                 if s != "unknown":
                     e.pop("pushed", None)
-                off = deep == "due" and not p.get("pr_review")  # the owner switched it off
+                # the owner switched it off, or lowered the number
+                off = deep == "due" and e.get("read_rounds", 0) >= review.rounds(p)
                 if off and (calm or s in ("fix", "conflict")):  # so it goes on as it did before
-                    del e["deep"]
+                    if e.get("read_rounds") and p.get("pr_review"):
+                        e["deep"] = "passed"  # enough reviews are answered
+                    else:
+                        del e["deep"]
                     if calm and by_code:
                         release(pr, i, e, p)
                         continue
