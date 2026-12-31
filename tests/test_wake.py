@@ -547,7 +547,8 @@ class Real(without_tests(test_swarm.Base)):
         f = self.s.home("p") / "harness.json"
         self.s.save(f, {**self.s.load(f, {}), "auto": True, "local": True, "sources": []})
         self.st.update(seal=self.s.seal(), security={"intel": time.time(), "reported": 1, "audits": {}})
-        self.st["seen"]["swept"] = time.strftime("%Y-%m-%d")
+        # what comes once a day has been today, else a pass after 18:00 also sends the summary
+        self.st["seen"].update(dict.fromkeys(("swept", "digest", "board"), time.strftime("%Y-%m-%d")))
 
     def cron(self):
         return subprocess.run(
