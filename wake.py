@@ -44,7 +44,9 @@ def steps(sw, st):
 
 
 def closed(sw, card, ended):
-    """The bot's own program has ended too. Until then it may still write in the folder that the next step tests."""
+    """The bot's own program has ended too. Until then it may still write in the folder that the next step tests.
+
+    Hermes 0.19.0 starts a bot with `work kanban task <card>`, and forgets its process number when the card ends."""
     if time.time() - ended >= CLOSING:
         return True
     table = sw.cleanup.processes(sw)
@@ -61,7 +63,10 @@ def over(sw, st):
         elif job.stat().st_mtime > last:
             return True
     for board, card in cards(sw, st):
-        c = sw.board_card(board, card)
+        try:
+            c = sw.board_card(board, card)
+        except sqlite3.Error:  # it is being written, or is broken. That must hide no bot on another board
+            continue
         ended = c and c["runs"] and c["runs"][-1]["ended"]  # also after a crash or a usage limit
         if ended and (ended + 1 > last or card in left) and closed(sw, card, ended):  # Hermes notes whole seconds
             return True
@@ -101,7 +106,7 @@ def watch(sw, mark):
             return
         try:
             ended = over(sw, st)
-        except (OSError, ValueError, sqlite3.Error):  # a file or a board that is just being written
+        except (OSError, ValueError):  # a file that is just being written
             continue
         if ended and wake(sw):
             return  # it crashed. The regular pass will too, and tells the owner why
