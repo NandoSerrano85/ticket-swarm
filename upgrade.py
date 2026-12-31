@@ -49,6 +49,7 @@ def install(sw, src, st):
             if f.parent.name == "builder" and sw.has_senior():  # the same bot on a stronger model
                 shutil.copy2(src / f, sw.HERMES / "profiles/senior/SOUL.md")
     st["seal"] = sw.seal()
+    st["watcher"] = ""  # the one that runs is of the version before
 
 
 def other_tools(sw, src):
@@ -100,7 +101,8 @@ def upgrade(sw, st, back=False):
             sys.exit("there is no earlier version to go back to")
         install(sw, keep, st)
         st["harness"] = st.pop("harness_before", "")  # so the newer version can be installed again
-        return print("The earlier harness is back.")
+        print("\n".join([*st.pop("unsaid", []), "The earlier harness is back."]))  # it may not know of kept messages
+        return
     repo = (
         sw.load(sw.home("harness") / "harness.json", {}).get("repo") or (sw.ROOT / "source").read_text().strip()
     )  # else the clone it was installed from

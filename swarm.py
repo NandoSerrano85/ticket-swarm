@@ -23,7 +23,8 @@
   swarm.py ui <project> <id>         check one item's screens for accessibility, size, speed and focus
   swarm.py tickets <project>         which ticket files can start now, and what holds up the rest
   swarm.py score [project]           results so far, per project
-  swarm.py tick [--dry-run]          one scheduler pass (run by cron every 2 minutes)
+  swarm.py tick [--dry-run]          one scheduler pass (run by cron every 2 minutes, and by wake.py). By hand,
+                                     what it says comes here and not in your chat, also what was kept for it
 
 Each project has its own harness in projects/<project>/: harness.json, rules.md, items, eval and runs.
 The scheduler is shared because every project uses the same machine and the same model quota. All state lives in state.json, which only this
@@ -59,9 +60,11 @@ import memory  # noqa: E402
 import officer  # noqa: E402
 import reports  # noqa: E402
 import review  # noqa: E402
+import security  # noqa: E402
 import steps  # noqa: E402
 import trial  # noqa: E402
 import upgrade  # noqa: E402
+import wake  # noqa: E402
 
 HERMES = Path(os.environ.get("SWARM_HERMES", str(Path.home() / ".hermes")))
 ROOT = Path(os.environ.get("SWARM_HOME", str(HERMES / "swarm")))
@@ -76,6 +79,9 @@ MAX_FIXES = 3  # rounds of fixes on an open pull request before it is left to a 
 BILLING = "Look under Billing & plans in GitHub's settings, then run the checks again."
 PROOF_TIMEOUT = 20 * 60
 PUBLISH_TIMEOUT = 45 * 60
+LOCK_WAIT = (
+    60  # seconds that a regular pass waits for another one or a command. Hermes 0.19.0 lets a script run for an hour
+)
 QUOTA = re.compile(r"rate.?limit|quota|usage limit|\b429\b", re.I)
 # Only a hint. It counts when Docker also does not answer, so a change that prints this cannot dodge its failure.
 DOCKER = re.compile(
@@ -259,6 +265,7 @@ def seal():
         ROOT / "ui-check.mjs",
         ROOT / "steps.py",
         ROOT / "upgrade.py",
+        ROOT / "wake.py",
         ROOT / "reports.py",
         ROOT / "measure.sh",
         *(f for f in sorted((ROOT / "evals").rglob("*")) if f.is_file()),
@@ -490,10 +497,10 @@ def spawn(kind, project, i):
     return pr.pid
 
 
-def clean_up():
+def clean_up(only=""):
     """On its own as well, because removing a folder full of packages takes a while."""
     subprocess.Popen(
-        [sys.executable, "-I", str(ROOT / "swarm.py"), "_clean"],
+        [sys.executable, "-I", str(ROOT / "swarm.py"), "_clean", *([only] if only else [])],
         env=ENV,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -696,7 +703,7 @@ def in_its_way(st, pr, found, i):
     return out
 
 
-def tick(st, now=None, dry=False):
+def tick(st, now=None, dry=False, woken=False):
     now = now or time.time()
     said = []
     if not st["enabled"]:
@@ -707,6 +714,7 @@ def tick(st, now=None, dry=False):
             "🔒 The harness's own code, settings or rules changed. Everything is stopped. "
             "If that was you, run `swarm resume`."
         ]
+    st["closing"] = []
     projs = projects()
 
     def park(pr, i, e, why, infra=False, final=False, told=False, log=False):
@@ -1091,6 +1099,10 @@ def tick(st, now=None, dry=False):
                     park(pr, i, e, "its card was removed from the board", infra=True)
                     continue
                 last = c["runs"][-1] if c["runs"] else {"outcome": None, "summary": "", "error": ""}
+                if woken and last.get("ended") and not wake.closed(sys.modules[__name__], e["card"], last["ended"]):
+                    # Something else woke this pass. The watcher looks at this card again
+                    st["closing"].append(e["card"])
+                    continue
                 fault = f"{last['error']} {c['error']}"
                 if last["outcome"] == "rate_limited" or (
                     last["outcome"] not in (None, "completed") and LOGIN.search(fault)
@@ -1452,9 +1464,10 @@ def tick(st, now=None, dry=False):
         st["seen"]["probe"] = True
         return said
     st["seen"]["probe"] = False
-    swap_up = m["swap_used_mb"] > st["seen"].get("swap", m["swap_used_mb"]) + 512
-    st["seen"]["swap"] = m["swap_used_mb"]
-    st["pressure"] = st["pressure"] + 1 if under_pressure(m) or swap_up else 0
+    if not woken:  # two regular passes in a row count. Woken ones come within seconds, just after something heavy
+        swap_up = m["swap_used_mb"] > st["seen"].get("swap", m["swap_used_mb"]) + 512
+        st["seen"]["swap"] = m["swap_used_mb"]
+        st["pressure"] = st["pressure"] + 1 if under_pressure(m) or swap_up else 0
     if st["pressure"] >= 2:
         st.update(ceiling=max(1, st["ceiling"] - 1), pressure=0, streak=0)
     if m["disk_free_gb"] < 10 and not st["seen"].get("disk"):
@@ -1637,6 +1650,8 @@ def main(a):
         return do_verify(a[1], a[2])
     if cmd == "_prepare":
         return do_prepare(a[1], a[2])
+    if cmd == "_watch":
+        return wake.watch(sys.modules[__name__], a[1])
     if cmd == "_intel":
         return officer.refresh(sys.modules[__name__])
     if cmd == "memory":
@@ -1713,27 +1728,61 @@ def main(a):
     # before the lock, because a slow computer must hold up nobody else
     room = reports.no_start(sys.modules[__name__], lambda: probe(5)) if cmd == "status" else None
     lock = open(ROOT / "state.lock", "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if cmd == "tick" else 0))
-    except BlockingIOError:
+    # the watcher tries again by itself, and a person is told
+    until = time.time() + (0 if "--woken" in a or "--dry-run" in a else LOCK_WAIT)
+    code = lambda: (Path(__file__).stat().st_ino, Path(__file__).stat().st_mtime_ns)  # noqa: E731
+    mine = code()
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if cmd == "tick" else 0))
+            break
+        except BlockingIOError:
+            if time.time() >= until:
+                if "--dry-run" in a or sys.stdout.isatty():
+                    print("Another pass or command is running, so nothing was done. Try again in a moment.")
+                return None
+            time.sleep(0.2)
+    if cmd == "tick" and code() != mine:  # it waited for `swarm upgrade`. The next pass has the new code
         return None
     st = {**new_state(), **load(ROOT / "state.json", {})}
     if cmd == "_clean":
         if st["enabled"]:
-            cleanup.sweep(sys.modules[__name__], st)
+            cleanup.sweep(sys.modules[__name__], st, only="".join(a[1:]))
         return save(ROOT / "state.json", st)
     if cmd == "status":
         return print(reports.status(sys.modules[__name__], st, room))
     if cmd == "tick":
-        dry = "--dry-run" in a
+        dry, woken, began = "--dry-run" in a, "--woken" in a, time.time()
         if dry:
             st["enabled"] = True
-        said = tick(st, dry=dry)
-        if not dry:
-            save(ROOT / "state.json", st)
-            if st["enabled"] and cleanup.due(sys.modules[__name__], st, time.time()):
-                clean_up()
-        return print("\n".join(said)) if said else None
+        said = tick(st, dry=dry, woken=woken)
+        if dry:
+            return print("\n".join(said)) if said else None
+        me, st["passed"] = sys.modules[__name__], began
+        said = st.pop("unsaid", []) + said
+        if woken:  # only what a regular pass prints reaches the owner
+            save(ROOT / "state.json", {**st, "unsaid": said})
+            if st["enabled"] and any(what == "stop" for _, what in cleanup.todo(me, st, time.time())):
+                clean_up("stop")  # a bot whose item is over must not go on. The rest waits for a regular pass
+            return None
+        running = st["enabled"] and any(True for look in (wake.cards, wake.steps) for _ in look(me, st))
+        st["watcher"] = f"{began:.6f}" if running else ""
+        save(ROOT / "state.json", st)
+        if running:
+            try:
+                wrong = wake.start(me, st["watcher"])
+                fault = wrong and f"stopped: {security.redact(wrong)[:200]}. See swarm/jobs/watch.log.1."
+            except OSError as x:
+                fault = f"could not start: {x}"
+            if fault and began - st["seen"].get("watcher", 0) > 86400:  # the regular passes go on without it
+                said.append(f"⚠️ Finished work may wait for the next regular pass, because the watcher {fault}")
+                st["seen"]["watcher"] = int(began)
+                save(ROOT / "state.json", st)
+        if said:  # first, because they are no longer in the state
+            print("\n".join(said), flush=True)
+        if st["enabled"] and cleanup.due(me, st, time.time()):
+            clean_up()
+        return None
     if cmd not in (
         "approve",
         "retry",
