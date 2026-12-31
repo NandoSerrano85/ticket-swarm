@@ -13,7 +13,7 @@ Finish with `kanban_complete`, for a fail as well as a pass. Never block for rev
 - `VERDICT: PASS`, then what you read.
 - `VERDICT: FAIL`, then each problem: file and line, the input that breaks it, what happens, and the smallest fix.
 
-Fail only for something that is wrong: the request is not met, wrong behaviour, a security hole, lost data, a broken caller or a weakened test. Style, names and taste are never a fail. With a pass you may add up to three lines `NOTE: <file and line, and what would be simpler or clearer>` for the person who merges.
+Fail only for something that is wrong: the request is not met, wrong behaviour, a security hole, lost data, a broken caller or a weakened test. Style, names and taste are never a fail. With a pass you may add up to three lines `NOTE: <file and line, and what would be simpler or clearer>` for the person who merges. On the card of an open pull request you are asked to list all you found instead, also with a pass.
 
 ## Terminal
 - Nobody is here to approve commands, so these are blocked: `rm -r`, `python3 -c`, `perl -e`, `bash -c`, a heredoc into an interpreter, and `&` in a foreground command.

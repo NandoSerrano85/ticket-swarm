@@ -15,6 +15,7 @@ MARK = "<!-- ticket-swarm: code review -->"  # on the swarm's own comment, so it
 # someone pushed to it, or the worktree is not what was pushed.
 WAITS = ("due", "fix", "fixing", "failed", "left")  # in these, code must not merge it
 MOST = 3  # reviews of one pull request, as many as there are rounds of fixes
+LIMIT = 20_000  # characters of what a review found. GitHub takes 65,536 in a comment
 
 
 def wanted(p):
@@ -78,10 +79,26 @@ def deep(sw, p, project, it, e, wt):
     )
 
 
+def short(text):
+    """What a review found, without its verdict or a secret. The pull request, the builder and the checker all get this."""
+    text = security.redact(re.sub(r"\A\W*" + SAID + r"[*_ \t.:-]*\n?", "", text or "")).strip()
+    if len(text) > LIMIT:
+        text = text[:LIMIT].rsplit("\n", 1)[0] + "\n\nThe rest of the list is left out, because it is too long."
+    return text
+
+
+def answer(text):
+    """For the checker of a round of fixes. Else nobody would look whether the fix answers the review."""
+    return (
+        "\nThis change answers a review of the open pull request. Look at each point below. Fail the change if a point is "
+        "neither fixed nor shown to be wrong. A point marked `small` is no reason to fail it.\n\n" + short(text) + "\n"
+    )
+
+
 def comment(text, found, fixed=True, nth=""):
     """What goes on the pull request. A bot's text goes in a code block, where GitHub acts on no mention or keyword.
     It starts with /swarm only when a builder will act on it."""
-    text = security.redact(re.sub(r"\A\W*" + SAID + r"[^\n]*\n?", "", text or "")).strip()[:6000].replace("```", "~~~")
+    text = short(text).replace("```", "~~~")
     head = f"The code reviewer read this pull request with fresh eyes{nth} and found "
     if found and fixed:
         head = "/swarm\n" + head + "the following. A builder fixes it here."
