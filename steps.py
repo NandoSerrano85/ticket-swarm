@@ -6,6 +6,7 @@ import re
 import time
 
 import cleanup
+import faults
 import frontend
 import security
 
@@ -113,9 +114,9 @@ def undone(sw, wt, base, files):
                 (wt / f).unlink(missing_ok=True)
 
 
-def probe(sw, cmd, wt):
+def probe(sw, cmd, wt, timeout=None):
     # no bytecode is kept, so nothing compiled from the old code can be picked up later
-    return sw.sh("export PYTHONDONTWRITEBYTECODE=1\n" + cmd, cwd=wt, timeout=sw.PROOF_TIMEOUT)
+    return sw.sh("export PYTHONDONTWRITEBYTECODE=1\n" + cmd, cwd=wt, timeout=timeout or sw.PROOF_TIMEOUT)
 
 
 def tests_the_change(sw, it, wt, base, files, diff):
@@ -159,6 +160,8 @@ def do_verify(sw, project, i):
     p = sw.at(sw.projects()[project], it)
     wt, _ = sw.worktree(p, i)
     cleanup.stop_processes(sw, wt)  # a dev server the builder forgot would disturb the checks
+    with contextlib.suppress(Exception):  # and so would one with a fault in it, left by a check that was killed
+        faults.drop(sw, p, wt)
     sha, t0 = sw.git(wt, "rev-parse", "HEAD").stdout.strip(), time.time()
     ready = sw.ROOT / "jobs" / f"{project}-{i}-prepare.json"
     if p.get("setup") and not sw.load(ready, {"ok": True})["ok"]:  # main changed under finished work
@@ -227,6 +230,10 @@ def do_verify(sw, project, i):
         r = sw.sh(p["dependency_check"], cwd=wt, timeout=300)
         if r.returncode:  # may be an old problem on main, so the checker decides
             notes.append("the dependency audit reported problems:\n" + (r.stdout + r.stderr)[-800:])
+    tested = {}  # last, because it takes long and rejects nothing
+    if not why and not sw.git(wt, "status", "--porcelain").stdout.strip():
+        more, tested = faults.check(sw, p, it, wt, fork, files)
+        hints += [security.redact(x) for x in more]
     risky = bool(notes) or it["size"] == "M" or any(sw.within(f, a) for f in files for a in p.get("risky", []))
     sw.save(
         out,
@@ -240,6 +247,7 @@ def do_verify(sw, project, i):
             "ui": security.redact(seen),
             "security": [security.redact(n) for n in notes],
             "hints": hints,
+            "faults": {k: tested[k] for k in ("tried", "noticed", "only_check", "slow", "why") if tested},
             "broken": broken,
             "waits": waits,
             "secs": round(time.time() - t0),
