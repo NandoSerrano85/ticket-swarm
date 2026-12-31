@@ -50,23 +50,37 @@ def model(sw, bot):
     return found[2].strip("\"'") if found else ""
 
 
-def begin(sw, p, i, it, bot, attempt):
-    """What is known when a card is made. Earlier runs in the same folder are not this one's cost."""
-    kind = {"repo": p.get("repo_name", ""), "bot": bot, "model": model(sw, bot), "size": it["size"]}
-    return {**kind, "attempt": attempt, "starts": 1, "spent": spent(sw, p, i, bot)}
+def begin(sw, p, i, it, bot, wt):
+    """What is known before a card is made. Earlier runs in the same folder are not this one's cost."""
+    run = {"repo": p.get("repo_name", ""), "bot": bot, "model": model(sw, bot), "size": it["size"]}
+    return {**run, "head": sw.git(wt, "rev-parse", "HEAD").stdout.strip(), "starts": 1, "spent": spent(sw, p, i, bot)}
 
 
-def started(sw, p, i, e, starts):
-    """Hermes starts a bot again after a usage limit or a crash. What the lost start cost is not the new one's."""
+def of(e):
+    """The run of the item's present card. An older version leaves what it does not know on the item."""
     run = e.get("run")
-    if run and starts > run["starts"]:
-        run.update(starts=starts, spent=spent(sw, p, i, run["bot"]))
+    return run if run and run["card"] == e.get("card") else None
+
+
+def started(sw, p, i, run, starts):
+    """Hermes starts a bot again after a usage limit or a crash. What the lost start cost is not the new one's.
+    If the cost cannot be read, the next pass tries again."""
+    if run["spent"] is None or starts > run["starts"]:
+        n = spent(sw, p, i, run["bot"])
+        if n is not None:
+            run.update(starts=max(starts, 1), spent=n)
 
 
 def cost(sw, p, i, run):
     """What a run has cost, or None if nobody knows."""
-    now = spent(sw, p, i, run["bot"]) if run and run["spent"] is not None else None
+    now = spent(sw, p, i, run["bot"]) if run["spent"] is not None else None
     return None if now is None else max(0, now - run["spent"])
+
+
+def committed(sw, p, i, run):
+    wt = reports.place(p, i)
+    head = wt.exists() and sw.git(wt, "rev-parse", "HEAD").stdout.strip()
+    return bool(head) and head != run["head"]
 
 
 def rows(sw, project):
@@ -89,14 +103,16 @@ def rows(sw, project):
 
 
 def note(sw, p, project, i, e, stopped=False):
-    """One line for a run that ended with a commit or was stopped. One that was stopped counts too: if they all cost more
-    now, that is the new normal."""
-    run = e.pop("run", None)
-    n = cost(sw, p, i, run)
+    """One line for a run that committed something or was stopped. One that was stopped counts too: if they all cost more now,
+    that is the new normal. `first` is a bot's first run on an item. Later ones, and what is left after a usage limit, are
+    often smaller, and so are rounds of fixes."""
+    run = of(e)
+    e.pop("run", None)
+    n = cost(sw, p, i, run) if run and (stopped or committed(sw, p, i, run)) else 0
     if not n:
         return
-    row = {"at": int(time.time()), "id": i, **{k: run[k] for k in (*ALIKE, "attempt")}, "cost": n}
-    row.update(fix=bool(e.get("fixing")), part=run["starts"] > 1, stopped=stopped)
+    row = {"at": int(time.time()), "id": i, **{k: run[k] for k in ALIKE}, "cost": n}
+    row.update(first=run["spent"] == 0 and not e.get("fixing"), stopped=stopped)
     try:
         with open(sw.home(project) / "costs.jsonl", "a") as f:
             f.write(json.dumps(row) + "\n")
@@ -104,32 +120,26 @@ def note(sw, p, project, i, e, stopped=False):
         pass
 
 
-def whole(r):
-    """A round of fixes, a second attempt and what is left after a usage limit are often smaller than a run from the start.
-    The strong builder mostly gets second attempts, so for it those are normal."""
-    return not r.get("fix") and not r.get("part") and (r["bot"] == "senior" or r.get("attempt") == 1)
-
-
 def normal(all_rows, run):
     """The median of the last runs of the same kind, and how many there were."""
-    got = [r["cost"] for r in all_rows if whole(r) and all(r[k] == run[k] for k in ALIKE)][-LAST:]
+    got = [r["cost"] for r in all_rows if r.get("first") is True and all(r[k] == run[k] for k in ALIKE)][-LAST:]
     return (statistics.median(got) if got else 0), len(got)
 
 
-def over(sw, p, project, i, e):
+def over(sw, p, project, i, run):
     """How many times a normal run this one has cost, once that is too much. Else 0."""
     most = limit(p)
-    n = cost(sw, p, i, e.get("run")) if most else None
+    n = cost(sw, p, i, run) if most else None
     if not n:
         return 0
-    usual, runs = normal(rows(sw, project), e["run"])
+    usual, runs = normal(rows(sw, project), run)
     return n / usual if runs >= FEW and n > most * usual else 0
 
 
 def lines(sw, project):
     """For `swarm score`: what is normal for the model that each bot used last."""
     all_rows, p = rows(sw, project), sw.load(sw.home(project) / "harness.json", {})
-    last = {(r["repo"], r["bot"], r["size"] == "M", r["size"]): r for r in all_rows if whole(r)}
+    last = {(r["repo"], r["bot"], r["size"] == "M", r["size"]): r for r in all_rows if r.get("first") is True}
     if not last:
         return []
     out, stops = ["  A normal run, weighted by price:"], False

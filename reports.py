@@ -44,9 +44,13 @@ def weigh(t):
     return round(sum(t.get(c, 0) * w for c, w in WEIGHT.items()))
 
 
+def place(p, i):
+    return Path(p["repo"]).expanduser() / ".worktrees" / f"swarm-{i}"
+
+
 def folder(p, i):
     """What finds the sessions of one item. Every bot works on it in the same folder, so that is what ties them together."""
-    wt = Path(p["repo"]).expanduser() / ".worktrees" / f"swarm-{i}"
+    wt = place(p, i)
     places = sorted({str(wt), str(wt.resolve())})
     return f"cwd IN ({','.join('?' * len(places))})", places
 
