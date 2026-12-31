@@ -179,7 +179,10 @@ def release(sw, st, p, pr, i, e):
             sw.steps.faults.drop(sw, q, wt)  # left by a check that was killed
         except Exception as x:  # all else is still cleaned, and this is tried again
             trouble = x
-        container.drop(sw, q, wt)
+        try:
+            container.drop(sw, q, wt)
+        except Exception as x:
+            trouble = x
         if wt.exists():
             sw.steps.restore(sw, wt)
             stop_processes(sw, wt)

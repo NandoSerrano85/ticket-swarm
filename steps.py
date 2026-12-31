@@ -156,6 +156,37 @@ def do_prepare(sw, project, i):
     sw.save(sw.ROOT / "jobs" / f"{project}-{i}-prepare.json", {"ok": not why, "why": security.redact(why), "tail": ""})
 
 
+def contained(kind):
+    """A step that a container could not do ends here. Nobody is blamed, and it is tried again."""
+
+    def around(step):
+        def run(sw, project, i):
+            try:
+                return step(sw, project, i)
+            except container.Stopped as x:
+                wt, _ = sw.worktree(sw.at(sw.projects()[project], sw.items(project)[i]), i)
+                more = {"sha": sw.git(wt, "rev-parse", "HEAD").stdout.strip()} if kind == "verify" else {}
+                r = {"ok": False, "why": str(x), "tail": "", "waits": x.waits, "infra": True, "keep": True, **more}
+                return sw.save(sw.ROOT / "jobs" / f"{project}-{i}-{kind}.json", r)
+
+        return run
+
+    return around
+
+
+def box_setup(sw, p, wt, base, files):
+    """(problem, log, whether it is nobody's fault) of the set-up in the container. Without the change it shows whose fault it is."""
+    r = container.install(sw, p, wt)
+    if not r or not r.returncode:
+        return "", "", False
+    why, tail = f"the container's setup failed (exit {r.returncode})", shorten(r.stdout + r.stderr)
+    with undone(sw, wt, base, files):
+        fine = not container.install(sw, p, wt).returncode
+    # once more, because what was wrong may have passed by now, such as a server that did not answer
+    return ("", "", False) if fine and not container.install(sw, p, wt).returncode else (why, tail, not fine)
+
+
+@contained("verify")
 def do_verify(sw, project, i):
     it, out = sw.items(project)[i], sw.ROOT / "jobs" / f"{project}-{i}-verify.json"
     p = sw.at(sw.projects()[project], it)
@@ -163,11 +194,7 @@ def do_verify(sw, project, i):
     cleanup.stop_processes(sw, wt)  # a dev server the builder forgot would disturb the checks
     with contextlib.suppress(Exception):  # and so would one with a fault in it, left by a check that was killed
         faults.drop(sw, p, wt)
-    container.stop(sw, p, wt)
-    no, waits = container.not_ready(sw, p)
-    if no:  # nobody is blamed, and it is tried again
-        sha = sw.git(wt, "rev-parse", "HEAD").stdout.strip()
-        return sw.save(out, {"ok": False, "why": no, "tail": "", "sha": sha, "waits": waits, "infra": True})
+    container.begin(sw, p, wt)
     sha, t0 = sw.git(wt, "rev-parse", "HEAD").stdout.strip(), time.time()
     ready = sw.ROOT / "jobs" / f"{project}-{i}-prepare.json"
     if p.get("setup") and not sw.load(ready, {"ok": True})["ok"]:  # main changed under finished work
@@ -187,10 +214,8 @@ def do_verify(sw, project, i):
         )
         if stop:
             why, tail = "security: " + "; ".join(stop[:5]), ""
-    r = None if why else container.install(sw, p, wt)
-    if r and r.returncode:
-        why, waits = f"the container's setup failed (exit {r.returncode})", needs(sw, r)
-        tail, infra = shorten(r.stdout + r.stderr), not any(security.DEPS.search(f) for f in files)
+    if not why:
+        why, tail, infra = box_setup(sw, p, wt, sw.git(wt, "merge-base", base, "HEAD").stdout.strip(), files)
     if not why:
         r = container.run(sw, p, it["proof"], wt, sw.PROOF_TIMEOUT)
         tail = shorten(r.stdout + r.stderr)
@@ -266,6 +291,7 @@ def do_verify(sw, project, i):
     )
 
 
+@contained("publish")
 def do_publish(sw, project, i):
     it, out = sw.items(project)[i], sw.ROOT / "jobs" / f"{project}-{i}-publish.json"
     p = sw.at(sw.projects()[project], it)
@@ -278,9 +304,7 @@ def do_publish(sw, project, i):
         checked = mine["to"]
     if sw.git(wt, "rev-parse", "HEAD").stdout.strip() != checked or sw.git(wt, "status", "--porcelain").stdout.strip():
         return sw.save(out, {"ok": False, "why": "the code changed after it was checked", "tail": ""})
-    no, waits = container.not_ready(sw, p)
-    if no:
-        return sw.save(out, {"ok": False, "why": no, "tail": "", "waits": waits, "infra": True})
+    container.begin(sw, p, wt)
     sw.git(wt, "fetch", "origin", "-q")
     before = sw.git(wt, "rev-parse", "HEAD").stdout.strip()
     m = sw.git(wt, "merge", f"origin/{p.get('main', 'main')}", "--no-edit")
@@ -302,11 +326,11 @@ def do_publish(sw, project, i):
         why = setup(sw, p, wt)
         if why:
             return sw.save(out, {"ok": False, "why": why, "tail": "", "infra": True})
-    r = container.install(sw, p, wt) if any(security.DEPS.search(f) for f in moved) else None
+    r = container.install(sw, p, wt) if head != verified else None  # also if an earlier try had merged main
     if r and r.returncode:
         why = f"the container's setup failed after merging main (exit {r.returncode})"
         tail = security.redact(shorten(r.stdout + r.stderr))
-        return sw.save(out, {"ok": False, "why": why, "tail": tail, "waits": needs(sw, r), "infra": True})
+        return sw.save(out, {"ok": False, "why": why, "tail": tail, "infra": True, "keep": True})
     r = container.run(sw, p, it["proof"], wt, sw.PROOF_TIMEOUT)
     if r.returncode:
         return sw.save(
@@ -613,17 +637,20 @@ def do_merge(sw, project, i):
     broken, untested = "", ""
     if not same:  # something else landed at the same moment, so nobody has tested this combination
         sw.git(wt, "checkout", "-q", "--detach", main)
-        untested = container.not_ready(sw, p)[0]
-        r = None if untested else container.install(sw, p, wt)
-        untested = "the container's setup failed" if r and r.returncode else untested
-        for c in [] if untested else [sw.items(project)[i]["proof"], *p.get("checks", [])]:
-            r = container.run(sw, p, c, wt, sw.PROOF_TIMEOUT)
-            if r.returncode and needs(sw, r):
-                untested = "Docker was off"
-                break
-            if r.returncode:
-                broken = security.redact(f"`{c}` fails on main after merging {i}:\n{(r.stdout + r.stderr)[-1500:]}")
-                break
+        try:
+            container.begin(sw, p, wt)
+            r = container.install(sw, p, wt)
+            untested = "the container's setup failed" if r and r.returncode else ""
+            for c in [] if untested else [sw.items(project)[i]["proof"], *p.get("checks", [])]:
+                r = container.run(sw, p, c, wt, sw.PROOF_TIMEOUT)
+                if r.returncode and needs(sw, r):
+                    untested = "Docker was off"
+                    break
+                if r.returncode:
+                    broken = security.redact(f"`{c}` fails on main after merging {i}:\n{(r.stdout + r.stderr)[-1500:]}")
+                    break
+        except container.Stopped as x:  # it is merged, whatever happens here
+            untested = str(x)
     repo = re.match(r"https://github\.com/([^/]+/[^/]+)/pull/", url)
     if repo:  # through the API, because pushing a delete would run the whole pre-push gate
         sw.sh(["gh", "api", "-X", "DELETE", f"repos/{repo.group(1)}/git/refs/heads/{branch}"], cwd=p["repo"])

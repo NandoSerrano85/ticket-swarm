@@ -147,24 +147,32 @@ A proof runs code that a bot wrote. Without this it runs as you, and can read yo
 ```json
 "container": {
   "image": "my-app:dev",
-  "setup": "npm ci",
+  "setup": "npm ci --ignore-scripts",
   "own": ["node_modules"]
 }
 ```
 
+For Python that could be `"setup": "python -m venv .venv && .venv/bin/pip install -r requirements.txt"` with `"own": [".venv"]`, and proofs that call `.venv/bin/python`.
+
 | Setting | Meaning |
 |---|---|
-| `image` | must already be on your computer. The swarm never pulls one. It needs `sh`, and all that your proofs and checks call. `"container": "my-app:dev"` is short for only this |
-| `setup` | a command that runs in the container before the proof, and again after a merge that changed packages. Only this one may use the network |
-| `own` | folders in the checkout that the container keeps for itself, such as installed packages. On a Mac the bots need packages for macOS, and the container needs those for Linux |
+| `image` | must already be on your computer. The swarm never pulls one. It needs `sh`, and all that your proofs and checks call. `"container": "my-app:dev"` is short for only this. A tag can point to another image later. `my-app@sha256:...` cannot |
+| `setup` | a command that runs in the container before the proof, and again after a merge with main. It may use the network |
+| `own` | folders in the checkout that the container keeps for itself, such as installed packages. On a Mac the bots need packages for macOS, and the container needs those for Linux. `setup` needs at least one, because nothing else that it writes is kept |
 | `network` | `true`: proofs and checks may use the network too. Then they can also send out what they can read |
+| `memory` | the most memory for one container, such as `4g`. No limit if not set |
 
-- **What it can see:** the item's folder, which it may change, and git's own folder of the repo, which it may only read. That includes `.env` files in the item's folder, and a password in the address of a remote. Your other files are not there.
-- **What it can do:** it runs with your user number, without extra rights, and without a network. It cannot start containers itself, so a proof that needs `docker compose` does not work with this. Neither does a test that commits to the repo itself, because git's folder is read-only.
-- **It never falls back.** With a wrong setting the project starts nothing new, and you are told. If the image is missing, the item is parked and tried again. If Docker is off, the work waits. None of this costs a bot an attempt.
+- **Every command gets a new copy** of the item's folder, and the copy goes away when the command ends. So nothing that a command writes is used outside, and a command also does not find what an earlier one wrote. If a check needs a build, put both in one command. Only the folders in `own` stay, until the item is over.
+- **What it can see:** that copy, with all that git ignores, such as `.env` files. And git's own folder of the repo, read-only, with a password in the address of a remote if there is one. Your other files are not there. Neither are your environment variables: write `CI=1 npm test` if a command needs one.
+- **What it can do:** it runs with your user number, without extra rights, with at most 4096 processes, and without a network. It cannot start containers itself, so a proof that needs `docker compose` does not work with this. Neither does a test that commits to the repo itself, or git in a clone that borrows its objects from another one.
+- **`setup` can send out what it can read,** because it has a network. Many package managers run scripts that the packages, or the change itself, bring along. Switch that off where you can, as `--ignore-scripts` does.
+- **It never falls back.** With a wrong setting the project starts nothing new, and you are told. If Docker is off or stops in the middle, the work waits. If the image is missing or the container cannot start, the item is parked, and an `auto` project tries it again up to four times. None of this counts as a failed attempt. Finished work is tested and checked again after that, but not built again.
+- **If `setup` fails,** it runs again without the change. If it fails there too, nobody is blamed, and the item is tried again later. If it passes there, the change goes back to the builder.
+- **The planner, the builder and the checker are told** on their cards which image it is, and what is not there.
+- **It takes time:** each command waits for its copy. Large folders that git ignores are copied too, but not those in `own`.
 - **Not in the container yet:** the bots themselves, the project's own `setup`, the browser check with its build and server, `dependency_check`, the repo's git hooks, and exams. So this is one step and not a sandbox: a bot can still run its code as you while it builds.
 
-It was tried with a real Docker on Linux and small Python programs. Nobody has used it on a real project or on a Mac yet.
+It was tried with a real Docker on Linux: small Python programs, a virtual environment, and `npm ci` with one package from a file. Nobody has used it on a real project or on a Mac yet.
 
 ### Stop a runaway run
 
