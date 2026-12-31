@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import signal
+import sqlite3
 import time
 from pathlib import Path
 
@@ -32,6 +33,9 @@ def branch_of(p, i):
 
 
 # ---------- processes ----------
+NO_TERMINAL = ("?", "??", "-")  # what `ps` shows for a program without one
+
+
 def processes(sw):
     r = sw.sh(["ps", "-A", "-ww", "-o", "pid=,ppid=,uid=,tty=,args="])
     rows = [ln.split(None, 4) for ln in r.stdout.splitlines()]
@@ -76,9 +80,7 @@ def left_behind(sw, wt):
         while todo:
             family.append(todo.pop())
             todo += kids.get(family[-1], [])
-        busy = any(
-            table[n][2] not in ("?", "??", "-") or re.search(r"\bhermes\b|swarm\.py", table[n][3]) for n in family
-        )
+        busy = any(table[n][2] not in NO_TERMINAL or re.search(r"\bhermes\b|swarm\.py", table[n][3]) for n in family)
         if not busy:
             out += family
     return out
@@ -107,6 +109,26 @@ def end_card(sw, board, card):
         sw.sh(["hermes", "kanban", "--board", board, "reclaim", card, "--reason", "swarm: this work has ended"])
     if c and c["status"] != "archived":
         sw.sh(["hermes", "kanban", "--board", board, "archive", card])
+
+
+def halt(sw, board, card):
+    """Stop a bot that still works. `stopped` once its card was put away in an earlier pass and its program has ended, `done`
+    if it finished just before, and else `waits`: then it is tried again on the next pass. A program that Hermes is just
+    starting cannot be seen yet, so putting the card away is never the last step."""
+    try:
+        c = sw.board_card(board, card)
+        if c and c["status"] == "archived":
+            return "stopped" if sw.wake.gone(sw, card) else "waits"
+        if c and c["status"] == "running":
+            sw.sh(["hermes", "kanban", "--board", board, "reclaim", card, "--reason", "swarm: it cost too much"])
+            c = sw.board_card(board, card)
+        limited = c and c["status"] == "blocked" and c["runs"] and c["runs"][-1]["outcome"] == "rate_limited"
+        if c and (c["status"] == "ready" or limited):  # it would be started again
+            sw.sh(["hermes", "kanban", "--board", board, "archive", card])
+            return "waits"
+    except sqlite3.Error:
+        return "waits"
+    return "waits" if not c or c["status"] == "running" else "done"
 
 
 def stop_card(sw, p, e):

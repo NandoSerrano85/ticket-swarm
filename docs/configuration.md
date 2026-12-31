@@ -24,6 +24,7 @@ Each project lives in `~/.hermes/swarm/projects/<name>/`. After changing a file 
 | `review` | `true`: a person merges. `false`: code merges |
 | `code_review` | `true`: a separate bot [reads every change with fresh eyes](#code-review-with-fresh-eyes) before the checker. Off if not set |
 | `pr_review` | `true`: the same bot [reads each open pull request in depth](#a-review-of-the-open-pull-request), and a builder fixes what it finds there. `2`: when that is answered, a new reviewer reads it once more. `3` is the most, and a higher number counts as 3. Off if not set |
+| `stop_at` | such as `3`: a builder's run is [stopped](#stop-a-runaway-run) once it has cost three times as much as a normal one. `true` means 3, and the least is 2. Off if not set, and also if it is not a number |
 | `merge` | `squash`, `merge` or `rebase` |
 | `ignore_unpaid_checks` | `true`: with `"review": false`, the swarm merges although GitHub [did not run a check because of billing](#checks-that-github-did-not-run). Off if not set |
 | `ci_grace` | With `"review": false`: seconds between two looks when GitHub does not say why a check failed. The first look is five times this after the publish step, but no more than two minutes longer than this, because GitHub lists some checks late. 30 if not set, so 150 seconds |
@@ -116,7 +117,22 @@ The first must show the note, and the second must print `[]`.
 
 ## Tokens
 
-`swarm score` starts with the [live scoreboard](evals.md#the-live-scoreboard). Below it, it shows what items cost, by bot, how much came from the cache, and how much went on work that never became a pull request. It ends with the [problems that bots report](self-improvement.md#problems-that-bots-report) most often. Counts are weighted by price: output 5, cache writes 1.25, cache reads 0.1.
+`swarm score` starts with the [live scoreboard](evals.md#the-live-scoreboard). Below it, it shows what items cost, by bot, how much came from the cache, and how much went on work that never became a pull request. It shows what [a normal run](#stop-a-runaway-run) costs. It ends with the [problems that bots report](self-improvement.md#problems-that-bots-report) most often. Counts are weighted by price: output 5, cache writes 1.25, cache reads 0.1.
+
+### Stop a runaway run
+
+Some runs go round in circles and cost many times the normal, and still fail. With `"stop_at": 3` in a project's `harness.json`, code stops a builder's run once it has cost three times as much as a normal one.
+
+- **What is normal** is the median of the last 30 runs of the same kind: the same repo, builder, model and item size, `S` or `M`. With fewer than 10 such runs nothing is stopped. So after a change of model nothing is stopped for a while.
+- **Only a bot's first run on an item counts for it.** Later runs, rounds of fixes on an open pull request, and what is left after a usage limit or a crash are left out, because they are often smaller. They can still be stopped. After a usage limit or a crash only the new start is measured.
+- **Runs are written down in every project,** also without the setting, in `projects/<name>/costs.jsonl`: each one that committed something or was stopped. `swarm score` shows what is normal and at what cost a run is stopped. Look there first.
+- **If a stopped run had committed all it did,** that is tested and checked like any other work. Else it is a failed attempt: the next builder is told why, and finds the work in the folder. After the second attempt the item goes back to the planner. In a round of fixes on an open pull request nothing changes either: two attempts, then it is left to you. The daily summary names each run that was stopped.
+- **The next bot starts only when the old one has really ended,** because both use the same folder. If a run cannot be stopped within ten minutes, you are told once, and the swarm goes on trying. Removing the setting ends that, unless the card has been put away already.
+- **Runs that were stopped count for what is normal too.** If the work itself gets larger, runs are stopped at first, and then the normal goes up. With 30 runs on record that can take 15 stopped runs or more, and five failed items in a row pause a project. Then raise the number or remove the setting for a while.
+- **Only builders are stopped.** A checker or reviewer that costs too much still ends after its time limit.
+- The swarm looks in every pass, so at least every two minutes, and a run can go a little over. This needs a Hermes that writes the tokens down while a bot works. 0.19.0 does so after each call to the model, but with the Codex app server only at the end of a turn. As long as they cannot be read, nothing is stopped.
+
+Three is a guess and not a finding. In [one study](gaps.md#what-to-do-next) more cost did not bring more accuracy after a point, but nobody has measured this limit here. It was tested with fake bots only. A limit that is too low also stops runs that would have worked.
 
 **A cheap builder with a strong backup:** install with `--strong <model> --fast <model>`, and second attempts go to the strong model. For an older install, set the builder's model in `~/.hermes/profiles/builder/config.yaml` to the cheap one, then run `python3 install.py --add-senior`, with `--strong <model>` if it should differ from the planner's. If `swarm score` shows most items being handed over, the cheap model is too weak for your work and costs more than it saves.
 

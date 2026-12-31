@@ -47,10 +47,22 @@ def closed(sw, card, ended):
     """The bot's own program has ended too. Until then it may still write in the folder that the next step tests.
 
     Hermes 0.19.0 starts a bot with `work kanban task <card>`, and forgets its process number when the card ends."""
-    if time.time() - ended >= CLOSING:
-        return True
+    return time.time() - ended >= CLOSING or gone(sw, card)
+
+
+def gone(sw, card):
+    """No program works on this card. If the list of programs cannot be read, nobody knows. Hermes starts a bot without a
+    terminal, so a program that has one is a person who looks at the card."""
     table = sw.cleanup.processes(sw)
-    return os.getpid() in table and not any(card in x[3].split() for x in table.values())
+    return os.getpid() in table and not any(
+        card in x[3].split() and x[2] in sw.cleanup.NO_TERMINAL for x in table.values()
+    )
+
+
+def stopping(st):
+    """card -> what is known of its stop, for every bot that costs too much."""
+    runs = [e["run"] for e in st["items"].values() if e["state"] == "building" and e.get("run")]
+    return {run["card"]: run["stop"] for run in runs if run.get("stop")}
 
 
 def over(sw, st):
@@ -62,10 +74,17 @@ def over(sw, st):
                 return True
         elif job.stat().st_mtime > last:
             return True
+    stops, held = stopping(st), st.get("held", {})
     for board, card in cards(sw, st):
         try:
             c = sw.board_card(board, card)
         except sqlite3.Error:  # it is being written, or is broken. That must hide no bot on another board
+            continue
+        if card in stops:  # a pass is of use only for the first try, and once the program has ended
+            if card not in held and (
+                not stops[card].get("tried") or c and c["status"] == "archived" and gone(sw, card)
+            ):
+                return True
             continue
         ended = c and c["runs"] and c["runs"][-1]["ended"]  # also after a crash or a usage limit
         if ended and (ended + 1 > last or card in left) and closed(sw, card, ended):  # Hermes notes whole seconds
