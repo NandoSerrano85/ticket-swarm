@@ -115,13 +115,13 @@ The scheduler asks the same functions, so both follow the same rules. The report
 
 ## When something finishes
 
-A regular pass that leaves work running also starts a small watcher. Every 5 seconds it looks whether a bot's card or a step of the scheduler has ended since the last pass. If so, it runs the scheduler once more, and the next step starts.
+A regular pass that leaves work running also starts a small watcher. Every 5 seconds it looks whether a bot's run or a step of the scheduler has ended since the last pass, also by a crash or a usage limit. If so, it runs the scheduler once more, and the next step starts.
 
 - **It decides nothing.** Every rule, limit and lock stays in the scheduler. It is the same pass, only earlier.
-- **It lets a bot close down first.** A card ends a moment before the bot's own program does. The watcher waits for the program, for at most 30 seconds.
-- **Messages still come every two minutes.** Hermes sends only what a regular pass prints, so what an extra pass has to say is kept for the next regular one.
+- **It lets a bot close down first.** A card ends a moment before the bot's own program does. The watcher waits for the program, for at most 30 seconds. If something else has ended meanwhile, the extra pass leaves this bot's item alone. A regular pass does not look at this, as before.
+- **Messages still come every two minutes.** Hermes sends only what a regular pass prints, so what an extra pass has to say is kept for the next regular one. If an extra pass still runs then, the regular one waits for it, for at most a minute.
 - **Extra passes do not count the load.** Two busy regular passes in a row lower the number of bots, as before. Extra ones follow each other within seconds and would say nothing new.
-- **Nothing depends on it.** The next regular pass replaces it, so it never runs an old version for long. If it dies, or the regular passes stop, it is as if it were not there. If it fails, the reason is in `jobs/watch.log`.
+- **Nothing depends on it.** The next regular pass replaces it, so it never runs an old version for long. If it dies, or the regular passes stop, it is as if it were not there. If it fails, you are told, at most once a day, and the reason is in `jobs/watch.log.1`.
 
 It looks at the board and at the scheduler's own files, so it needs no hook in Hermes and no change to the bots' settings. Two waits are not shortened: Hermes itself looks for new cards once a minute unless you change that, and an open pull request is looked at every 10 minutes.
 
