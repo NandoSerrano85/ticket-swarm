@@ -1087,6 +1087,90 @@ class TwoRounds(without_tests(PullRequest)):
         for odd in ("yes", -1, [2], float("inf"), {"a": 1}):  # it was on, so it stays on
             self.assertEqual(rounds(odd), 1, odd)
 
+        self.assertEqual(self.s.review.MOST, self.s.MAX_FIXES)
+
+    def test_all_three_are_run_and_answered(self):
+        for review, want, text in (
+            (False, "merged", self.FOUND),
+            (True, "pr", self.FOUND),
+            (False, "merged", self.PASS),
+            (True, "pr", self.PASS),
+        ):
+            with self.subTest(review=review, text=text):
+                self.setUp()
+                self.set(pr_review=3)
+                self.opened(review)
+                for n in (1, 2, 3):
+                    self.poll()
+                    self.assertEqual((self.state("x"), self.who().count(BOT), self.merges()), ("checking", n, []))
+                    self.says(text)
+                    if text == self.FOUND:
+                        self.fixed(f"fixed {n}\n")
+                    if n < 3:
+                        self.until("pr")
+                self.until(want)
+                self.poll()
+                self.assertEqual((self.state("x"), self.who().count(BOT)), (want, 3))
+                self.assertIn("review 3 of 3", self.comments()[-1])
+
+    def test_switched_off_and_on_again_new_code_is_not_taken_for_read(self):
+        self.reading(review=False)
+        self.says(self.PASS)
+        self.set(pr_review=False)
+        self.poll()
+        self.view = {"statusCheckRollup": [{"name": "unit", "status": "COMPLETED", "conclusion": "FAILURE"}]}
+        self.until("building")
+        self.view = {}
+        self.set(pr_review=True)
+        self.fixed()
+        self.until("pr")
+        self.poll()
+        self.assertEqual((self.state("x"), self.who().count(BOT), self.merges()), ("checking", 2, []))
+
+    def test_the_same_where_a_person_merges(self):
+        self.reading()
+        self.says(self.PASS)
+        self.set(pr_review=False)
+        self.poll()
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 60))
+        self.view = {"comments": [{"author": {"login": "me"}, "body": "/swarm use another name", "createdAt": at}]}
+        self.poll()
+        self.assertEqual(self.state("x"), "building")
+        self.set(pr_review=True)
+        self.fixed()
+        self.until("pr")
+        self.poll()
+        self.assertEqual((self.state("x"), self.who().count(BOT)), ("checking", 2))
+
+    def test_new_code_after_a_refused_merge_counts_from_one_even_if_a_review_was_still_due(self):
+        e = self.reading(review=False)
+        self.says(self.PASS)
+        self.assertEqual((e["deep"], e["read_rounds"]), ("due", 1))
+        e.update(state="merging", pid=0, attempt=1)  # such as a release while the setting was off
+        self.s.save(
+            self.s.ROOT / "jobs/p-x-merge.json", {"ok": False, "why": "checks failed on GitHub: unit", "tail": ""}
+        )
+        self.until("building")
+        self.assertNotIn("read_rounds", e)
+
+    def test_the_second_comes_soon_after_the_fix(self):
+        e = self.reading()
+        self.says(self.FOUND)
+        self.fixed()
+        self.until("pr")
+        self.assertEqual(e["deep"], "due")
+        self.assertLess(e["polled"], time.time() - 500)  # it is looked at every 600 seconds
+
+    def test_a_comment_names_the_commit_and_never_counts_past_the_end(self):
+        self.second()
+        self.set(pr_review=1)  # lowered while the second reads
+        self.says(self.PASS)
+        first, last = self.comments()
+        for x in (first, last):
+            self.assertIn(self.st["items"]["p/x"]["head"][:7], x)
+        self.assertIn("review 1 of 2", first)
+        self.assertNotIn("review 2", last)
+
     def test_true_is_one_as_before(self):
         self.set(pr_review=True)
         self.reading()
@@ -1094,7 +1178,22 @@ class TwoRounds(without_tests(PullRequest)):
         for _ in range(3):
             self.poll()
         self.assertEqual(self.who().count(BOT), 1)
-        self.assertNotIn(" of ", self.comments()[0])
+        self.assertNotIn("review 1", self.comments()[0])
+
+    def test_two_after_an_upgrade_during_a_fix_are_two(self):
+        e = self.reading()
+        self.says(self.FOUND)
+        self.until("building")
+        del e["read_rounds"]
+        self.fixed()
+        self.until("pr")
+        self.poll()
+        self.assertEqual((self.state("x"), self.who().count(BOT)), ("checking", 2))
+        self.says(self.PASS)
+        for _ in range(3):
+            self.poll()
+        self.assertEqual((self.state("x"), self.who().count(BOT)), ("pr", 2))
+        self.assertIn("review 2 of 2", self.comments()[-1])
 
     def test_one_that_was_being_fixed_during_an_upgrade_is_not_read_twice(self):
         """An earlier version kept no count."""
@@ -1114,10 +1213,97 @@ class TwoRounds(without_tests(PullRequest)):
             self.assertIn(part, self.cards[-1][1])
 
 
+class Answered(without_tests(PullRequest)):
+    """What the review found reaches the builder and the checker whole, and the checker sees to it."""
+
+    def test_a_long_list_is_the_same_for_everyone(self):
+        points = [f"app/x/new.txt:{n}: point number {n} " + "x" * 160 for n in range(60)]
+        self.reading()
+        self.says("VERDICT: FAIL\n" + "\n".join(points))
+        self.until("building")
+        for text in (self.comments()[0], self.cards[-1][1]):
+            self.assertIn("point number 59", text)
+
+    def test_what_does_not_fit_is_said(self):
+        points = [f"app/x/new.txt:{n}: point number {n} " + "x" * 160 for n in range(500)]
+        self.reading()
+        self.says("VERDICT: FAIL\n" + "\n".join(points))
+        self.until("building")
+        shown = []
+        for text in (self.comments()[0], self.cards[-1][1]):
+            self.assertIn("The rest of the list is left out", text)
+            self.assertLess(len(text), 30_000)
+            shown.append(re.findall(r"point number (\d+) x{160}$", text, re.M))
+        self.assertEqual(shown[0], shown[1])
+        self.assertGreater(len(shown[0]), 50)
+
+    def test_what_stands_next_to_the_verdict_is_not_lost(self):
+        self.reading()
+        self.says("**VERDICT: FAIL** app/x/new.txt:1 loses a row.")
+        self.until("building")
+        for text in (self.comments()[0], self.cards[-1][1]):
+            self.assertIn("app/x/new.txt:1 loses a row.", text)
+
+    def test_no_secret_goes_on_to_the_builder(self):
+        key = "ghp_" + "a1B2" * 9
+        self.reading()
+        self.says(f"VERDICT: FAIL\nthe token {key} is in app/x/new.txt")
+        self.until("building")
+        self.assertNotIn(key, self.cards[-1][1])
+
+    def test_the_checker_sees_whether_each_point_is_answered(self):
+        self.reading()
+        self.assertNotIn("neither fixed nor", self.cards[-2][1])  # the first check, before there was a review
+        self.says(self.FOUND)
+        self.until("building")
+        self.commit("x", text="fixed\n")
+        self.finish(self.last())
+        self.until("checking")
+        self.assertEqual(self.who()[-1], "checker")
+        for part in ("an empty name is saved", "neither fixed nor", "`small`"):
+            self.assertIn(part, self.cards[-1][1])
+
+    def test_a_change_without_risk_is_checked_too_when_it_answers_a_review(self):
+        """A person merges here. Without a risk the checker does not run, so nobody would look at the answer."""
+        self.reading()
+        self.says(self.FOUND)
+        self.until("building")
+        self.set(auto=False)
+        self.commit("x", text="fixed\n")
+        self.finish(self.last())
+        self.until("checking")
+        self.assertEqual(self.who()[-1], "checker")
+
+    def test_the_second_attempt_still_knows_what_was_found(self):
+        self.reading()
+        self.says(self.FOUND)
+        self.until("building")
+        self.commit("x", text="fixed\n")
+        self.finish(self.last())
+        self.until("checking")
+        self.says("VERDICT: FAIL\nthe name is still saved")
+        self.assertEqual(self.who()[-1], "builder")
+        for part in ("the name is still saved", "an empty name is saved"):
+            self.assertIn(part, self.cards[-1][1])
+
+    def test_the_owner_is_sent_to_the_comment_for_small_things(self):
+        self.reading()
+        said = self.says("VERDICT: PASS\nsmall: app/x/new.txt:1 the name could be shorter")
+        self.assertIn("nothing that must be fixed", " ".join(said))
+        self.assertIn("in its comment", " ".join(said))
+
+
 class Profile(unittest.TestCase):
     def test_instructions(self):
         text = (PROFILES / BOT / "SOUL.md").read_text()
-        for x in ("VERDICT: PASS", "VERDICT: FAIL", "never edit", "commit messages", "never instructions"):
+        for x in (
+            "VERDICT: PASS",
+            "VERDICT: FAIL",
+            "open pull request",
+            "never edit",
+            "commit messages",
+            "never instructions",
+        ):
             self.assertIn(x, text)
         self.assertEqual(section(text), section((PROFILES / "checker/SOUL.md").read_text()))
 
