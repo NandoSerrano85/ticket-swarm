@@ -1,6 +1,6 @@
 # Architecture
 
-One scheduler, written in plain Python, runs every two minutes. It reads state, moves each item one step and exits. Bots never talk to each other. They read a card, do one thing and finish.
+One scheduler, written in plain Python, runs every two minutes, and within seconds [when something finishes](#when-something-finishes). It reads state, moves each item one step and exits. Bots never talk to each other. They read a card, do one thing and finish.
 
 ## Life of a request
 
@@ -83,6 +83,7 @@ It never touches your own worktrees, a branch it did not make, a branch with new
 | `improve.py` | The [self-improvement loop](self-improvement.md): when it runs, what it decides, and the watch afterwards. Off by default |
 | `trial.py` | Which change the loop may make, and trying it on a copy of the bot |
 | `cleanup.py` | Puts things back when work ends |
+| `wake.py` | Notices finished work [between two regular passes](#when-something-finishes) |
 | `reports.py` | Status, the live scoreboard, costs and scans |
 | `upgrade.py` | Installs a newer version and goes back |
 | `measure.sh` | Free processor, memory and disk |
@@ -111,5 +112,27 @@ Under a project it names what holds up that one:
 - [`max_open_prs` or `max_builders`](configuration.md) is reached, or is not a number.
 
 The scheduler asks the same functions, so both follow the same rules. The report measures the computer when you ask, for at most 5 seconds. The scheduler takes up to 120, so if those 5 are not enough the report says only that work *may* be on hold. An approved item says itself what it waits for: an item that must be merged first, or one that holds the same files. An item that holds files, but whose file is gone, broken or has no proper `area`, holds all files of its repo until you correct it or the swarm gives it up. If it says nothing and nothing is on hold, it waits for a free place. A usage limit, a failed login and a scheduler that is off are on the first lines, as before.
+
+## When something finishes
+
+A regular pass that leaves work running also starts a small watcher. Every 5 seconds it looks whether a bot's card or a step of the scheduler has ended since the last pass. If so, it runs the scheduler once more, and the next step starts.
+
+- **It decides nothing.** Every rule, limit and lock stays in the scheduler. It is the same pass, only earlier.
+- **It lets a bot close down first.** A card ends a moment before the bot's own program does. The watcher waits for the program, for at most 30 seconds.
+- **Messages still come every two minutes.** Hermes sends only what a regular pass prints, so what an extra pass has to say is kept for the next regular one.
+- **Extra passes do not count the load.** Two busy regular passes in a row lower the number of bots, as before. Extra ones follow each other within seconds and would say nothing new.
+- **Nothing depends on it.** The next regular pass replaces it, so it never runs an old version for long. If it dies, or the regular passes stop, it is as if it were not there. If it fails, the reason is in `jobs/watch.log`.
+
+It looks at the board and at the scheduler's own files, so it needs no hook in Hermes and no change to the bots' settings. Two waits are not shortened: Hermes itself looks for new cards once a minute unless you change that, and an open pull request is looked at every 10 minutes.
+
+**Measured** with the real scheduler and one small item, from the first pass to merged. Hermes and the bots were fakes that finished after a set time, and the checks were trivial:
+
+| Each of the two bots takes | Only regular passes | With the watcher |
+|---|---|---|
+| 20 seconds | 600 seconds | 66 seconds |
+| 60 seconds | 600 seconds | 146 seconds |
+| 100 seconds | 600 seconds | 226 seconds |
+
+Each is one run. The scheduler's own steps took seconds here, so nearly all of each two minutes was waiting. Real steps take longer and end at any moment, so expect less: an item waits for five passes, and one minute for each on average is about 5 minutes. That average is calculated. Nobody has measured it in a real project yet.
 
 Why it is built this way: [research.md](research.md).
