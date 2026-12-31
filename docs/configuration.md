@@ -123,12 +123,14 @@ The first must show the note, and the second must print `[]`.
 
 Some runs go round in circles and cost many times the normal, and still fail. With `"stop_at": 3` in a project's `harness.json`, code stops a builder's run once it has cost three times as much as a normal one.
 
-- **What is normal** is the median of the last 30 runs by the same builder on items of the same size, `S` or `M`. The builder and the strong builder are counted apart. Rounds of fixes on an open pull request are left out, because they are smaller. With fewer than 10 runs nothing is stopped.
-- **These runs are written down in every project,** also without the setting, in `projects/<name>/costs.jsonl`. Look at `swarm score` first: it shows what is normal, and what would have been stopped is yours to judge.
+- **What is normal** is the median of the last 30 runs of the same kind: the same repo, builder, model and item size, `S` or `M`. With fewer than 10 such runs nothing is stopped. So after a change of model nothing is stopped for a while.
+- **Only runs from the start count for it.** Second attempts of the ordinary builder, rounds of fixes on an open pull request, and runs that were cut in two by a usage limit or a crash are left out, because they are often smaller. They can still be stopped. After a usage limit or a crash only the new start is measured.
+- **Runs are written down in every project,** also without the setting, in `projects/<name>/costs.jsonl`: each one that ended with a commit or was stopped. `swarm score` shows what is normal and at what cost a run is stopped. Look there first.
 - **A stopped run is a failed attempt.** The next builder is told why, and finds the work in the folder. After the second attempt the item goes back to the planner. In a round of fixes on an open pull request nothing changes either: two attempts, then it is left to you. The daily summary names each run that was stopped.
-- **Runs that were stopped count for what is normal too.** If you change to a model that costs more, some runs are stopped at first, and then the normal goes up.
+- **The next bot starts only when the old one has really ended,** because both use the same folder. If a run cannot be stopped within ten minutes, you are told once, and the swarm goes on trying.
+- **Runs that were stopped count for what is normal too.** If the work itself gets larger, runs are stopped at first, and then the normal goes up. With 30 runs on record that can take 15 stopped runs, and five failed items in a row pause a project. Then raise the number or remove the setting for a while.
 - **Only builders are stopped.** A checker or reviewer that costs too much still ends after its time limit.
-- The swarm looks once in each pass, so every two minutes, and a run can go a little over. This needs a Hermes that writes the tokens down while a bot works. 0.19.0 does so after each call to the model, but with the Codex app server only at the end of a turn. If they cannot be read, nothing is stopped.
+- The swarm looks in every pass, so at least every two minutes, and a run can go a little over. This needs a Hermes that writes the tokens down while a bot works. 0.19.0 does so after each call to the model, but with the Codex app server only at the end of a turn. If they cannot be read, nothing is stopped.
 
 Three is a guess and not a finding. In [one study](gaps.md#what-to-do-next) more cost did not bring more accuracy after a point, but nobody has measured this limit here. It was tested with fake bots only. A limit that is too low also stops runs that would have worked.
 
