@@ -235,10 +235,10 @@ class Verify(without_tests(test_swarm.Base)):
         self.f.SPARE = 0
         real = self.s.steps.probe
 
-        def probe(sw, cmd, wt, *a):
+        def probe(sw, p, cmd, wt, timeout=None, at=None):
             self.seen.append((cmd, Path(wt).name))
-            self.times += a
-            return real(sw, cmd, wt, *a)
+            self.times += [timeout] if timeout else []
+            return real(sw, p, cmd, wt, timeout, at)
 
         self.s.steps.probe = probe
 

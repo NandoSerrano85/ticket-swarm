@@ -130,7 +130,7 @@ Built, and off by default. A separate bot reads each change and is told nothing 
 
 The reasons for some of these are in [gaps.md](gaps.md).
 
-- **Isolation.** Run bots in a container or as a separate user. Today they run as you.
+- **Isolation.** Run bots in a container or as a separate user. Today they run as you. The first step is built: [proofs and checks can run in a container](configuration.md#run-proofs-and-checks-in-a-container).
 - **Other runners.** Hermes Agent is the only one supported.
 - **Harbor tasks.** Harbor also gives a task its own folder with instructions, tests and a solution [16], so an exporter looks practical.
 

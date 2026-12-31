@@ -96,7 +96,7 @@ Settings, sources of work and several repos per project are in [docs/configurati
 
 ## Security
 
-Bots run as your user on your machine. **This is not a sandbox.** For anything sensitive, use a separate user, machine or container. Issue text ends up as code, so only people you list in `authors` can start work from GitHub. More in [SECURITY.md](SECURITY.md).
+Bots run as your user on your machine. **This is not a sandbox.** For anything sensitive, use a separate user, machine or container. A project can run its proofs and checks [in a container](docs/configuration.md#run-proofs-and-checks-in-a-container), but the bots themselves run outside it. Issue text ends up as code, so only people you list in `authors` can start work from GitHub. More in [SECURITY.md](SECURITY.md).
 
 ## Develop
 

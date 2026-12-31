@@ -15,6 +15,7 @@ import tokenize
 import warnings
 
 import cleanup
+import container
 import security
 
 USUAL, MOST = 10, 50  # faults for one change. Guesses, not findings
@@ -327,6 +328,9 @@ def drop(sw, p, wt):
     to = place(wt)
     if to.is_symlink():
         return to.unlink()
+    if not to.exists() and not container.own(to).exists():
+        return None
+    container.drop(sw, p, to)
     if not to.exists():
         return None
     cleanup.stop_processes(sw, to)
@@ -393,6 +397,9 @@ def copy(sw, p, wt, sha, left):
     names = [x.rstrip("/") for x in others(sw, wt, "-i", "--exclude-standard") if not x.endswith("__pycache__/")]
     # not `__pycache__`: Python would take what it has compiled from the good code
     size, links, texts, here = look_through(wt, names, left)
+    boxed, kept = bool(container.setting(p)), container.own(wt)
+    if boxed and kept.exists():
+        size += look_through(kept, os.listdir(kept), left)[0]
     if shutil.disk_usage(wt).free - size < SPARE:
         raise RuntimeError(f"too little free disk space for a copy of {size / 2**30:.1f} GB")
     do("git", "-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "-f", "-f", "--detach", str(to), sha)
@@ -403,6 +410,10 @@ def copy(sw, p, wt, sha, left):
         folder.mkdir(parents=True, exist_ok=True)
         for k in range(0, len(some), 200):
             do(*how, *some[k : k + 200], str(folder))
+    if boxed:  # in the container the copy has the path of the bot's folder, so no path has to change
+        if kept.exists():
+            do(*how, str(kept), str(container.own(to)))
+        return to
     for name, target in links:
         (to / name).unlink()
         os.symlink(to / target, to / name)
@@ -420,7 +431,7 @@ class Trial:
     """Runs the proof and the checks in the copy, and puts the copy back after each run."""
 
     def __init__(self, sw, p, wt):
-        self.sw, self.t0, self.took, self.kept = sw, time.time(), {}, 0
+        self.sw, self.p, self.wt, self.t0, self.took, self.kept = sw, p, wt, time.time(), {}, 0
         self.sha = sw.git(wt, "rev-parse", "HEAD").stdout.strip()
         self.dir = copy(sw, p, wt, self.sha, self.left)
         self.had = others(sw, self.dir)
@@ -435,7 +446,7 @@ class Trial:
         most = min(max(WAIT, 3 * self.took[cmd]) if cmd in self.took else self.sw.PROOF_TIMEOUT, self.sw.PROOF_TIMEOUT)
         if left <= 0:
             return "over"
-        r = self.sw.steps.probe(self.sw, cmd, self.dir, min(most, left))
+        r = self.sw.steps.probe(self.sw, self.p, cmd, self.dir, min(most, left), self.wt)
         if r.returncode == 124 and time.time() - t >= min(most, left):
             return "slow" if most < left else "over"
         self.took.setdefault(cmd, time.time() - t)

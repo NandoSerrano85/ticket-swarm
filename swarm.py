@@ -52,6 +52,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import budget  # noqa: E402
 import cleanup  # noqa: E402
+import container  # noqa: E402
 import exam  # noqa: E402
 import faults  # noqa: E402
 import frontend  # noqa: E402
@@ -87,7 +88,7 @@ LOCK_WAIT = (
 QUOTA = re.compile(r"rate.?limit|quota|usage limit|\b429\b", re.I)
 # Only a hint. It counts when Docker also does not answer, so a change that prints this cannot dodge its failure.
 DOCKER = re.compile(
-    r"docker (daemon|desktop|provider)|command not found: docker|docker\b[^\n]{0,40}\b(not (running|found)|isn.t running|is off)",
+    r"docker (daemon|desktop|provider|api)|command not found: docker|docker\b[^\n]{0,40}\b(not (running|found)|isn.t running|is off)",
     re.I,
 )
 LOGIN = re.compile(r"no usable login|LoggedOut|\b401\b|auth login", re.I)
@@ -263,6 +264,7 @@ def seal():
         ROOT / "lessons.py",
         ROOT / "review.py",
         ROOT / "cleanup.py",
+        ROOT / "container.py",
         ROOT / "budget.py",
         ROOT / "faults.py",
         ROOT / "frontend.py",
@@ -675,6 +677,7 @@ def holds(st, pr, p, found, now):
         for key, x in (("max_open_prs", most), ("max_builders", builders))
         if not known(x)
     ]
+    out += [("limit", x) for x in dict.fromkeys(container.wrong(q) for q in cleanup.places(p)) if x]
     n = sum(st["items"].get(f"{pr}/{i}", {}).get("state") == "pr" for i in found)
     if known(most) and n >= most:
         why = f"{n} pull requests are waiting, not counting any that are being fixed or merged. The limit is {most} (max_open_prs)"
@@ -1409,7 +1412,7 @@ def tick(st, now=None, dry=False, woken=False):
                     )
                     if r.get("untested"):
                         said.append(
-                            f"⚠️ {pr}: {i} landed next to another change, and Docker was off, so I could not test the two together."
+                            f"⚠️ {pr}: {i} landed next to another change, and I could not test the two together: {r['untested']}."
                         )
                     if r.get("broken"):
                         record(pr, i, e, "main broke")

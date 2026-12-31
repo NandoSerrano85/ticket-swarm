@@ -19,6 +19,7 @@ Each project lives in `~/.hermes/swarm/projects/<name>/`. After changing a file 
 | `protected` | paths no bot may change |
 | `risky` | paths that always get a second check |
 | `faults` | such as `5`: on `risky` paths, code puts [small faults](#small-faults-in-changed-lines) into the changed lines and looks if a test notices them. `true` means 10, and 50 is the most. Off if not set, and also if it is not a whole number |
+| `container` | a Docker image, such as `my-app:dev`: the proof and the checks [run in a container](#run-proofs-and-checks-in-a-container) and not as you. Off if not set |
 | `also_allowed` | paths any item may change, such as a lock file |
 | `dependency_check` | audit command, run when dependencies change |
 | `auto` | plan and start work without asking |
@@ -128,7 +129,7 @@ The swarm always takes a change out and runs the proof again. That shows that a 
 - **Where:** only in new or changed lines of `risky` paths, and never in tests, in lines that start with a call to a logger or to print, or in types and text between tags as far as code can tell. It knows Python, JavaScript, TypeScript, Go, Java, Kotlin, C#, Rust, C and C++. It leaves strings and comments alone. For all but Python it finds them with patterns and not with a parser, so it can be wrong. A file where it sees that it cannot tell them from code is passed over, and the checker is told which.
 - **It happens in a copy.** That is a second worktree with all that git ignores, such as installed packages and `.env` files. It is removed afterwards. Links and text files among those, such as a virtual environment, can hold the full path of the bot's folder. In the copy that path is changed. Nothing locks the bot's folder, though: a command that finds it some other way, such as in a file that is not text, could still write there.
 - **Not in every project:** submodules are empty in the copy. If the proof needs them, no fault is tried, and the checker is told why.
-- **The faulty code really runs, as you.** A missing `not` can run what the change was careful not to run. So switch this on only where the tests use test data, and nothing that they can reach is real.
+- **The faulty code really runs, as you,** or [in the container](#run-proofs-and-checks-in-a-container) if the project has one. A missing `not` can run what the change was careful not to run. So switch this on only where the tests use test data, and nothing that they can reach is real.
 - **A missed fault is not always a missing test.** Some change nothing that anyone can see. The checker is asked to look hardest at these lines, and to fail the change for one only if access, money or data would be at risk.
 - **If no fault in a file was noticed,** the whole file is broken once. If nothing fails then either, no test loads it, or the tests run code from another folder. The card says so.
 - **A fault that only a project check noticed is counted apart,** and is on the card with the name of that check. A check that runs no tests, such as one for format or types, can fail for reasons that have nothing to do with the rule that broke.
@@ -138,6 +139,32 @@ The swarm always takes a change out and runs the proof again. That shows that a 
 The builder is told on its card where this applies. `swarm score` shows how many faults were tried, how many the proof noticed, and how many only a project check.
 
 Google does this in its code reviews, also only for changed code and with a limit for each line ([source 36](research.md#sources)). Its researchers report that developers who used it wrote more tests ([source 37](research.md#sources)). Nobody has measured what it does for bots.
+
+### Run proofs and checks in a container
+
+A proof runs code that a bot wrote. Without this it runs as you, and can read your files. With `container`, the swarm runs the proof, the project's `checks` and [small faults](#small-faults-in-changed-lines) in a Docker container.
+
+```json
+"container": {
+  "image": "my-app:dev",
+  "setup": "npm ci",
+  "own": ["node_modules"]
+}
+```
+
+| Setting | Meaning |
+|---|---|
+| `image` | must already be on your computer. The swarm never pulls one. It needs `sh`, and all that your proofs and checks call. `"container": "my-app:dev"` is short for only this |
+| `setup` | a command that runs in the container before the proof, and again after a merge that changed packages. Only this one may use the network |
+| `own` | folders in the checkout that the container keeps for itself, such as installed packages. On a Mac the bots need packages for macOS, and the container needs those for Linux |
+| `network` | `true`: proofs and checks may use the network too. Then they can also send out what they can read |
+
+- **What it can see:** the item's folder, which it may change, and git's own folder of the repo, which it may only read. That includes `.env` files in the item's folder, and a password in the address of a remote. Your other files are not there.
+- **What it can do:** it runs with your user number, without extra rights, and without a network. It cannot start containers itself, so a proof that needs `docker compose` does not work with this. Neither does a test that commits to the repo itself, because git's folder is read-only.
+- **It never falls back.** With a wrong setting the project starts nothing new, and you are told. If the image is missing, the item is parked and tried again. If Docker is off, the work waits. None of this costs a bot an attempt.
+- **Not in the container yet:** the bots themselves, the project's own `setup`, the browser check with its build and server, `dependency_check`, the repo's git hooks, and exams. So this is one step and not a sandbox: a bot can still run its code as you while it builds.
+
+It was tried with a real Docker on Linux and small Python programs. Nobody has used it on a real project or on a Mac yet.
 
 ### Stop a runaway run
 

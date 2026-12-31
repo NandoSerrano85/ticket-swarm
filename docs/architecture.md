@@ -85,6 +85,7 @@ It never touches your own worktrees, a branch it did not make, a branch with new
 | `trial.py` | Which change the loop may make, and trying it on a copy of the bot |
 | `cleanup.py` | Puts things back when work ends |
 | `budget.py` | Knows what a normal run costs, and when one is [stopped](configuration.md#stop-a-runaway-run) |
+| `container.py` | Runs a project's proofs and checks [in a container](configuration.md#run-proofs-and-checks-in-a-container), if it names an image |
 | `faults.py` | Puts [small faults](configuration.md#small-faults-in-changed-lines) into changed lines, to see if a test notices them |
 | `wake.py` | Notices finished work [between two regular passes](#when-something-finishes) |
 | `reports.py` | Status, the live scoreboard, costs and scans |
