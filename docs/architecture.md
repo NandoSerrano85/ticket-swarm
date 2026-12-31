@@ -24,6 +24,7 @@ One scheduler, written in plain Python, runs every two minutes, and within secon
 | Problem | Response |
 |---|---|
 | Proof, check or review fails | Back to the builder once, with the reason |
+| A builder's run costs many times the normal, and the project [set a limit](configuration.md#stop-a-runaway-run) | It is stopped. Work that it had committed in full is tested. Else that is a failed attempt |
 | Second failure, or the bot asks a question | The planner makes one different plan |
 | That fails too | The item is set aside and other work goes on |
 | A project check fails on main too | The builder is not blamed. A fix for main is planned, and the item is then checked again with no bot. `setup` runs again first, because main may need other packages now |
@@ -83,6 +84,7 @@ It never touches your own worktrees, a branch it did not make, a branch with new
 | `improve.py` | The [self-improvement loop](self-improvement.md): when it runs, what it decides, and the watch afterwards. Off by default |
 | `trial.py` | Which change the loop may make, and trying it on a copy of the bot |
 | `cleanup.py` | Puts things back when work ends |
+| `budget.py` | Knows what a normal run costs, and when one is [stopped](configuration.md#stop-a-runaway-run) |
 | `wake.py` | Notices finished work [between two regular passes](#when-something-finishes) |
 | `reports.py` | Status, the live scoreboard, costs and scans |
 | `upgrade.py` | Installs a newer version and goes back |

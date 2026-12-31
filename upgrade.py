@@ -149,6 +149,7 @@ def upgrade(sw, st, back=False):
                 "trial.py",
                 "lessons.py",
                 "review.py",
+                "budget.py",
                 "sources.json",
                 "checklist.md",
             )
