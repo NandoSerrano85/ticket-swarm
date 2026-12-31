@@ -292,9 +292,10 @@ def score(sw, project, st=None, now=None):
         lines.append(f"  Code review: {len(read)} item{'s' * (len(read) > 1)} read, {back} sent back")
     tried = [r["faults"] for r in {r["id"]: r for r in rows if r.get("faults")}.values()]
     if tried:
-        n, seen, slow = (sum(x[k] for x in tried) for k in ("tried", "noticed", "slow"))
+        n, seen, only, slow = (sum(x[k] for x in tried) for k in ("tried", "noticed", "only_check", "slow"))
         lines.append(
-            f"  Small faults: {n} tried in {len(tried)} item{'s' * (len(tried) > 1)}, {seen} noticed by a test"
+            f"  Small faults: {n} tried in {len(tried)} item{'s' * (len(tried) > 1)}, {seen} noticed by the proof"
+            + f", {only} only by a project check" * bool(only)
             + f", {slow} ran out of time" * bool(slow)
         )
     if prs:

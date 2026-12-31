@@ -170,9 +170,13 @@ def drop_branch(sw, p, branch, tip):
 def release(sw, st, p, pr, i, e):
     """The item is over. Its folder goes now. Edits that were never committed are saved as a patch, and a branch that was
     not merged stays for KEEP_DAYS."""
+    trouble = None
     for q in places(p):
         wt, branch = folder(q, i), branch_of(q, i)
-        sw.steps.faults.drop(sw, q, wt)  # left by a check that was killed
+        try:
+            sw.steps.faults.drop(sw, q, wt)  # left by a check that was killed
+        except Exception as x:  # all else is still cleaned, and this is tried again
+            trouble = x
         if wt.exists():
             sw.steps.restore(sw, wt)
             stop_processes(sw, wt)
@@ -196,6 +200,8 @@ def release(sw, st, p, pr, i, e):
             e.setdefault("tips", {})[q.get("repo_name", "")] = tip
     for card in dict.fromkeys([*e.get("cards", []), *([e["card"]] if e.get("card") else [])]):
         end_card(sw, p["board"], card)
+    if trouble:
+        raise trouble
 
 
 def drop_remote(sw, p, e, branch):
