@@ -1,12 +1,15 @@
 """Finished work is noticed within seconds, and not at the next round. Run: python3 -B tests/test_wake.py"""
 
 import contextlib
+import fcntl
 import io
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -74,10 +77,10 @@ class Over(Base):
         self.assertTrue(self.over())
 
     def test_a_card(self):
-        for status, over in (("done", True), ("blocked", True), ("review", True), ("triage", True), ("ready", False)):
+        for status in ("done", "blocked", "review", "triage", "ready"):  # ready: it crashed, or met a usage limit
             with self.subTest(status):
                 self.card(5, status)
-                self.assertEqual(self.over(), over)
+                self.assertTrue(self.over())
         self.card(None, "running")
         self.assertFalse(self.over())
         self.card(70)
@@ -106,6 +109,10 @@ class Over(Base):
         self.st["plans"]["p"] = {"state": "running", "card": "t0"}
         self.assertTrue(self.over())
         self.st["plans"]["p"]["state"] = "idle"
+        self.assertFalse(self.over())
+        self.st["improve"] = {"p": {"state": "asking", "card": "t0"}}
+        self.assertTrue(self.over())
+        self.st["improve"]["p"]["state"] = "testing"
         self.assertFalse(self.over())
         self.st["security"] = {"audits": {"p": {"state": "running", "card": "t0"}}}
         d = self.d / "kanban/boards/swarm-security"
@@ -142,7 +149,7 @@ class Pass(Base):
     def setUp(self):
         super().setUp()
         self.started, self.cleaned = [], []
-        self.w.start = lambda sw, mark: self.started.append(mark)
+        self.w.start = lambda sw, mark: self.started.append(mark) or ""
         self.s.clean_up = lambda: self.cleaned.append(1)
 
     def test_what_a_woken_pass_has_to_say_comes_with_the_next_regular_one(self):
@@ -191,14 +198,62 @@ class Pass(Base):
         self.w.start = broken
         self.card(None, "running")
         self.st["unsaid"] = ["one"]
-        self.assertEqual(self.main("tick"), "one\nI could not start the watcher: no more processes\n")
+        self.assertEqual(
+            self.main("tick"),
+            "one\n⚠️ Finished work may wait for the next regular pass, because the watcher could not start: no more processes\n",
+        )
         passed = self.st["passed"]
         self.assertEqual(self.main("tick"), "")  # said once
         self.assertGreater(self.st["passed"], passed)
-        self.w.start = lambda sw, mark: None
-        self.main("tick")
-        self.w.start = broken
-        self.assertIn("could not start", self.main("tick"))
+        self.st["seen"]["watcher"] -= 86401
+        self.assertIn("could not start", self.main("tick"))  # and again a day later
+
+    def test_a_watcher_that_stopped_is_said_once_a_day(self):
+        self.w.start = lambda sw, mark: "OSError: boom"
+        self.card(None, "running")
+        self.assertIn("OSError: boom", self.main("tick"))
+        self.assertEqual(self.main("tick"), "")
+
+    def test_a_woken_pass_leaves_a_bot_that_is_still_closing_down(self):
+        """Another item woke it. The folder of this one may still change, so testing it has to wait."""
+        self.card(12)
+        self.item("y")
+        self.st["items"]["p/y"].update(state="building", card="t1")
+        self.db.execute("insert into tasks(id, status) values('t1', 'done')")
+        self.finish(1, ended=int(self.now))
+        self.programs[7] = (1, 0, "?", "python3 hermes -p builder --cli chat -q work kanban task t1")
+        self.main("tick", "--woken")
+        self.assertEqual([self.st["items"][f"p/{i}"]["state"] for i in "xy"], ["verifying", "building"])
+        self.st["items"]["p/x"]["state"] = "parked"
+        self.st["passed"] = time.time() + 5  # long after the card ended
+        self.assertFalse(self.over())
+        del self.programs[7]
+        self.assertTrue(self.over())  # it was not forgotten
+        self.main("tick", "--woken")
+        self.assertEqual(self.st["items"]["p/y"]["state"], "verifying")
+        self.assertEqual(self.st["closing"], [])
+
+    def hold(self, seconds):
+        lock = open(self.s.ROOT / "state.lock", "w")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        t = threading.Timer(seconds, lock.close)
+        t.start()
+        self.addCleanup(t.join)
+
+    def test_a_regular_pass_waits_for_a_woken_one(self):
+        self.st["unsaid"] = ["one"]
+        self.hold(0.4)
+        self.assertEqual(self.main("tick"), "one\n")
+
+    def test_but_not_for_ever_and_a_woken_one_not_at_all(self):
+        self.st["unsaid"] = ["one"]
+        self.s.LOCK_WAIT = 0.3
+        self.hold(1.5)
+        t0 = time.time()
+        self.main("tick", "--woken")
+        self.assertLess(time.time() - t0, 0.3)
+        self.assertEqual(self.main("tick"), "")
+        self.assertEqual(self.st["unsaid"], ["one"])
 
     def test_a_pass_notes_when_it_began(self):
         before = time.time()
@@ -267,8 +322,39 @@ class Watch(Base):
         self.w.watch(self.s, self.mark)
         self.assertEqual(len(self.passes), 1)
 
+    def test_a_board_that_is_just_being_written_is_looked_at_again(self):
+        self.job(5, ok=True)
+        self.save()
+        real, faults = self.w.over, [sqlite3.OperationalError("locked"), ValueError("half a file"), OSError("gone")]
+
+        def over(sw, st):
+            if faults:
+                raise faults.pop()
+            return real(sw, st)
+
+        self.w.over = over
+        self.each = lambda: self.rounds == 3 and self.save(watcher="another")
+        self.w.watch(self.s, self.mark)
+        self.assertEqual((len(self.passes), faults), (1, []))
+
 
 class Other(Base):
+    def test_it_runs_on_its_own_and_its_last_words_are_kept(self):
+        """In a group of its own, so that whatever stops the regular pass does not stop it too."""
+        f = self.d / "group"
+        (self.s.ROOT / "swarm.py").write_text(
+            f"import os, sys\nopen({str(f)!r}, 'w').write(f'{{os.getpid()}} {{os.getsid(0)}}')\nsys.exit('one\\nboom')\n"
+        )
+        self.assertEqual(self.w.start(self.s, "1.0"), "")
+        end = time.time() + 20
+        while "boom" not in (self.s.ROOT / "jobs/watch.log").read_text():
+            self.assertLess(time.time(), end)
+            time.sleep(0.02)
+        pid, group = f.read_text().split()
+        self.assertEqual(pid, group)
+        self.assertEqual(self.w.start(self.s, "2.0"), "boom")
+        self.assertEqual((self.s.ROOT / "jobs/watch.log.1").read_text(), "one\nboom\n")
+
     def test_an_upgrade_ends_the_watcher_and_going_back_loses_no_message(self):
         """An earlier version knows nothing of kept messages, and prints what a woken pass says to nobody."""
         up = self.s.upgrade

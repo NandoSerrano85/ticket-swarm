@@ -14,7 +14,6 @@ import time
 EVERY = 5  # seconds between two looks
 CLOSING = 30  # a bot gets this long to close down after its card has ended
 LONGEST = 300  # then the regular passes have stopped, and so does this
-ENDED = ("done", "review", "blocked", "triage")
 
 
 def cards(sw, st):
@@ -27,6 +26,9 @@ def cards(sw, st):
     for name, plan in st["plans"].items():
         if name in projs and plan.get("state") == "running" and plan.get("card"):
             yield projs[name]["board"], plan["card"]
+    for name, r in st.get("improve", {}).items():
+        if name in projs and r.get("state") == "asking" and r.get("card"):
+            yield projs[name]["board"], r["card"]
     for a in st.get("security", {}).get("audits", {}).values():
         if a.get("state") == "running" and a.get("card"):
             yield "swarm-security", a["card"]
@@ -51,7 +53,7 @@ def closed(sw, card, ended):
 
 def over(sw, st):
     """Something has ended since the last pass began. A pass that saw it and left it as it is, is not woken for it again."""
-    last = st.get("passed", 0)
+    last, left = st.get("passed", 0), st.get("closing", [])
     for job, pid in steps(sw, st):
         if sw.load(job, {"running": True}).get("running"):
             if pid and not sw.alive(pid):
@@ -60,14 +62,20 @@ def over(sw, st):
             return True
     for board, card in cards(sw, st):
         c = sw.board_card(board, card)
-        ended = c and c["status"] in ENDED and c["runs"] and c["runs"][-1]["ended"]
-        if ended and ended + 1 > last and closed(sw, card, ended):  # Hermes notes whole seconds
+        ended = c and c["runs"] and c["runs"][-1]["ended"]  # also after a crash or a usage limit
+        if ended and (ended + 1 > last or card in left) and closed(sw, card, ended):  # Hermes notes whole seconds
             return True
     return False
 
 
 def start(sw, mark):
-    log = open(sw.ROOT / "jobs/watch.log", "w")
+    """Returns the last words of the one before. It has some only if something went wrong."""
+    f = sw.ROOT / "jobs/watch.log"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    wrong = f.read_text(errors="replace").strip() if f.exists() else ""
+    if wrong:
+        f.replace(f.with_name("watch.log.1"))
+    log = open(f, "w")
     subprocess.Popen(
         [sys.executable, "-I", str(sw.ROOT / "swarm.py"), "_watch", mark],
         cwd=sw.ROOT,
@@ -77,6 +85,7 @@ def start(sw, mark):
         stdin=subprocess.DEVNULL,
         start_new_session=True,
     )
+    return wrong.split("\n")[-1]
 
 
 def wake(sw):

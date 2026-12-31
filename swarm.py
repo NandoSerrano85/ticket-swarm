@@ -59,6 +59,7 @@ import memory  # noqa: E402
 import officer  # noqa: E402
 import reports  # noqa: E402
 import review  # noqa: E402
+import security  # noqa: E402
 import steps  # noqa: E402
 import trial  # noqa: E402
 import upgrade  # noqa: E402
@@ -77,6 +78,7 @@ MAX_FIXES = 3  # rounds of fixes on an open pull request before it is left to a 
 BILLING = "Look under Billing & plans in GitHub's settings, then run the checks again."
 PROOF_TIMEOUT = 20 * 60
 PUBLISH_TIMEOUT = 45 * 60
+LOCK_WAIT = 60  # seconds that a regular pass waits for a woken one, or for a command, to end
 QUOTA = re.compile(r"rate.?limit|quota|usage limit|\b429\b", re.I)
 # Only a hint. It counts when Docker also does not answer, so a change that prints this cannot dodge its failure.
 DOCKER = re.compile(
@@ -709,6 +711,7 @@ def tick(st, now=None, dry=False, woken=False):
             "🔒 The harness's own code, settings or rules changed. Everything is stopped. "
             "If that was you, run `swarm resume`."
         ]
+    st["closing"] = []
     projs = projects()
 
     def park(pr, i, e, why, infra=False, final=False, told=False, log=False):
@@ -1093,6 +1096,10 @@ def tick(st, now=None, dry=False, woken=False):
                     park(pr, i, e, "its card was removed from the board", infra=True)
                     continue
                 last = c["runs"][-1] if c["runs"] else {"outcome": None, "summary": "", "error": ""}
+                if woken and last.get("ended") and not wake.closed(sys.modules[__name__], e["card"], last["ended"]):
+                    # Something else woke this pass. The watcher looks at this card again
+                    st["closing"].append(e["card"])
+                    continue
                 fault = f"{last['error']} {c['error']}"
                 if last["outcome"] == "rate_limited" or (
                     last["outcome"] not in (None, "completed") and LOGIN.search(fault)
@@ -1718,10 +1725,15 @@ def main(a):
     # before the lock, because a slow computer must hold up nobody else
     room = reports.no_start(sys.modules[__name__], lambda: probe(5)) if cmd == "status" else None
     lock = open(ROOT / "state.lock", "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if cmd == "tick" else 0))
-    except BlockingIOError:
-        return None
+    until = time.time() + (0 if "--woken" in a else LOCK_WAIT)  # the watcher tries again by itself
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if cmd == "tick" else 0))
+            break
+        except BlockingIOError:
+            if time.time() >= until:
+                return None
+            time.sleep(0.2)
     st = {**new_state(), **load(ROOT / "state.json", {})}
     if cmd == "_clean":
         if st["enabled"]:
@@ -1745,13 +1757,13 @@ def main(a):
         save(ROOT / "state.json", st)
         if running:
             try:
-                wake.start(me, st["watcher"])
-                fault = ""
-            except OSError as x:  # the regular passes go on without it
-                fault = f"I could not start the watcher: {x}"
-            if fault != st["seen"].get("watcher", ""):
-                said += [fault] * bool(fault)
-                st["seen"]["watcher"] = fault
+                wrong = wake.start(me, st["watcher"])
+                fault = wrong and f"stopped: {security.redact(wrong)[:200]}. See swarm/jobs/watch.log.1."
+            except OSError as x:
+                fault = f"could not start: {x}"
+            if fault and began - st["seen"].get("watcher", 0) > 86400:  # the regular passes go on without it
+                said.append(f"⚠️ Finished work may wait for the next regular pass, because the watcher {fault}")
+                st["seen"]["watcher"] = int(began)
                 save(ROOT / "state.json", st)
         if st["enabled"] and cleanup.due(me, st, time.time()):
             clean_up()
