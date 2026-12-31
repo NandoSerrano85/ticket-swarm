@@ -18,6 +18,7 @@ Each project lives in `~/.hermes/swarm/projects/<name>/`. After changing a file 
 | `checks` | commands that must exit 0 on every change |
 | `protected` | paths no bot may change |
 | `risky` | paths that always get a second check |
+| `faults` | such as `5`: on `risky` paths, code puts [small faults](#small-faults-in-changed-lines) into the changed lines and looks if a test notices them. `true` means 10, and 50 is the most. Off if not set, and also if it is not a whole number |
 | `also_allowed` | paths any item may change, such as a lock file |
 | `dependency_check` | audit command, run when dependencies change |
 | `auto` | plan and start work without asking |
@@ -118,6 +119,19 @@ The first must show the note, and the second must print `[]`.
 ## Tokens
 
 `swarm score` starts with the [live scoreboard](evals.md#the-live-scoreboard). Below it, it shows what items cost, by bot, how much came from the cache, and how much went on work that never became a pull request. It shows what [a normal run](#stop-a-runaway-run) costs. It ends with the [problems that bots report](self-improvement.md#problems-that-bots-report) most often. Counts are weighted by price: output 5, cache writes 1.25, cache reads 0.1.
+
+### Small faults in changed lines
+
+The swarm always takes a change out and runs the proof again. That shows that a test notices the change, and not that it notices a mistake in it. With `"faults": 5` and at least one path in `risky`, code goes further. After the proof and the project's checks have passed, it puts up to five small faults into the changed lines, one at a time, and runs them again each time. Every fault that nothing noticed goes on the checker's card, and the checker decides if a test is missing.
+
+- **What is a fault:** `<` becomes `<=`, `and` becomes `or`, a `not` goes, `True` becomes `False`, `+` becomes `-`, a number grows by one, or a call on a line of its own is left out. There is at most one on each line, and they are spread over the change.
+- **Where:** only in new or changed lines of `risky` paths, and never in tests. It knows Python, JavaScript, TypeScript, Go, Java, Kotlin, Swift, C, C++, C#, Rust, PHP, Scala and Dart. It does not touch text, comments, or calls that only write a message.
+- **The faulty code really runs, as you.** A missing `not` can run what the change was careful not to run. So switch this on only where the tests use test data, and nothing that they can reach is real.
+- **A missed fault is not always a missing test.** Some change nothing that anyone can see. Code cannot tell, so nothing is rejected for it by code alone.
+- **A fault counts as noticed if a command fails for any reason,** also if the faulty code does not compile, or takes more than three times as long as before.
+- **It takes time:** one more run of the proof for each fault, and of the checks if the proof did not notice it. After ten minutes no new fault is tried.
+
+Google does this in its code reviews, also only for changed code and with a limit for each line ([source 36](research.md#sources)). Its researchers report that developers who used it wrote more tests ([source 37](research.md#sources)). Nobody has measured what it does for bots.
 
 ### Stop a runaway run
 

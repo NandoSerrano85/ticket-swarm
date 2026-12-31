@@ -21,6 +21,7 @@ Each design choice below is tied to its source. Sources were checked in December
 | Bots cannot edit exams, graders or limits, and a change to them stops everything | Self-improving agents were found tampering with their own harness consistently, and the edits often survived in the best version | [8] |
 | The security officer has no web, browser or shell tools | An agent should not combine untrusted input, private data, and a way to act or send data out | [9] |
 | Security areas on the officer's checklist | Based on the current OWASP list | [10] |
+| On risky paths, small faults go into changed lines only, with one on each line, and are shown to the checker | Google mutates only changed code during code review and limits the faults for each line. It leaves out those that are likely to be irrelevant | [36] [37] |
 | Dependency alerts name flaws being exploited now | OSV matches exact package versions, and CISA lists what attackers are using | [11] [12] |
 
 ## Where this project departs from its sources
@@ -97,3 +98,5 @@ There are no published results for this project. Nothing here claims it beats a 
 33. Kristen Pereira et al., [CR-Bench-v2](https://arxiv.org/abs/2611.02566), arXiv:2611.02566, November 2026.
 34. lozn00, [The job was not started because recent account payments have failed or your spending limit needs to be increased](https://github.com/orgs/community/discussions/165506), GitHub Community discussion 165506, 9 July 2025. A second report of the same words is [discussion 166876](https://github.com/orgs/community/discussions/166876), 20 July 2025.
 35. [thread_cpu_throttler.cc](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/platform/scheduler/common/thread_cpu_throttler.cc), the Chromium source, read on 29 December 2026. A second thread interrupts the slowed thread every 200 microseconds, and the slowed thread then waits in a busy loop.
+36. Goran Petrović, Marko Ivanković, Gordon Fraser and René Just, [Practical Mutation Testing at Scale](https://arxiv.org/abs/2102.11378), arXiv:2102.11378v2, 26 February 2021. Only the abstract was read.
+37. Goran Petrović, Marko Ivanković, Gordon Fraser and René Just, [Does mutation testing improve testing practices?](https://arxiv.org/abs/2103.07189), arXiv:2103.07189v1, 12 March 2021. Only the abstract was read.

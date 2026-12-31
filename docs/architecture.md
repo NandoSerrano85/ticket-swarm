@@ -10,7 +10,7 @@ One scheduler, written in plain Python, runs every two minutes, and within secon
 | Plan | planner | Each item has a goal, a proof command, a narrow area, known blockers and a size of S or M |
 | Prepare | `steps.py` | The project's `setup` command worked in a fresh checkout |
 | Build | builder | The change is committed, inside its area, with no tests deleted and no protected file touched |
-| Verify | `steps.py`, `security.py` | The scan is clean, the proof passes, the proof fails with the change taken out, and the project's checks pass. For screens, the browser check too |
+| Verify | `steps.py`, `security.py` | The scan is clean, the proof passes, the proof fails with the change taken out, and the project's checks pass. If the project [asks for it](configuration.md#small-faults-in-changed-lines), small faults are tried too, and the checker hears which ones nothing noticed. For screens, the browser check too |
 | Review, if `code_review` is on | swarm-reviewer | A pass verdict from a bot that saw only the request, the rules and the diff |
 | Check | checker | A pass verdict that answers every security note. Risky changes need two. The verdict at the start counts, also in bold. Without one there, a fail outweighs a pass |
 | Publish | `steps.py` | Main is merged in, the proof passes again and the repo's own pre-push hook passes |
@@ -85,6 +85,7 @@ It never touches your own worktrees, a branch it did not make, a branch with new
 | `trial.py` | Which change the loop may make, and trying it on a copy of the bot |
 | `cleanup.py` | Puts things back when work ends |
 | `budget.py` | Knows what a normal run costs, and when one is [stopped](configuration.md#stop-a-runaway-run) |
+| `faults.py` | Puts [small faults](configuration.md#small-faults-in-changed-lines) into changed lines, to see if a test notices them |
 | `wake.py` | Notices finished work [between two regular passes](#when-something-finishes) |
 | `reports.py` | Status, the live scoreboard, costs and scans |
 | `upgrade.py` | Installs a newer version and goes back |
