@@ -33,6 +33,7 @@ jobs:
       - run: python -B tests/test_demo_frontend.py
       - run: python -B tests/test_demo_frontend_checker.py
       - run: python -B tests/test_recovery.py
+      - run: python -B tests/test_wake.py
       - run: python -B tests/test_install.py
       - run: python -B tests/test_terminal_lines.py
       - run: pip install ruff==0.17.8 && ruff check . && ruff format --check .

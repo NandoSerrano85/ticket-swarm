@@ -23,7 +23,7 @@
   swarm.py ui <project> <id>         check one item's screens for accessibility, size, speed and focus
   swarm.py tickets <project>         which ticket files can start now, and what holds up the rest
   swarm.py score [project]           results so far, per project
-  swarm.py tick [--dry-run]          one scheduler pass (run by cron every 2 minutes)
+  swarm.py tick [--dry-run]          one scheduler pass (run by cron every 2 minutes, and by wake.py)
 
 Each project has its own harness in projects/<project>/: harness.json, rules.md, items, eval and runs.
 The scheduler is shared because every project uses the same machine and the same model quota. All state lives in state.json, which only this
@@ -62,6 +62,7 @@ import review  # noqa: E402
 import steps  # noqa: E402
 import trial  # noqa: E402
 import upgrade  # noqa: E402
+import wake  # noqa: E402
 
 HERMES = Path(os.environ.get("SWARM_HERMES", str(Path.home() / ".hermes")))
 ROOT = Path(os.environ.get("SWARM_HOME", str(HERMES / "swarm")))
@@ -259,6 +260,7 @@ def seal():
         ROOT / "ui-check.mjs",
         ROOT / "steps.py",
         ROOT / "upgrade.py",
+        ROOT / "wake.py",
         ROOT / "reports.py",
         ROOT / "measure.sh",
         *(f for f in sorted((ROOT / "evals").rglob("*")) if f.is_file()),
@@ -696,7 +698,7 @@ def in_its_way(st, pr, found, i):
     return out
 
 
-def tick(st, now=None, dry=False):
+def tick(st, now=None, dry=False, woken=False):
     now = now or time.time()
     said = []
     if not st["enabled"]:
@@ -1452,9 +1454,10 @@ def tick(st, now=None, dry=False):
         st["seen"]["probe"] = True
         return said
     st["seen"]["probe"] = False
-    swap_up = m["swap_used_mb"] > st["seen"].get("swap", m["swap_used_mb"]) + 512
-    st["seen"]["swap"] = m["swap_used_mb"]
-    st["pressure"] = st["pressure"] + 1 if under_pressure(m) or swap_up else 0
+    if not woken:  # two regular passes in a row count. Woken ones come within seconds, just after something heavy
+        swap_up = m["swap_used_mb"] > st["seen"].get("swap", m["swap_used_mb"]) + 512
+        st["seen"]["swap"] = m["swap_used_mb"]
+        st["pressure"] = st["pressure"] + 1 if under_pressure(m) or swap_up else 0
     if st["pressure"] >= 2:
         st.update(ceiling=max(1, st["ceiling"] - 1), pressure=0, streak=0)
     if m["disk_free_gb"] < 10 and not st["seen"].get("disk"):
@@ -1637,6 +1640,8 @@ def main(a):
         return do_verify(a[1], a[2])
     if cmd == "_prepare":
         return do_prepare(a[1], a[2])
+    if cmd == "_watch":
+        return wake.watch(sys.modules[__name__], a[1])
     if cmd == "_intel":
         return officer.refresh(sys.modules[__name__])
     if cmd == "memory":
@@ -1725,14 +1730,31 @@ def main(a):
     if cmd == "status":
         return print(reports.status(sys.modules[__name__], st, room))
     if cmd == "tick":
-        dry = "--dry-run" in a
+        dry, woken, began = "--dry-run" in a, "--woken" in a, time.time()
         if dry:
             st["enabled"] = True
-        said = tick(st, dry=dry)
-        if not dry:
-            save(ROOT / "state.json", st)
-            if st["enabled"] and cleanup.due(sys.modules[__name__], st, time.time()):
-                clean_up()
+        said = tick(st, dry=dry, woken=woken)
+        if dry:
+            return print("\n".join(said)) if said else None
+        me, st["passed"] = sys.modules[__name__], began
+        said = st.pop("unsaid", []) + said
+        if woken:  # only what a regular pass prints reaches the owner
+            return save(ROOT / "state.json", {**st, "unsaid": said})
+        running = st["enabled"] and any(True for look in (wake.cards, wake.steps) for _ in look(me, st))
+        st["watcher"] = f"{began:.6f}" if running else ""
+        save(ROOT / "state.json", st)
+        if running:
+            try:
+                wake.start(me, st["watcher"])
+                fault = ""
+            except OSError as x:  # the regular passes go on without it
+                fault = f"I could not start the watcher: {x}"
+            if fault != st["seen"].get("watcher", ""):
+                said += [fault] * bool(fault)
+                st["seen"]["watcher"] = fault
+                save(ROOT / "state.json", st)
+        if st["enabled"] and cleanup.due(me, st, time.time()):
+            clean_up()
         return print("\n".join(said)) if said else None
     if cmd not in (
         "approve",
