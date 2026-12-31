@@ -592,7 +592,7 @@ def build_body(p, pr, i, it, wt, feedback):
     if it.get("notes"):
         text += f"\nDecisions already made:\n{it['notes']}\n"
     text += frontend.for_builder(sys.modules[__name__], p, pr, i, it, wt)
-    text += faults.for_builder(sys.modules[__name__], p, it)
+    text += faults.for_builder(sys.modules[__name__], p, it) + container.for_card(p)
     text += memory.for_card(sys.modules[__name__], pr, it["area"]) + lessons.for_card(p)
     if feedback:
         text += f"\nThe previous attempt was rejected. Fix this first:\n{feedback}\n"
@@ -606,6 +606,7 @@ def check_card(p, pr, it, sha, wt):
         f"{wt} against origin/{p.get('main', 'main')}.\n\nProject rules: {p['rules']}\n\n"
         "Do not change any file. Finish with kanban_complete and a summary that starts "
         "`VERDICT: PASS` or `VERDICT: FAIL`.\n"
+        + container.for_card(p)
         + memory.for_card(sys.modules[__name__], pr, it["area"])
         + lessons.for_card(p)
     )
@@ -1354,7 +1355,8 @@ def tick(st, now=None, dry=False, woken=False):
                     same = kind == "verify" and r["sha"] == e.get("sha")
                     e["sha"] = r.get("sha", e.get("sha"))
                     if r.get("infra"):
-                        e["recheck"] = kind == "verify"
+                        # what is finished stays finished, if only a container could not do its work
+                        e["recheck"] = kind == "verify" or bool(r.get("keep"))
                         park(pr, i, e, r["why"], infra=True, log=True)
                     elif same:
                         park(pr, i, e, f"the second attempt changed nothing. {r['why']}")

@@ -9,7 +9,6 @@ import io
 import os
 import re
 import shutil
-import sys
 import time
 import tokenize
 import warnings
@@ -328,9 +327,8 @@ def drop(sw, p, wt):
     to = place(wt)
     if to.is_symlink():
         return to.unlink()
-    if not to.exists() and not container.own(to).exists():
-        return None
-    container.drop(sw, p, to)
+    if any(x.exists() for x in (to, container.own(to), container.box(to))):
+        container.drop(sw, p, to)
     if not to.exists():
         return None
     cleanup.stop_processes(sw, to)
@@ -396,8 +394,10 @@ def copy(sw, p, wt, sha, left):
 
     names = [x.rstrip("/") for x in others(sw, wt, "-i", "--exclude-standard") if not x.endswith("__pycache__/")]
     # not `__pycache__`: Python would take what it has compiled from the good code
+    boxed, kept = container.setting(p), container.own(wt)
+    if boxed:  # the container has these folders of its own
+        names = [x for x in names if x not in boxed.get("own", [])]
     size, links, texts, here = look_through(wt, names, left)
-    boxed, kept = bool(container.setting(p)), container.own(wt)
     if boxed and kept.exists():
         size += look_through(kept, os.listdir(kept), left)[0]
     if shutil.disk_usage(wt).free - size < SPARE:
@@ -405,14 +405,13 @@ def copy(sw, p, wt, sha, left):
     do("git", "-c", "core.hooksPath=/dev/null", "worktree", "add", "-q", "-f", "-f", "--detach", str(to), sha)
     for name in names:
         by_folder.setdefault((to / name).parent, []).append(str(wt / name))
-    how = ["cp", "-cRp"] if sys.platform == "darwin" else ["cp", "-a", "--reflink=auto"]  # shares the space if it can
     for folder, some in by_folder.items():
         folder.mkdir(parents=True, exist_ok=True)
         for k in range(0, len(some), 200):
-            do(*how, *some[k : k + 200], str(folder))
+            do(*container.COPY, *some[k : k + 200], str(folder))
     if boxed:  # in the container the copy has the path of the bot's folder, so no path has to change
         if kept.exists():
-            do(*how, str(kept), str(container.own(to)))
+            do(*container.COPY, str(kept), str(container.own(to)))
         return to
     for name, target in links:
         (to / name).unlink()
