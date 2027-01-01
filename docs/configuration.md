@@ -19,7 +19,7 @@ Each project lives in `~/.hermes/swarm/projects/<name>/`. After changing a file 
 | `protected` | paths no bot may change |
 | `risky` | paths that always get a second check |
 | `faults` | such as `5`: on `risky` paths, code puts [small faults](#small-faults-in-changed-lines) into the changed lines and looks if a test notices them. `true` means 10, and 50 is the most. Off if not set, and also if it is not a whole number |
-| `container` | a Docker image, such as `my-app:dev`: the proof and the checks [run in a container](#run-proofs-and-checks-in-a-container) and not as you. Off if not set |
+| `container` | a Docker image, such as `my-app:dev`: the proof and the checks [run in a container](#run-proofs-and-checks-in-a-container) and not as you. The bots [can too](#let-the-bots-work-in-the-container). Off if not set |
 | `also_allowed` | paths any item may change, such as a lock file |
 | `dependency_check` | audit command, run when dependencies change |
 | `auto` | plan and start work without asking |
@@ -161,6 +161,7 @@ For Python that could be `"setup": "python -m venv .venv && .venv/bin/pip instal
 | `own` | folders in the checkout that the container keeps for itself, such as installed packages. Git must not track files in them. On a Mac the bots need packages for macOS, and the container needs those for Linux. `setup` needs at least one, because nothing else that it writes is kept |
 | `network` | `true`: proofs and checks may use the network too. Then they can also send out what they can read |
 | `memory` | the most memory for one container, such as `4g`. No limit if not set |
+| `bots` | `true`: [the bots work in it too](#let-the-bots-work-in-the-container). Off if not set |
 
 - **Every command gets a new copy** of the item's folder, and the copy goes away when the command ends. So nothing that a command writes is used outside, and a command also does not find what an earlier one wrote. If a check needs a build, put both in one command. Only the folders in `own` stay, until `setup` runs again or the item is over.
 - **What it can see:** that copy, with all that git ignores, such as `.env` files. And git's own folder of the repo, read-only, with a password in the address of a remote if there is one. Your other files are not there. Neither are your environment variables: write `CI=1 npm test` if a command needs one. There is one exception: if Docker's own settings name a proxy, Docker passes that on to `setup`, and with `"network": true` to the others too.
@@ -176,9 +177,43 @@ For Python that could be `"setup": "python -m venv .venv && .venv/bin/pip instal
 - **The planner, the builder and the checker are told** on their cards which image it is, and what is not there.
 - **It takes time and space:** each command waits for its copy. Large folders that git ignores are copied too. Name them in `own` if the container does not need them, and also if you cannot read them, such as the data of a database. The container then gets an empty folder there. 2 GB of disk have to stay free.
 - **Not for every Docker:** if Docker runs without root, or maps users in some other way, a container cannot write into the copy. Each step tries that first, and stops if it does not work.
-- **Not in the container yet:** the bots themselves, the project's own `setup`, the browser check with its build and server, `dependency_check`, the repo's git hooks, and exams. So this is one step and not a sandbox: a bot can still run its code as you while it builds.
+- **Not in the container:** the bots, unless you set `bots`. The project's own `setup`, the browser check with its build and server, `dependency_check`, the repo's git hooks, and exams. So this alone is not a sandbox: a bot can still run its code as you while it builds.
 
 It was tried with a real Docker on Linux: small Python programs, a virtual environment, and `npm ci` with one package from a file. Nobody has used it on a real project or on a Mac yet.
+
+### Let the bots work in the container
+
+With `"bots": true` in `container`, the builder, the senior, the checker and the code reviewer work in a container with the same image. Their commands run there, and so do the tools with which they read, search and write files. Without it a bot can read every file that you can.
+
+```json
+"container": {
+  "image": "my-app:dev",
+  "setup": "npm ci --ignore-scripts",
+  "own": ["node_modules"],
+  "bots": true
+}
+```
+
+The image needs `bash` and `git` for this. The limits are the same as for a proof: no extra rights, no network, and `memory` if you set it. `setup` runs before the first bot starts, and the folders in `own` are then there for the bots too.
+
+- **What a bot sees:** the item's folder itself and not a copy. A git folder of its own. The history of the repo, read-only, with every branch and commit that is in your clone. Its card, the project's rules and the request, read-only. Nothing else of your computer.
+- **Only commits of the builder come over.** Its git folder is used only inside a container. When the builder is done, a container without the bot writes the new commits into one file, and git outside checks each object in it. A commit by the checker or the reviewer is ignored. Changes that they leave in the folder are seen by the next step, as before.
+- **The repo's commit hooks do not run** when a bot commits, and the bot's git has no remote.
+- **Which tools a bot has:** the terminal, the file tools, its to-do list, reading skills, and its own card. Code refuses all others. Above all it cannot make a new card, because that could start a bot outside. Web search works only with `"network": true`.
+- **The bots' instructions in the repo,** such as `AGENTS.md`, are the ones on main. A change to them counts after the merge.
+- **Each bot gets a second Hermes profile,** such as `builder-docker`. It is written again for every card from the bot's own profile, so change only that one. A profile with hooks of its own cannot be used. `install.py --uninstall` moves the second ones aside too.
+- **If Docker is off or the image is gone,** work waits, as above. A bot never starts outside instead.
+- **It does not work in a repo** with submodules, with git LFS or another filter, or in a clone that borrows its objects from another one. The project then starts nothing, and you are told why.
+
+**What still runs outside, as you:**
+
+- The planner and the security officer. They read the code and are told not to run it.
+- The checker, for a change with screens, because it opens them in a browser.
+- The project's `setup`, the browser check with its build and server, `dependency_check`, the repo's git hooks for pushes and merges, and exams. Some of these run code that a bot wrote. If you use one of them, a bot can still get out that way.
+- Hermes itself. It holds your model keys and sends the model what the bot reads. A container shares the kernel with your computer, so a fault in Docker or in Linux is a way out too.
+- The check of each tool call is a small program. If it cannot run or has no answer after five minutes, Hermes 0.19.0 lets the call through.
+
+It was tried on Linux with a real Docker, Hermes 0.19.0 and a pretend model that followed a script: an item from the builder to the finished branch, and attempts to read a private file directly and through links, to change the repo's objects, and to make a card for a bot outside. All of those attempts failed. **No real model has worked in it yet,** and nobody has tried it on a Mac. Whether bots do worse work in there is not measured.
 
 ### Stop a runaway run
 
