@@ -21,15 +21,20 @@ IMAGE = os.environ.get("REAL_IMAGE", "")
 ME = Path(test_swarm.SRC).with_name("inside.py")
 
 
+def tidy(wt):
+    """Ends the containers of this item."""
+    ask = ["docker", "ps", "-aq", "--filter", f"label=ticketswarm={wt}"]
+    for c in subprocess.run(ask, capture_output=True, text=True).stdout.split():
+        subprocess.run(["docker", "rm", "-f", "-v", c], capture_output=True)
+
+
 @unittest.skipUnless(IMAGE, "needs REAL_IMAGE")
 class RealDocker(test_inside.Inside):
     def setUp(self):
         super().setUp()
         (self.bin / "docker").unlink()
         (self.d / "secret").write_text("private")
-        self.addCleanup(
-            lambda: self.s.sh(f"docker ps -aq --filter label=ticketswarm={self.wt} | xargs -r docker rm -f")
-        )
+        self.addCleanup(tidy, self.wt)
 
     def hermes(self, *a):
         env = {**os.environ, "HERMES_KANBAN_WORKSPACE": str(self.desk()), "HERMES_KANBAN_TASK": "t0"}
@@ -135,8 +140,7 @@ class RealHermes(test_inside.Inside):
 
     def setUp(self):
         super().setUp()
-        for f in ME.parent.glob("*.py"):  # Hermes calls the installed file
-            shutil.copy(f, self.s.ROOT)
+        self.addCleanup(tidy, self.wt)
 
     def test_files_that_it_opens_itself(self):
         self.begin()
@@ -145,6 +149,41 @@ class RealHermes(test_inside.Inside):
         )
         self.assertTrue(got)
         self.assertLessEqual(set(got), self.i.OPENED)
+
+    def test_its_file_tool_shows_no_private_file(self):
+        """The bot made links in its folder. Each path goes to the check first, and then to the real tool if that says yes."""
+        self.begin(container={"image": IMAGE, "bots": True})
+        (self.wt / "app/a.txt").write_text("mine\n")
+        book = {"cells": [{"cell_type": "code", "source": ["PRIVATE"], "metadata": {}, "outputs": []}]}
+        private, wt = self.d / "private.ipynb", self.wt
+        private.write_text(json.dumps({**book, "metadata": {}, "nbformat": 4, "nbformat_minor": 5}))
+        (wt / "deep/dir").mkdir(parents=True)
+        for a, b in (("L", "deep/dir"), ("deep/b.ipynb", "/usr/lib"), ("b.ipynb", private), ("t.txt", private)):
+            (wt / a).symlink_to(b)
+        paths = [
+            private,
+            f"{wt}/b.ipynb",
+            f"{wt}/L/../b.ipynb/x/..",
+            "L/../b.ipynb",
+            f"{wt}/t.txt",
+            f"{wt}/b.ipynb/.",
+            f"{wt}//b.ipynb ",
+        ]
+        paths = [*map(str, paths), f"{wt}/app/a.txt"]
+        got = self.ask(
+            "import json, os; os.environ.update(TERMINAL_ENV='docker', TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE='true', "
+            f"HERMES_DOCKER_BINARY={str(self.s.ROOT / 'inside.py')!r}); "
+            "from hermes_cli.config import load_config; from agent.shell_hooks import register_from_config; "
+            "from hermes_cli.plugins import get_pre_tool_call_block_message as ask; register_from_config(load_config()); "
+            "from tools.file_tools import read_file_tool as read; "
+            f"print(json.dumps([[read(p), ask('read_file', {{'path': p}})] for p in {paths!r}]))"
+        )
+        self.assertIn("PRIVATE", got[0][0])  # this is the danger
+        self.assertIn("PRIVATE", got[2][0])
+        for path, (text, no) in zip(paths, got):
+            self.assertTrue(no or "PRIVATE" not in text, path)
+        self.assertEqual(got[-1][1], None)
+        self.assertIn("mine", got[-1][0])
 
     def test_what_it_tells_a_bot_about_the_folder(self):
         (self.repo / "AGENTS.md").write_text("rules of main\n")

@@ -40,7 +40,8 @@ class Inside(Fake, without_tests(test_swarm.Base)):
         (self.bin / "docker").write_text((FAKE % sys.executable).replace('\nif a[0] == "run":\n', READS, 1))
         self.i, self.where = self.s.inside, []
         self.s.ROOT.mkdir(parents=True, exist_ok=True)
-        shutil.copy(Path(test_swarm.SRC).with_name("inside.py"), self.s.ROOT)  # an installed swarm has it there
+        for f in Path(test_swarm.SRC).parent.glob("*.py"):  # an installed swarm has them there, and Hermes calls one
+            shutil.copy(f, self.s.ROOT)
         make = self.s.make_card
 
         def note(p, title, body, who, wd, key, runtime="60m"):
@@ -120,7 +121,15 @@ class Work(Inside):
         for c in (None, "app:dev", {"image": "app:dev"}, {"image": "app:dev", "bots": False}):
             self.assertFalse(self.i.on({"container": c}))
         self.assertIn("unknown", self.c.wrong({"container": {"image": "x", "bots": "yes"}}))
-        self.assertFalse(self.i.on({"container": {"image": "x", "bots": True, "own": "a"}}))
+        for c in (
+            {"image": "x", "bots": True, "own": "a"},
+            {"image": "x", "bots": "yes"},
+            {"image": "x", "bot": True},
+            5,
+        ):
+            self.assertTrue(self.i.on({"container": c}), c)  # a mistake holds the bots, and never lets them out
+            self.assertTrue(self.c.wrong({"container": c}))
+        self.assertFalse(self.i.on({"container": {"image": "x", "memory": "4"}}))
         self.project(container=None)
         self.item("x")
         self.tick()
@@ -330,6 +339,7 @@ class Work(Inside):
     def test_docker_ends_just_before_the_first_bot_starts(self):
         self.begin()
         self.st["items"]["p/x"].update(state="approved", attempt=0)
+        (self.box / "take").unlink()  # nothing is left of an earlier builder
         ready = self.c.not_ready
         self.c.not_ready = lambda *a: self.flag("off") or ("", "")  # right after the scheduler has looked
         self.tick()
@@ -366,6 +376,86 @@ class Work(Inside):
             self.tick()
             self.assertIn(self.state("x"), ("parked", "replanning"))
             self.assertNotEqual(self.head(), before)
+
+    def test_a_passing_fault_loses_no_commits(self):
+        """The container that reads them is killed, or the disk is full. That is not the builder's fault."""
+        self.begin(auto=True)
+        self.build()
+        before, e = self.head(), self.st["items"]["p/x"]
+        self.flag("spoils", text="exit 137")
+        self.finish(0)
+        self.tick()
+        self.tick()
+        self.assertEqual((e["state"], e["recheck"], self.head()), ("parked", True, before))
+        self.assertTrue((self.box / "take").exists() and (self.box / "git").exists())
+        self.flag("spoils", False)
+        for _ in range(3):
+            self.tick(now=e.get("retry_at", self.s.time.time()) + 1)
+        self.assertEqual(self.s.git(self.wt, "log", "-1", "--format=%s").stdout, "x\n")
+        self.assertEqual([w for w, _ in self.where], ["builder-docker", "checker-docker"])  # no builder is asked again
+
+    def test_a_fault_that_does_not_pass_ends_too(self):
+        self.begin()
+        self.build()
+        for spoil, want in (("exit 137", "killed"), ("exit 143", "killed")):
+            self.flag("spoils", text=spoil)
+            for _ in range(2):
+                with self.assertRaisesRegex(self.c.Stopped, want):
+                    self.take()
+            self.assertRegex(self.take(), "could not be read in 3 tries.*" + want)
+            self.assertEqual(self.take(), "")
+            self.flag("spoils", False)
+            self.seat("builder")
+
+    def test_a_full_disk_is_not_the_builders_fault(self):
+        p = self.begin()
+        self.build()
+        real = self.s.sh
+        for code, said, raises in (
+            (128, "fatal: write error: No space left on device", True),
+            (-9, "", True),
+            (124, "", True),
+            (128, "fatal: error in object", False),
+        ):
+            self.s.sh = lambda c, *a, **k: (
+                subprocess.CompletedProcess(c, code, "", said) if "index-pack" in str(c) else real(c, *a, **k)  # noqa: B023
+            )
+            if raises:
+                with self.assertRaises(self.c.Stopped):
+                    self.i.take(self.s, p, self.wt, 60, False)
+                self.assertTrue(self.i.unread(self.wt))
+            else:
+                self.assertIn("error in object", self.i.take(self.s, p, self.wt))
+
+    def test_a_round_of_fixes_says_what_was_wrong(self):
+        """The head has not moved, and still the builder did something."""
+        self.begin()
+        e = self.st["items"]["p/x"]
+        e.update(fixing=True, head=self.head(), sha=self.head(), url="https://github.com/o/r/pull/7")
+        self.bot("git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),app/sub; git commit -qm bad")
+        self.finish(0)
+        self.tick()
+        self.tick()
+        self.assertEqual((e["state"], e["attempt"]), ("building", 2), e)
+        self.assertIn("a submodule or another repo was committed", self.cards[-1][1])
+
+    def test_the_step_before_a_builder_takes_what_is_left(self):
+        """It may take long, so the scheduler does not do it. And the set-up is not done again for it."""
+        for on in (True, False):
+            self.begin(container={**ON, "own": ["lib"], "setup": "touch lib/pkg"})
+            self.build(f"app/x/{on}.txt", more="echo left > app/x/rest")
+            if not on:  # the owner switched it off in the meantime
+                self.project(container=None)
+            n, e = len(self.calls("run")), self.st["items"]["p/x"]
+            e.update(state="approved", attempt=0)
+            self.tick()
+            self.assertEqual(e["state"], "preparing")
+            self.tick()
+            self.assertEqual(e["state"], "building")
+            self.assertEqual(self.s.git(self.wt, "log", "-1", "--format=%s").stdout, "x\n")
+            self.assertEqual([c for c in self.calls("run")[n:] if "touch lib/pkg" in c], [])
+            self.assertEqual(self.where[-1][0], "builder-docker" if on else "builder")
+            self.st["items"].clear()
 
     def test_commits_that_could_not_be_taken_keep_the_folder(self):
         p = self.begin()
@@ -435,7 +525,7 @@ class Work(Inside):
         )
         self.flag("off", False)
         self.tick()
-        self.assertEqual(e["state"], "verifying")
+        self.assertEqual((e["state"], e.get("idle"), self.s.at_work(e)), ("verifying", None, True))
 
     def test_a_run_that_is_stopped_says_what_was_dropped(self):
         self.begin()
@@ -460,6 +550,47 @@ class Work(Inside):
         self.flag("off", False)
         self.tick()
         self.assertEqual((e["state"], e.get("idle"), e["why"]), ("verifying", None, ""))
+
+    def test_a_mistake_in_the_setting_lets_no_bot_out(self):
+        self.begin()
+        self.build()
+        self.finish(0)
+        self.tick()
+        self.tick()
+        e = self.st["items"]["p/x"]
+        self.assertEqual(e["state"], "checking")
+        self.project(container={**ON, "memory": "4"})
+        self.finish(1, text="VERDICT: FAIL\nno")
+        said = " ".join(self.tick() + self.tick())
+        self.assertEqual((e["state"], len(self.where)), ("checking", 2))
+        self.assertIn("memory must be a size", e["why"])
+        self.assertEqual(said.count("memory must be a size"), 1)
+        self.project()
+        self.tick()
+        self.assertEqual((e["state"], e["attempt"], self.where[-1][0]), ("building", 2, "builder-docker"))
+        p = {**self.s.projects()["p"], "container": {**ON, "memory": "4"}}
+        with self.assertRaisesRegex(self.c.Stopped, "memory"):  # whoever asks for a card
+            self.s.bot_card(p, "t", "b", "checker", self.wt, "k")
+
+    def test_the_owner_hears_of_it_in_a_pause_too(self):
+        self.begin()
+        self.build()
+        self.finish(0)
+        self.st["hold"]["p"] = self.s.time.time() + 9999
+        self.c.not_ready = lambda *a: ("the Docker image app:dev is not on this computer", "container")
+        said = " ".join(self.tick() + self.tick())
+        self.assertEqual(said.count("is not on this computer"), 1)
+        del self.st["hold"]["p"]
+        self.assertNotIn("is not on this computer", " ".join(self.tick()))
+
+    def test_a_merge_that_is_done_needs_no_docker(self):
+        self.begin()
+        e = self.st["items"]["p/x"]
+        e.update(state="merging", url="https://github.com/o/r/pull/7", pid=0)
+        self.s.save(self.s.ROOT / "jobs/p-x-merge.json", {"ok": True, "why": "", "tail": "", "sha": "a", "url": ""})
+        self.flag("off")
+        self.tick()
+        self.assertEqual(e["state"], "merged")
 
     def test_it_goes_when_the_item_is_over(self):
         p = self.begin()
@@ -667,6 +798,64 @@ class Git(Inside):
         self.build("app/x/new.txt")
         self.assertEqual(self.take(), "")
 
+    def test_commits_that_head_does_not_hold(self):
+        """A rebase that was not finished, another branch and the stash. Without a container they stay in the repo."""
+        p = self.begin()
+        self.build()
+        self.build("app/x/two.txt")
+        self.bot("git stash list; echo s >> app/x/new.txt; git stash -q; git branch other; git checkout -q other")
+        self.build("app/x/three.txt")
+        self.bot("git checkout -q --detach x-s1~1")
+        want = {k: self.bot(f"git rev-parse {k}").strip() for k in ("x-s1", "other", "stash@{0}", "HEAD")}
+        said = self.take()
+        self.assertEqual(self.head(), want["HEAD"])
+        self.assertRegex(said, f"HEAD was not at the end of the branch.*{want['x-s1']}")
+        for x in want.values():
+            self.assertEqual(self.s.git(self.repo, "cat-file", "-t", x).stdout, "commit\n")
+        for bot in ("checker", "builder"):  # it stays known as long as the item does
+            self.s.bot_card(p, "t", "body", bot, self.wt, bot)
+            self.assertIn(f"Use them only if they help: {want['other']}, {want['stash@{0}']}.", self.cards[-1][1])
+        self.assertEqual(self.take(), "")
+
+    def test_an_end_that_is_fine_says_nothing(self):
+        self.begin()
+        for more in (
+            "git commit -q --amend -m y",
+            "git checkout -qb mine; git commit -q --allow-empty -m z",
+            "git checkout -q --detach",
+        ):
+            self.build(f"app/x/{len(more)}", more)
+            self.assertEqual(self.seat("builder")[0], "")
+            self.assertEqual((self.box / "left").read_text(), "")
+
+    def test_an_error_of_git_is_not_a_no(self):
+        for f in (self.i.filtered, self.i.submodule):
+            with self.assertRaisesRegex(self.c.Stopped, "git could not"):
+                f(self.s, self.repo, "nowhere")
+            self.assertFalse(f(self.s, self.repo, "main"))
+        p = self.project()
+        self.assertIn("git could not", self.i.lacks(self.s, {**p, "main": "nowhere"}))
+
+    def test_only_so_many_commits_are_looked_at(self):
+        self.begin()
+        self.i.MANY = 3
+        self.build(more="git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),app/sub; git commit -qm bad")
+        self.bot("for k in 1 2 3; do git commit -q --allow-empty -m e; done")
+        was = self.head()
+        self.assertIn("a submodule", self.take())
+        self.assertEqual(self.head(), was)
+
+    def test_what_the_owner_ignores_and_who_commits(self):
+        p = self.project()
+        (self.d / "mine").write_text("*.mine\n")
+        self.s.git(self.repo, "config", "core.excludesFile", str(self.d / "mine"))
+        self.item("x")
+        self.begin()
+        self.assertEqual(self.bot("touch a.mine; git status --short"), "")
+        ours = self.s.git(self.repo, "var", "GIT_COMMITTER_IDENT").stdout.rsplit(" ", 2)[0]
+        self.assertEqual(self.bot("git var GIT_COMMITTER_IDENT").rsplit(" ", 2)[0], ours)
+        self.assertTrue(p)
+
     def test_the_next_bot_hears_what_was_dropped(self):
         p = self.begin()
         self.build(more="git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),app/sub; git commit -qm bad")
@@ -791,7 +980,7 @@ class Hermes(Inside):
             "  docker_mount_cwd_to_workspace: true\n",
             "  cli: [file, terminal, web, skills, todo]\n",
             "\nhooks_auto_accept: true\n",
-            f"    - command: \"'{self.s.ROOT}/inside.py' tool\"\n",
+            f'    - command: "{sys.executable} {self.s.ROOT}/inside.py tool"\n',
         ):
             self.assertIn(x, cfg)
         self.assertEqual((d / "SOUL.md").read_text(), "# builder\n")
@@ -806,6 +995,22 @@ class Hermes(Inside):
         self.assertIn("default: new", (d / "config.yaml").read_text())
         self.assertIn("backend: local", self.profile("builder").joinpath("config.yaml").read_text())
 
+    def test_no_bot_starts_if_its_tool_calls_cannot_be_checked(self):
+        self.begin()
+        (self.s.ROOT / "container.py").write_text("raise SystemExit('broken')")
+        with self.assertRaisesRegex(self.c.Stopped, "check of a bot's tool calls does not run: .*broken"):
+            self.seat("checker")
+
+    def test_a_place_that_closes_while_its_container_starts(self):
+        self.begin()
+        f = self.bin / "docker"
+        f.write_text(
+            f'#!/bin/sh\necho "$@" >> {self.d}/said\ntest $1 = run && mv {self.desk()}.json {self.box}/closed; exit 0\n'
+        )
+        r = self.ask(*"run -d --name hermes-1 x".split(), HERMES_KANBAN_WORKSPACE=str(self.desk()))
+        self.assertIn("has ended this card", r.stderr)
+        self.assertEqual((self.d / "said").read_text().splitlines()[-1], "rm -f -v hermes-1")
+
     def test_a_login_of_its_own(self):
         old, d = self.d / "profiles/builder/auth.json", self.d / "profiles/builder-docker/auth.json"
         self.i.twin(self.s, "builder")
@@ -815,7 +1020,9 @@ class Hermes(Inside):
         self.assertEqual(d.resolve(), old.resolve())
         # and its lock, or the two could renew the login at the same moment
         self.assertEqual(os.readlink(d.with_name("auth.lock")), str(old.with_name("auth.lock")))
+        was = os.lstat(d).st_ino
         self.i.twin(self.s, "builder")
+        self.assertEqual(os.lstat(d).st_ino, was)  # not taken away for a moment
         old.unlink()
         self.i.twin(self.s, "builder")
         self.assertFalse(d.is_symlink())
@@ -864,12 +1071,14 @@ class Hermes(Inside):
         self.assertEqual(self.tool("kanban_comment", {"task_id": "t1"}), "")
         for x in ({"task_id": "t2"}, {"task_id": "t1", "board": "other"}, {"board": "other"}):
             self.assertIn("only your own card", self.tool("kanban_comment", x))
-        for x in ("/home/me/a.docx", "a.ipynb", "b/A.XLSX", "x.docx/y/..", "c.docx/", "d.pdf"):
+        for x in ("/home/me/a.docx", "a.ipynb", "b/A.XLSX", "c.docx/", "d.pdf", " e.ipynb ", "x/./y.docx/."):
             self.assertIn("outside the container", self.tool("read_file", {"path": x}), x)
         (self.d / "a.docx").write_text("x")
         (self.d / "link.txt").symlink_to("a.docx")
         self.assertIn("outside the container", self.tool("read_file", {"path": str(self.d / "link.txt")}))
-        for x in ("a.txt", "/workspace/docx", "a.docx.md"):
+        for x in ("x.docx/y/..", "L/../b.ipynb/x/..", "../a.txt"):
+            self.assertIn("without `..`", self.tool("read_file", {"path": x}), x)
+        for x in ("a.txt", "/workspace/docx", "a.docx.md", "a..b.txt"):
             self.assertEqual(self.tool("read_file", {"path": x}), "", x)
         for x in ({"artifacts": ["/etc/passwd"]}, {"metadata": {"artifacts": ["/etc/passwd"]}}):
             self.assertIn("no files can be handed over", self.tool("kanban_complete", {"summary": "s", **x}))

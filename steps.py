@@ -192,6 +192,16 @@ def box_setup(sw, p, wt, base, files):
 def do_prepare(sw, project, i):
     p = sw.at(sw.projects()[project], sw.items(project)[i])
     wt, _ = sw.worktree(p, i)
+    out = sw.ROOT / "jobs" / f"{project}-{i}-prepare.json"
+    if inside.unread(wt):  # before anything else, because this can take long
+        d = inside.room(wt)
+        kept = inside.text(d / "take") == "ready"
+        inside.close(wt)
+        if inside.on(p):
+            container.begin(sw, p, wt)
+        (d / "lost").write_text(inside.take(sw, p, wt))
+        if kept:  # only the commits were missing, and the set-up is still there
+            return sw.save(out, {"ok": True, "why": "", "tail": ""})
     why = setup(sw, p, wt) if p.get("setup") else ""
     if p.get("setup") and not why and sw.git(wt, "status", "--porcelain").stdout.strip():
         why = "setup leaves files that git does not ignore. Add them to .gitignore, or use a command that does not change tracked files"
@@ -202,7 +212,7 @@ def do_prepare(sw, project, i):
         if r and r.returncode:
             why = f"the container's setup failed (exit {r.returncode}): " + shorten(r.stdout + r.stderr, 1000)
         why = why or inside.check(sw, p, wt)
-    sw.save(sw.ROOT / "jobs" / f"{project}-{i}-prepare.json", {"ok": not why, "why": security.redact(why), "tail": ""})
+    sw.save(out, {"ok": not why, "why": security.redact(why), "tail": ""})
 
 
 @contained("verify")
@@ -311,6 +321,7 @@ def do_verify(sw, project, i):
             "ui": security.redact(seen),
             "security": [security.redact(n) for n in notes],
             "hints": hints,
+            "spoilt": bool(spoilt),
             "faults": {k: tested[k] for k in ("tried", "noticed", "only_check", "slow", "why") if tested},
             "broken": broken,
             "waits": waits,

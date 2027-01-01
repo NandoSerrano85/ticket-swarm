@@ -66,8 +66,10 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: docker pull -q python:3.12 && pip install -q hermes-agent==0.19.0
-      - run: REAL_IMAGE=python:3.12 python -B tests/test_real_container.py -v
+      - run: pip install -q hermes-agent==0.19.0 && python -c "import hermes_cli"  # without it the tests would be skipped
+      - run: docker pull -q "$REAL_IMAGE" && python -B tests/test_real_container.py -v
+        env:
+          REAL_IMAGE: python@sha256:6a5147c10864953ec4f0bfb231392018cf6eef451f6226a1355f8009864d4a31
   browser:
     strategy:
       fail-fast: false
