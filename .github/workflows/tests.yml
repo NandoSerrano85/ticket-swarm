@@ -37,6 +37,7 @@ jobs:
       - run: python -B tests/test_budget.py
       - run: python -B tests/test_faults.py
       - run: python -B tests/test_container.py
+      - run: python -B tests/test_inside.py
       - run: python -B tests/test_install.py
       - run: python -B tests/test_terminal_lines.py
       - run: pip install ruff==0.17.8 && ruff check . && ruff format --check .
@@ -57,6 +58,18 @@ jobs:
           ulimit -n 256
           python -B tests/fresh.py ${{ matrix.order }}
           if [ -e /tmp/hermes.calls ]; then echo "a test called the real hermes:"; cat /tmp/hermes.calls; exit 1; fi
+  container:  # bots in a container, with a real Docker and the real Hermes, but no model
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -q hermes-agent==0.19.0 && python -c "import hermes_cli"  # without it the tests would be skipped
+      - run: docker pull -q "$REAL_IMAGE" && python -B tests/test_real_container.py -v
+        env:
+          REAL_IMAGE: python@sha256:6a5147c10864953ec4f0bfb231392018cf6eef451f6226a1355f8009864d4a31
   browser:
     strategy:
       fail-fast: false

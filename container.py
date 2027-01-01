@@ -18,7 +18,7 @@ import security
 IMAGE = re.compile(r"[A-Za-z0-9][\w./:@-]*")  # and so never an option
 PART = re.compile(r"(?!\.\.?/|\.\.?$|\.git(/|$))[\w@.+-][\w@.+ -]*(/(?!\.\.?/|\.\.?$)[\w@.+-][\w@.+ -]*)*")
 LABEL = "ticketswarm"
-KEYS = {"image": str, "setup": str, "own": list, "network": bool, "memory": str}
+KEYS = {"image": str, "setup": str, "own": list, "network": bool, "memory": str, "bots": bool}
 PROCESSES = 4096  # for one container. Enough for a large test run, and too few to stop the computer
 SPARE = 2 * 2**30  # bytes that stay free on the disk
 # Docker's own settings can put these into every container, and there may be a password in them
@@ -102,6 +102,9 @@ def not_ready(sw, p):
                 f"container.own names a folder with files that git tracks, such as {there.splitlines()[0]}",
                 "container",
             )
+    lacks = sw.inside.lacks(sw, p) if c.get("bots") else ""
+    if lacks:
+        return lacks, "container"
     if sw.sh(["docker", "image", "inspect", c["image"]], timeout=20).returncode:
         why, waits = off(sw)
         return (
@@ -221,15 +224,7 @@ def once(sw, p, cmd, folder, timeout, at, network, empty=False):
     # `.git` is read-only too, so that git in the container sees the real one
     mounts = [(to, at, ""), (folder / ".git", at / ".git", ",readonly"), (shared, shared, ",readonly")]
     mounts += [(own(folder) / x, at / x, "") for x in c.get("own", [])]
-    if any(re.search(r'[,"\n]', f"{a}{b}") for a, b, _ in mounts):
-        raise Stopped("a folder with a comma or a quote in its path cannot be given to a container")
-    args = ["docker", "run", "--init", "--pull", "never", "--name", name, "--label", f"{LABEL}={folder}"]
-    args += ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", f"{os.getuid()}:{os.getgid()}"]
-    args += ["--pids-limit", str(PROCESSES), *(["--memory", c["memory"]] if "memory" in c else [])]
-    if not network and not c.get("network"):
-        args += ["--network", "none", *(f"--env={y}=" for x in PROXIES for y in (x, x.lower()))]
-    for a, b, how in mounts:
-        args += ["--mount", f"type=bind,source={a},target={b}{how}"]
+    args = ["docker", "run", "--name", name, *limits(c, folder, mounts, network)]
     args += ["--env", "HOME=/tmp", "--workdir", str(at), "--entrypoint", "sh", c["image"], "-c", cmd]
     try:
         try:  # what is mounted has to be there, or Docker makes it, and then it belongs to root
@@ -243,10 +238,7 @@ def once(sw, p, cmd, folder, timeout, at, network, empty=False):
                 fill(sw, folder, to, c.get("own", []))
             (to / ".git").touch()
             for x in c.get("own", []):
-                if os.path.realpath(to / x) != os.path.join(os.path.realpath(to), x):
-                    raise Stopped(f"{x} leads out of the checkout")
-                for d in (to / x, own(folder) / x):
-                    d.mkdir(parents=True, exist_ok=True)
+                both(to, own(folder), x)
         except OSError as e:
             raise Stopped(f"could not prepare the folders for the container: {e.strerror or e}") from e
         return ran(sw, name, sw.sh(shlex.join(args), cwd=folder, timeout=timeout))
@@ -254,6 +246,28 @@ def once(sw, p, cmd, folder, timeout, at, network, empty=False):
         sw.sh(["docker", "rm", "-f", "-v", name], timeout=60)  # and the volumes that its image asks for
         with contextlib.suppress(OSError):  # the next command tries again, and says so if it cannot
             remove(to)
+
+
+def limits(c, folder, mounts, network):
+    """The arguments that say what a container sees and may do, for the proofs and for the bots."""
+    if any(re.search(r'[,"\n]', f"{a}{b}") for a, b, _ in mounts):
+        raise Stopped("a folder with a comma or a quote in its path cannot be given to a container")
+    args = ["--init", "--pull", "never", "--label", f"{LABEL}={folder}"]
+    args += ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", f"{os.getuid()}:{os.getgid()}"]
+    args += ["--pids-limit", str(PROCESSES), *(["--memory", c["memory"]] if "memory" in c else [])]
+    if not network and not c.get("network"):
+        args += ["--network", "none", *(f"--env={y}=" for x in PROXIES for y in (x, x.lower()))]
+    for a, b, how in mounts:
+        args += ["--mount", f"type=bind,source={a},target={b}{how}"]
+    return args
+
+
+def both(to, mine, x):
+    """What is mounted has to be there on both sides, or Docker makes it, and then it belongs to root."""
+    if os.path.realpath(to / x) != os.path.join(os.path.realpath(to), x):
+        raise Stopped(f"{x} leads out of the checkout")
+    for d in (to / x, mine / x):
+        d.mkdir(parents=True, exist_ok=True)
 
 
 def short(text):
@@ -312,7 +326,7 @@ def install(sw, p, folder):
 
 def stop(sw, p, folder):
     """Ends what was left running for this folder by a step that was killed, also if the project uses no container any more."""
-    if not setting(p) and not box(folder).exists():
+    if not setting(p) and not box(folder).exists() and not sw.inside.room(folder).exists():
         return
     found = sw.sh(["docker", "ps", "-aq", "--filter", f"label={LABEL}={folder}"], timeout=20)
     if found.stdout.split():
@@ -328,3 +342,4 @@ def drop(sw, p, folder):
         stop(sw, p, folder)
     finally:
         remove(own(folder))
+        remove(sw.inside.room(folder))
