@@ -10,6 +10,7 @@ from pathlib import Path
 
 import inside
 import review
+import runners
 import security
 import steps
 
@@ -60,7 +61,7 @@ def folder(p, i):
 def of_item(sw, p, i, bot):
     """What this bot has used for one item, outside a container and in one. Hermes writes down no folder for the latter, but
     its first message names the card."""
-    got = [read_tokens(sw, bot, *folder(p, i))]
+    got = [read_tokens(sw, bot, *folder(p, i)), runners.tokens(sw, p, place(p, i), bot)]
     db = sw.HERMES / "kanban/boards" / p["board"] / "kanban.db"
     if (sw.HERMES / "profiles" / (bot + inside.TWIN)).exists() and db.exists():
         room = f"{inside.room(place(p, i))}/"

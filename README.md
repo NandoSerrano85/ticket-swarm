@@ -2,6 +2,8 @@
 
 Four [Hermes Agent](https://github.com/NousResearch/hermes-agent) bots that turn tickets into tested pull requests, or into merged code if you allow it. You add an issue. They plan it, build it, check it and deliver it.
 
+The builder and the checkers can also [run on Claude Code](docs/configuration.md#bots-on-claude-code). Hermes is still needed.
+
 Plain Python decides what starts, what counts as done and when to stop. The bots only do the parts that need a model.
 
 > **Early version.** The harness has an automated test suite, but it has little real-world mileage. Start with a small repo you can afford to break, and keep `review` on.
@@ -96,7 +98,7 @@ Settings, sources of work and several repos per project are in [docs/configurati
 
 ## Security
 
-Bots run as your user on your machine. **This is not a sandbox.** For anything sensitive, use a separate user, machine or container. A project can run its proofs and checks [in a container](docs/configuration.md#run-proofs-and-checks-in-a-container) and let most of [its bots work in one](docs/configuration.md#let-the-bots-work-in-the-container). Both are off until you set them, and no real model has worked in it yet. Issue text ends up as code, so only people you list in `authors` can start work from GitHub. More in [SECURITY.md](SECURITY.md).
+Bots run as your user on your machine. **This is not a sandbox.** Bots [on Claude Code](docs/configuration.md#what-a-bot-on-claude-code-can-do) use its sandbox, which limits where they write and is not a security boundary. For anything sensitive, use a separate user, machine or container. A project can run its proofs and checks [in a container](docs/configuration.md#run-proofs-and-checks-in-a-container) and let most of [its bots work in one](docs/configuration.md#let-the-bots-work-in-the-container). Both are off until you set them, and no real model has worked in it yet. Issue text ends up as code, so only people you list in `authors` can start work from GitHub. More in [SECURITY.md](SECURITY.md).
 
 ## Develop
 

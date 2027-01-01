@@ -66,6 +66,7 @@ import memory  # noqa: E402
 import officer  # noqa: E402
 import reports  # noqa: E402
 import review  # noqa: E402
+import runners  # noqa: E402
 import security  # noqa: E402
 import steps  # noqa: E402
 import trial  # noqa: E402
@@ -96,6 +97,9 @@ DOCKER = re.compile(
 )
 LOGIN = re.compile(r"no usable login|LoggedOut|\b401\b|auth login", re.I)
 ENV = {**os.environ, "PATH": f"/opt/homebrew/bin:/usr/local/bin:{Path.home()}/.local/bin:" + os.environ.get("PATH", "")}
+# A bot can write in the git folder. There, a replacement ref or a line in `info/grafts` would change what the swarm reads of
+# a commit: its files and its parents. git reads neither with these. The second names a file that cannot be there.
+ENV.update(GIT_NO_REPLACE_OBJECTS="1", GIT_GRAFT_FILE="/dev/null/none")
 
 # Code written by a bot runs without any tokens or passwords from this machine's environment.
 CLEAN_ENV = {k: v for k, v in ENV.items() if not re.search(r"TOKEN|SECRET|PASSW|API_?KEY|PRIVATE|CREDENTIAL", k, re.I)}
@@ -121,7 +125,8 @@ def sh(cmd, cwd=None, timeout=120):
     if isinstance(cmd, str):  # a proof or a project check
         return sh_alone(cmd, cwd, timeout)
     try:
-        return subprocess.run(cmd, cwd=cwd, env=ENV, capture_output=True, text=True, timeout=timeout)
+        cmd, env = runners.without_hooks(sys.modules[__name__], cmd, cwd)
+        return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(cmd, 124, "", f"timed out after {timeout}s")
     except OSError as e:
@@ -267,6 +272,7 @@ def seal():
         ROOT / "trial.py",
         ROOT / "lessons.py",
         ROOT / "review.py",
+        ROOT / "runners.py",
         ROOT / "cleanup.py",
         ROOT / "container.py",
         ROOT / "inside.py",
@@ -398,6 +404,9 @@ def slots(m, st, hard_max):
 
 # ---------- Hermes board ----------
 def board_card(board, card):
+    """A card of Hermes, or one of our own for a bot that runs on another program. Both look the same."""
+    if runners.ours(card):
+        return runners.card(sys.modules[__name__], card)
     db = HERMES / "kanban/boards" / board / "kanban.db"
     if not db.exists():
         return None
@@ -430,8 +439,24 @@ def card_file(key):
     return ROOT / "jobs" / f"{re.sub(r'[^A-Za-z0-9-]', '_', key)}.md"
 
 
+def card_command(board, verb, *args):
+    """`hermes kanban --board <board> <verb> ...`, or the same done to a card of our own. One argument is the card."""
+    card = next((a for a in args if runners.ours(a)), "")
+    if card:
+        return runners.command(sys.modules[__name__], card, verb, list(args))
+    return sh(["hermes", "kanban", "--board", board, verb, *args])
+
+
+def check_runners(p):
+    """Never another program instead of the one that a wrong setting was meant to name: the item waits."""
+    why = runners.wrong(p)
+    if why:
+        raise runners.Waits(why)
+
+
 def bot_card(p, title, body, bot, wt, key, read=()):
     """A card for a bot that works on an item, in a container if the project wants that. `read` are the files that it names."""
+    check_runners(p)
     if inside.on(p):
         body += inside.clear(sys.modules[__name__], p, wt)
         body += inside.for_card(sys.modules[__name__], p, wt)
@@ -444,9 +469,13 @@ def bot_card(p, title, body, bot, wt, key, read=()):
 
 
 def make_card(p, title, body, assignee, workdir, key, runtime="60m"):
+    if assignee in runners.BOTS:  # the planner and the officer stay on Hermes whatever it says
+        check_runners(p)
     f = card_file(key)
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(body)
+    if assignee in runners.BOTS and runners.settings(p, assignee):
+        return runners.make(sys.modules[__name__], p, title, assignee, workdir, key, runtime)
     start = ["hermes", "kanban", "--board", p["board"], "create", title]
     rest = ["--assignee", assignee, "--workspace", f"dir:{workdir}", "--max-runtime", runtime, "--max-retries", "2"]
     rest += ["--idempotency-key", key, "--created-by", "swarm", "--json"]
@@ -477,13 +506,13 @@ def hold_cards(st, board):
     finally:
         con.close()
     for c in ready:  # with no reason given, because Hermes would record one as a run of the bot
-        if sh(["hermes", "kanban", "--board", board, "schedule", c]).returncode == 0:
+        if card_command(board, "schedule", c).returncode == 0:
             st["held"][c] = board
 
 
 def release_cards(st):
     for c, board in list(st["held"].items()):
-        sh(["hermes", "kanban", "--board", board, "unblock", c])
+        card_command(board, "unblock", c)
         if (board_card(board, c) or {}).get("status") != "scheduled":  # else it is tried again on the next pass
             del st["held"][c]
 
@@ -491,21 +520,23 @@ def release_cards(st):
 def worktree(p, i):
     """A clean checkout from the latest main, made here so the base is never in doubt."""
     path, branch = Path(p["repo"]).expanduser() / ".worktrees" / f"swarm-{i}", p.get("branch", "{id}-s1").format(id=i)
-    if path.exists():
+    if path.exists() or path.is_symlink():
+        runners.nested(sys.modules[__name__], path)  # before git looks at the folder
         steps.restore(sys.modules[__name__], path)
         return path, branch
-    ours = f"branch.{branch}.{cleanup.MARK}"
     base = f"origin/{p.get('main', 'main')}"
-    add = ["git", "worktree", "add", str(path), "-b", branch, base]
-    if sh(["git", "config", ours], cwd=p["repo"]).stdout.strip() and cleanup.tip_of(sys.modules[__name__], p, branch):
+    # to follow `base` is a setting of the repo, and those are locked while a command of a bot on Claude Code runs
+    track = ["--no-track"] if runners.sandboxed(p) else []
+    add = ["git", "worktree", "add", *track, str(path), "-b", branch, base]
+    if cleanup.ours(sys.modules[__name__], p["repo"], branch) and cleanup.tip_of(sys.modules[__name__], p, branch):
         add = ["git", "worktree", "add", str(path), branch]  # an item tried again goes on from its earlier commits
     sh(
         ["git", "worktree", "remove", "--force", str(path)], cwd=p["repo"]
     )  # git may still list a folder deleted by hand
-    for cmd in (["git", "fetch", "origin", "-q"], add, ["git", "config", ours, "true"]):
-        r = sh(cmd, cwd=p["repo"], timeout=300)
-        if r.returncode:
-            raise RuntimeError(f"{' '.join(cmd[:3])} failed: {r.stderr.strip()[-200:]}")
+    for cmd in (["git", "fetch", "origin", "-q"], add, None):
+        r = sh(cmd, cwd=p["repo"], timeout=300) if cmd else cleanup.mark(sys.modules[__name__], p["repo"], branch)
+        if r and r.returncode:
+            raise RuntimeError(f"{' '.join(r.args[:3])} failed: {r.stderr.strip()[-200:]}")
     return path, branch
 
 
@@ -703,10 +734,13 @@ def holds(st, pr, p, found, now):
         if not known(x)
     ]
     wrong = list(dict.fromkeys(x for x in (container.wrong(q) for q in cleanup.places(p)) if x))
+    wrong += list(dict.fromkeys(x for x in (runners.wrong(q) for q in cleanup.places(p)) if x))
     out += [("limit", x) for x in wrong]
     if not wrong and not waits:
         why = (container.not_ready(sys.modules[__name__], q)[0] for q in cleanup.places(p))
         out += [("container", x) for x in dict.fromkeys(why) if x]
+    why = (runners.not_ready(sys.modules[__name__], q) for q in cleanup.places(p))
+    out += [("runner", x) for x in dict.fromkeys(why) if x]
     n = sum(st["items"].get(f"{pr}/{i}", {}).get("state") == "pr" for i in found)
     if known(most) and n >= most:
         why = f"{n} pull requests are waiting, not counting any that are being fixed or merged. The limit is {most} (max_open_prs)"
@@ -742,7 +776,17 @@ def in_its_way(st, pr, found, i):
 
 
 def tick(st, now=None, dry=False, woken=False):
+    """One pass. Cards of our own that it made, or that may start again, are started at its end."""
     now = now or time.time()
+    said = schedule(st, now, dry, woken)
+    if not dry:
+        # what the pass did is kept before any bot starts, and what it has to say too, should it end in there
+        save(ROOT / "state.json", {**st, "unsaid": st.get("unsaid", []) + said})
+        said += runners.step(sys.modules[__name__], st, now)
+    return said
+
+
+def schedule(st, now, dry, woken):
     said = []
     if not st["enabled"]:
         return said
@@ -906,7 +950,7 @@ def tick(st, now=None, dry=False, woken=False):
             return True
         wt, _ = worktree(p, i)
         cleanup.stop_processes(me, wt)
-        slow, lost = False, ""
+        slow, lost, spoilt = False, "", runners.nested(me, wt)
         try:
             lost = inside.take(me, p, wt, inside.SHORT, False)
         except container.Stopped as x:
@@ -917,6 +961,7 @@ def tick(st, now=None, dry=False, woken=False):
         status = git(wt, "status", "--porcelain")
         finished = (
             not lost
+            and not spoilt
             and not slow
             and budget.committed(me, p, i, run)
             and status.returncode == 0
@@ -937,6 +982,7 @@ def tick(st, now=None, dry=False, woken=False):
         )
         why = f"the run was stopped before it was done, because it had cost {stop['times']:.1f} times as much as a normal one"
         tip += f" Not all of its commits could be kept: {lost}." if lost else ""
+        tip += f" Also, {spoilt}." if spoilt else ""
         again(pr, i, e, it, why, tip=tip)
         return True
 
@@ -1139,6 +1185,11 @@ def tick(st, now=None, dry=False, woken=False):
                 hold_cards(st, p["board"])
         if not login:
             said.append(f"⏳ Usage limit reached. Everything is paused for {wait // 60} minutes.")
+        elif st["login_fails"] == 2 and why.lstrip().startswith("claude:"):  # a card of our own, not of Hermes
+            said.append(
+                "🔑 Claude Code is not logged in, or its login has expired. Run `claude auth login`, or `claude setup-token`. "
+                "Everything is paused. I try again every 15 minutes, or run `swarm resume` to go on right away."
+            )
         elif st["login_fails"] == 2:
             said.append(
                 "🔑 The model login has expired. Sign in again (for Claude: `claude auth login`). Everything is paused. "
@@ -1272,7 +1323,7 @@ def tick(st, now=None, dry=False, woken=False):
                     elif e["state"] == "publishing":  # through the queue, so still one at a time in each repo
                         e.update(state="queued", queued=e.get("queued") or int(now))
                     else:
-                        sh(["hermes", "kanban", "--board", p["board"], "unblock", e["card"]])
+                        card_command(p["board"], "unblock", e["card"])
                 continue
             if e["state"] in ("building", "checking"):
                 c = board_card(p["board"], e["card"])
@@ -1296,6 +1347,9 @@ def tick(st, now=None, dry=False, woken=False):
                 if c is None or c["status"] == "archived":
                     park(pr, i, e, "its card was removed from the board", infra=True)
                     continue
+                if runners.lost_folder(sys.modules[__name__], e["card"]):  # the retry makes it new
+                    park(pr, i, e, "the folder of the item is gone, so its card cannot start", infra=True)
+                    continue
                 last = c["runs"][-1] if c["runs"] else {"outcome": None, "summary": "", "error": ""}
                 if woken and last.get("ended") and not wake.closed(sys.modules[__name__], e["card"], last["ended"]):
                     # Something else woke this pass. The watcher looks at this card again
@@ -1311,7 +1365,7 @@ def tick(st, now=None, dry=False, woken=False):
                         quota(fault, login)
                         record(pr, i, e, "login" if login else "limit", told=login and len(said) > before)
                     elif c["status"] in ("blocked", "triage") and st["quota_until"] <= now:
-                        sh(["hermes", "kanban", "--board", p["board"], "unblock", e["card"]])
+                        card_command(p["board"], "unblock", e["card"])
                     continue
                 text = c["result"] or last["summary"]
                 # Hermes tells every worker to end coding work by blocking for review. That is finished work, not a question.
@@ -1324,7 +1378,7 @@ def tick(st, now=None, dry=False, woken=False):
                     continue
                 if handed_over:
                     text = last["summary"]
-                    sh(["hermes", "kanban", "--board", p["board"], "complete", e["card"], "--summary", text[:500]])
+                    card_command(p["board"], "complete", e["card"], "--summary", text[:500])
                 if c["status"] in ("done", "review") or handed_over:
                     st["login_fails"] = 0
                     learned = memory.notes_in(text)
@@ -1364,22 +1418,8 @@ def tick(st, now=None, dry=False, woken=False):
                     wait_for_docker(pr, i, e)
                 elif c["status"] in ("blocked", "triage", "scheduled"):
                     park(pr, i, e, (last["summary"] or c["error"] or "the bot stopped and asked for help"))
-                elif (
-                    c["status"] != "running" and sum(r["outcome"] not in (None, "rate_limited") for r in c["runs"]) >= 2
-                ):
-                    sh(
-                        [
-                            "hermes",
-                            "kanban",
-                            "--board",
-                            p["board"],
-                            "block",
-                            "--kind",
-                            "capability",
-                            e["card"],
-                            "swarm: run limit",
-                        ]
-                    )
+                elif c["status"] != "running" and sum(r["outcome"] not in runners.FREE for r in c["runs"]) >= 2:
+                    card_command(p["board"], "block", "--kind", "capability", e["card"], "swarm: run limit")
                     park(pr, i, e, "the bot ended twice without a result: " + fault[:200], infra=True)
             elif e["state"] in STEPS:
                 kind = STEPS[e["state"]]
@@ -1469,7 +1509,8 @@ def tick(st, now=None, dry=False, woken=False):
                         e["recheck"] = kind == "verify" or bool(r.get("keep"))
                         if r.get("keep") and p.get("auto") and not st["seen"].get(f"{pr}-untested"):
                             st["seen"][f"{pr}-untested"] = True  # it may need the owner, and trying again takes hours
-                            said.append(f"⚠️ {pr}: I could not test {i}: {r['why'][:300]}. I try it again later.")
+                            what = f"{i} is not pushed" if r.get("unpushed") else f"I could not test {i}"
+                            said.append(f"⚠️ {pr}: {what}: {r['why'][:300]}. I try it again later.")
                         park(pr, i, e, r["why"], infra=True, log=True)
                     elif same:
                         park(pr, i, e, f"the second attempt changed nothing. {r['why']}")
@@ -1647,7 +1688,7 @@ def tick(st, now=None, dry=False, woken=False):
                     a["quota_seen"] = last["ended"]
                     quota(last["error"], bool(LOGIN.search(last["error"])))
                 elif c["status"] in ("blocked", "triage") and st["quota_until"] <= now:
-                    sh(["hermes", "kanban", "--board", "swarm-security", "unblock", a["card"]])
+                    card_command("swarm-security", "unblock", a["card"])
 
     if not dry:  # one item at a time goes through the final gate, so what is tested is exactly what lands on main
         for pr, p in projs.items():
@@ -1744,6 +1785,7 @@ def tick(st, now=None, dry=False, woken=False):
         "limit": "⚠️ {}: {why}, so nothing new starts there. Correct it in harness.json and run `swarm resume`.",
         "container": "🐳 {}: {why}. Its proofs and checks run in a container, so nothing new starts there. I go on by myself when "
         "that is in order.",
+        "runner": "🤖 {}: {why}. Its bots that do not run on Hermes wait for that. I go on by myself when it is in order.",
         "prs": "📬 {} has {most} pull requests waiting for you. New work is on hold.",
     }
     for pr, p in projs.items():
@@ -1753,7 +1795,7 @@ def tick(st, now=None, dry=False, woken=False):
         if why == "paused" and any(e.get("idle") for k, e in st["items"].items() if k.startswith(pr + "/")):
             # work that had begun goes on in a pause, and now it waits for the owner
             for kind, more in every:
-                if kind in ("limit", "container") and not st["seen"].get(f"{pr}-{kind}"):
+                if kind in ("limit", "container", "runner") and not st["seen"].get(f"{pr}-{kind}"):
                     said.append(news[kind].format(pr, why=more))
                     st["seen"][f"{pr}-{kind}"] = True
         if why in ("paused", "docker"):  # the owner was told when it began
@@ -1909,6 +1951,8 @@ def main(a):
         return do_verify(a[1], a[2])
     if cmd == "_prepare":
         return do_prepare(a[1], a[2])
+    if cmd == "_bot":
+        return runners.supervise(sys.modules[__name__], a[1])
     if cmd == "_watch":
         return wake.watch(sys.modules[__name__], a[1])
     if cmd == "_intel":
@@ -1981,9 +2025,15 @@ def main(a):
         names = a[1:] or [f.parent.name for f in sorted((ROOT / "projects").glob("*/harness.json"))]
         return print("\n".join([*(security_report(x) for x in names), reports.settings_report(sys.modules[__name__])]))
     if cmd == "validate":
-        bad = validate(items(a[1]), load(home(a[1]) / "harness.json", {}))
+        p = load(home(a[1]) / "harness.json", {})
+        bad = validate(items(a[1]), p)
         print("\n".join(f"{i}: {w}" for i, w in bad.items()) or f"{len(items(a[1]))} items, no problems")
-        return sys.exit(1 if bad else 0)
+        every = cleanup.places(p) if p.get("repo") or p.get("repos") else [p]
+        wrong = list(dict.fromkeys(x for x in map(runners.wrong, every) if x))
+        missing = [runners.not_ready(sys.modules[__name__], q) for q in every]
+        for x in [*wrong, *dict.fromkeys(filter(None, missing))]:
+            print(f"settings: {x}")
+        return sys.exit(1 if bad or wrong else 0)
     # before the lock, because a slow computer must hold up nobody else
     room = reports.no_start(sys.modules[__name__], lambda: probe(5)) if cmd == "status" else None
     lock = open(ROOT / "state.lock", "w")

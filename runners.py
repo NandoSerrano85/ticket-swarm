@@ -1,0 +1,1266 @@
+"""Lets a project's builder, senior, checker and code reviewer run on Claude Code instead of Hermes. Off unless `runners`
+in harness.json says so.
+
+Hermes has a task board. The other programs have none, so this file keeps cards of its own in `ROOT/cards`, with the same
+states and outcomes, and the scheduler reads them as it reads Hermes's. The scheduler only writes a card. `step` starts it,
+as `swarm.py _bot <card>`, a program of its own that runs the bot, writes down what it uses, keeps the time limit and ends
+everything that the bot started.
+
+What differs between programs is in one class for each, such as `Claude`: the command, the environment and how its
+output is read. Nothing else here knows which program it is."""
+
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import queue
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import frontend
+import inside
+import review
+
+BOTS = ("builder", "senior", "checker", review.BOT)  # the ones that can run elsewhere. The others stay on Hermes
+WRITERS = ("builder", "senior")
+OWN = re.compile(r"run-[0-9a-f]{12}")  # the id of a card of ours. Hermes's ids look different
+TRIES = 2  # runs of one card that count, as Hermes is told with --max-retries
+FREE = (None, "rate_limited", "shut_down")  # outcomes of a run that do not count
+SHUTDOWNS = 5  # of one card. After these a run that a shutdown stopped counts, so that it cannot go on for ever
+LONGEST = 200  # characters of a folder name that Claude Code makes of a path. A longer one is cut
+LOOKS = 3  # times in a row that the card cannot be read, before the bot is stopped
+LINGER = 5  # seconds that a bot has after its answer, to end by itself
+KINDS = ("input_tokens", "cache_write_tokens", "cache_read_tokens", "output_tokens")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+MODEL = re.compile(r"[A-Za-z0-9][\w.:/\[\]-]*")  # and so never an option
+TURNS = {"builder": 200, "senior": 200}  # if the bot's Hermes profile does not say. Else 80
+REMEDY = 'Keep the bots of this project on Hermes, or set "sandbox": false for them'
+# made in the git folder, if not there, so that a sandbox can close them. git reads `./` there as it reads no file at all,
+# and libgit2, which many editors use, finds no repo with `.`
+MADE = {"commondir": "./\n", "info/attributes": "", "info/exclude": ""}
+CHECKED = {}  # what `--version` said, by program file
+
+
+class Waits(Exception):
+    """A card cannot be made now. The scheduler keeps the item as it is and tries again on a later pass."""
+
+    waits = "runner"
+
+
+def words(text, patterns):
+    return re.search(patterns, text.replace("\u2019", "'"), re.I)  # programs write both apostrophes
+
+
+# ---------- Claude Code ----------
+class Claude:
+    name, title, binary, oldest = "claude", "Claude Code", "claude", (2, 1, 358)
+    SCHEMA = {
+        "type": "object",
+        "properties": {"outcome": {"type": "string", "enum": ["done", "blocked"]}, "summary": {"type": "string"}},
+        "required": ["outcome", "summary"],
+        "additionalProperties": False,
+    }
+    # when it is not clear whether a run failed or the account is out of money or credit, it is a limit
+    LIMIT = (
+        r"you've (hit|reached) your|usage limit|rate.?limit|out of (extra )?usage|usage credits|credit balance|"
+        r"spend(ing)? limit|billing"
+    )
+    LOGIN = (
+        r"not logged in|login expired|login reached its time limit|please run /login|invalid api key|oauth token|"
+        r"failed to authenticate|oauth (session|access token)"
+    )
+    AGAIN = "claude: no usable login. Run `claude auth login`, or `claude setup-token`."  # `swarm.LOGIN` matches this
+
+    @classmethod
+    def needs(cls, sw, settings):
+        """Programs that must be there besides it. Its sandbox on Linux, and hiding a token or key, use these."""
+        linux = sys.platform.startswith("linux")
+        closed = settings.get("sandbox", True) or cls.given(sw, {"settings": settings})
+        return ("bwrap", "socat") if linux and closed else ()
+
+    @staticmethod
+    def given(sw, card):
+        """The token or key that goes along. ANTHROPIC_API_KEY costs money and wins over a subscription, so it goes
+        only if the project asks."""
+        names = ["CLAUDE_CODE_OAUTH_TOKEN", *(["ANTHROPIC_API_KEY"] if card["settings"].get("api_key") else [])]
+        return {k: sw.ENV[k] for k in names if sw.ENV.get(k)}
+
+    @classmethod
+    def env(cls, sw, card):
+        """The clean environment, plus what Claude Code needs. A token or a key is hidden from the bot's commands: in the
+        sandbox by a setting, see `command`. Without one, by the scrub. The scrub is not used with the sandbox, because
+        with it a command could write outside its folder (seen with 2.1.358 on Linux)."""
+        env = {k: v for k, v in sw.CLEAN_ENV.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
+        env.update(CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_AUTOUPDATER="1")
+        env["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"  # the owner's connectors, such as mail. Also set in `command`
+        env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] = "1"  # one that is left running keeps a finished run open
+        env["CLAUDE_CODE_TMPDIR"] = temporary(card["id"])  # of this card alone
+        given = cls.given(sw, card)
+        env.update(given)
+        if given and not card["settings"].get("sandbox", True):
+            env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] = "1"
+        return env
+
+    @staticmethod
+    def hidden(sw):
+        """(files, folders) that a bot has no business reading: logins, keys, other bots, exams and the state."""
+        files = [sw.HERMES / ".env", sw.HERMES / "auth.json", sw.ROOT / "state.json"]
+        files.append(Path(sw.ENV.get("HOME") or Path.home()) / ".claude.json")
+        return both(files), both([sw.HERMES / "profiles", sw.ROOT / "evals"])
+
+    @staticmethod
+    def config(sw):
+        """The folder of Claude Code's own files: the login, its settings and the chats of the owner."""
+        return both([sw.ENV.get("CLAUDE_CONFIG_DIR") or Path(sw.ENV.get("HOME") or Path.home()) / ".claude"])
+
+    @classmethod
+    def unreadable(cls, sw, workdir):
+        """Read rules for all that is in that folder, also for what appears there while the bot works. One thing stays
+        open: what Claude Code saves for a bot that works in `workdir`, because it puts a long output of a command there
+        and tells the bot to read it. A rule cannot make an exception, so the rules shut out each other name."""
+        own = re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(workdir))
+        # a longer name is cut after 200 characters, and a code of its own follows
+        own, whole = (own, True) if len(own) <= LONGEST else (own[:LONGEST] + "-", False)
+        closed = [f"{f}/{n}" for f in cls.config(sw) for n in others("projects", True)]
+        closed += [f"{f}/projects/{n}" for f in cls.config(sw) for n in others(own, whole)]
+        return [f"Read(/{f})" for f in closed]
+
+    @classmethod
+    def command(cls, sw, card, program, system):
+        """The whole command. The card goes in on stdin, and `system` is the file with the bot's instructions."""
+        bot, settings = card["bot"], card["settings"]
+        tools = ["Bash", "Read", *(["Edit", "Write"] if bot in WRITERS else []), "Glob", "Grep"]
+        config = profile(sw, bot, "config.yaml")
+        if re.search(r"^platform_toolsets:\s*\n\s+cli: \[[^\]]*\bweb\b", config, re.M):
+            tools += ["WebFetch", "WebSearch"]
+        turns = re.search(r"^\s+max_turns:\s*(\d+)", config, re.M)
+        files, folders = cls.hidden(sw)
+        deny = [f"Read(/{f})" for f in files] + [f"Read(/{d}/**)" for d in folders]
+        deny += cls.unreadable(sw, card["workdir"])
+        deny.append("Read(//proc/**)")  # other programs' environments hold the owner's tokens
+        sandbox = {"enabled": False}
+        if settings.get("sandbox", True):
+            # the git folder is open for commits, so what says where `main` is gets closed again
+            closed = files + folders + cls.config(sw)
+            filesystem = {"denyRead": closed, "denyWrite": pinned(sw, card["workdir"], card["main"])}
+            if bot in WRITERS and card["shots"]:  # `swarm ui` writes its screenshots there
+                sw.frontend.clear(card["shots"], keep=True)  # a link here would open what it points at
+                filesystem["allowWrite"] = [card["shots"]]
+            sandbox = {
+                "enabled": True,
+                "failIfUnavailable": True,
+                "autoAllowBashIfSandboxed": True,
+                "allowUnsandboxedCommands": False,
+                "network": {"allowedDomains": ["*"], "allowLocalBinding": True},
+                "filesystem": filesystem,
+            }
+            variables = [{"name": name, "mode": "deny"} for name in cls.given(sw, card)]
+            if variables:
+                sandbox["credentials"] = {"envVars": variables}
+        given = {
+            "disableAllHooks": True,
+            "autoMemoryEnabled": False,
+            "disableClaudeAiConnectors": True,
+            "permissions": {"blockWritesOutsideWorkingDirectories": True, "deny": deny},
+            "sandbox": sandbox,
+        }
+        cmd = [program, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+        cmd += ["--permission-mode", "dontAsk", "--tools", ",".join(tools), "--allowedTools", ",".join(tools)]
+        given = json.dumps(given)
+        if len(given) > 60_000:  # Linux refuses a single argument over 128 KB
+            file = system.with_name(system.name.replace(".system.md", ".settings"))
+            file.write_text(given, encoding="utf-8")
+            given = str(file)
+        cmd += ["--setting-sources", "", "--settings", given, "--strict-mcp-config"]
+        cmd += ["--no-session-persistence", "--append-system-prompt-file", str(system)]
+        cmd += ["--json-schema", json.dumps(cls.SCHEMA), "--max-turns", turns[1] if turns else str(TURNS.get(bot, 80))]
+        for key in ("model", "effort"):
+            if settings.get(key):
+                cmd += [f"--{key}", settings[key]]
+        return cmd
+
+    @staticmethod
+    def instructions(sw, card, soul):
+        return (
+            "# How you run\n"
+            "You run on Claude Code. There is no task board here and no `kanban_*` tool. Where your instructions or your "
+            "card say to call `kanban_complete`, finish with the structured answer and outcome `done`. Where they say "
+            "`kanban_block`, answer with outcome `blocked`. The `summary` of that answer is what you would have given "
+            "the tool: start it as you are told to, for example with `VERDICT: PASS`, and put `REMEMBER:` lines in it. "
+            "Where they say to load a skill, read "
+            f"{sw.ROOT}/skills/<name>/SKILL.md. The repo's `AGENTS.md` or `CLAUDE.md` is not in your prompt, so read it "
+            "if there is one. Your commands may run in a sandbox: they write only in your folder and in temporary "
+            "folders."
+            + (
+                " Git may then show files such as `.bashrc`, `.gitconfig`, `.mcp.json` or `.claude/` as new. The "
+                "sandbox puts them there while a command runs: leave them alone, and add your files by name, never "
+                "with `git add -A`. Each command has a network of its own and ends with all that it started, so a "
+                "server has to be started in the same command as what uses it. A server of this computer cannot be "
+                "reached, and neither can a Unix socket, such as Docker's. A plain `mktemp` may be refused: write "
+                '`mktemp "$TMPDIR/x.XXXXXX"`.'
+                if card["settings"].get("sandbox", True)
+                else ""
+            )
+            + "\n\n"
+            + soul
+        )
+
+    class Reader:
+        """Reads the JSON lines of one run: what it has used, on which model, and how it ended. One message can come in
+        several lines, so each is counted once, by its id."""
+
+        def __init__(self):
+            self.model, self.result, self.said, self.seen, self.now = "", None, [], {}, ""
+
+        def count(self, message, usage):
+            if isinstance(message, str) and message and isinstance(usage, dict):
+                had = self.seen.setdefault(message, {})
+                for k, v in Claude.Reader.kinds(usage).items():
+                    had[k] = max(v, had.get(k, 0))
+
+        @staticmethod
+        def kinds(u):
+            names = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+            return {k: number(u.get(n)) for k, n in zip(KINDS, names)}
+
+        def feed(self, line):
+            try:
+                x = json.loads(line)
+                kind = x.get("type")
+            except (ValueError, AttributeError):
+                self.said = [*self.said, line.strip()[:500]][-20:]  # such as "Not logged in"
+                return
+            with contextlib.suppress(TypeError, AttributeError):  # a shape that is not expected is skipped
+                self.take(kind, x)
+
+        def take(self, kind, x):
+            if kind == "system" and x.get("subtype") == "init":
+                self.model = name(x.get("model")) or self.model
+            elif kind == "assistant":
+                m = x.get("message") or {}
+                if name(m.get("model")) not in ("", "<synthetic>"):
+                    self.model = m["model"]
+                self.count(m.get("id"), m.get("usage"))
+            elif kind == "stream_event":  # only these say how much a message has written, while the bot still works
+                ev = x.get("event") or {}
+                if ev.get("type") == "message_start":
+                    self.now = (ev.get("message") or {}).get("id")
+                    self.count(self.now, (ev.get("message") or {}).get("usage"))
+                elif ev.get("type") == "message_delta":
+                    self.count(self.now, ev.get("usage"))
+            elif kind == "result":
+                self.result = x
+
+        def usage(self):
+            """In the swarm's four kinds, or None while nothing is known. The end of a run also says what it all cost,
+            which holds calls that no line showed, so the higher number counts."""
+            totals = [{k: sum(m.get(k, 0) for m in self.seen.values()) for k in KINDS}] if self.seen else []
+            if self.result:
+                if isinstance(self.result.get("usage"), dict):
+                    totals.append(self.kinds(self.result["usage"]))
+                models = self.result.get("modelUsage")
+                models = [m for m in models.values() if isinstance(m, dict)] if isinstance(models, dict) else []
+                names = ("inputTokens", "cacheCreationInputTokens", "cacheReadInputTokens", "outputTokens")
+                if models:
+                    totals.append({k: sum(number(m.get(n)) for m in models) for k, n in zip(KINDS, names)})
+            return {k: max(t[k] for t in totals) for k in KINDS} if totals else None
+
+        def end(self, code, errors):
+            """(outcome, status of the card, summary, error). The error never holds the bot's own words, because the
+            scheduler looks in it for a failed login."""
+            r = self.result
+            if r is None or r.get("is_error"):
+                text = str(r.get("result") or "") if r else "\n".join([*self.said, errors])
+                status = r.get("api_error_status") if r else None
+                if status == 429 or words(text, Claude.LIMIT):
+                    return "rate_limited", "blocked", "", "claude: usage limit reached"
+                if status == 401 or words(text, Claude.LOGIN):
+                    # not a run that counts: the card starts again once the owner has signed in
+                    return "rate_limited", "blocked", "", Claude.AGAIN
+                why = (
+                    "no access (status 403). A proxy may refuse it, or the account may not use this model"
+                    if status == 403
+                    else "it used all its turns"
+                    if r and r.get("subtype") == "error_max_turns"
+                    else f"it ended with an error (status {status or 'unknown'})"
+                    if r
+                    else f"it ended without a result (exit {code})"
+                )
+                return "crashed", "ready", "", f"claude: {why}"
+            got = r.get("structured_output")
+            if (
+                isinstance(got, dict)
+                and got.get("outcome") in ("done", "blocked")
+                and isinstance(got.get("summary"), str)
+            ):
+                done = got["outcome"] == "done"
+                return "completed" if done else "blocked", "done" if done else "blocked", got["summary"], ""
+            return "crashed", "ready", "", "claude: it ended without its structured answer"
+
+
+def number(x):
+    return x if isinstance(x, int) else 0
+
+
+def name(x):
+    return x if isinstance(x, str) else ""
+
+
+def others(name, whole):
+    """Patterns, as in a `.gitignore`, for every file name but this one, which holds only ASCII letters, digits and `-`.
+    With `whole` false, for every name that does not start with it. Claude Code does not know `[^a]` or `[!a]` (seen with
+    2.1.358), so each class lists all the other characters. It matches letters of both cases alike."""
+    out = [f"{name[:i]}[{all_but(c)}]*" for i, c in enumerate(name)]  # differs at this place
+    out += [name[:i] for i in range(1, len(name))]  # ends before it
+    return [*out, name + "?*"] if whole else out
+
+
+def all_but(char):
+    """The inside of a class for every character that a file name can hold, but this one."""
+    gone = {ord("/"), ord(char.lower()), ord(char.upper())}
+    runs = []
+    for n in (n for n in range(0x20, 0x7F) if n not in gone):
+        if runs and n == runs[-1][1] + 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+
+    def said(n):
+        return "\\" + chr(n) if chr(n) == "[" else chr(n)
+
+    return "".join(said(a) if a == b else f"{said(a)}-{said(b)}" for a, b in runs) + "\x80-\uffff"
+
+
+def both(found):
+    """Each path as it is written and as it is after links."""
+    return list(dict.fromkeys(x for f in found for x in (os.path.abspath(f), os.path.realpath(f))))
+
+
+def temporary(cid):
+    """The temporary folder of a card. The path is short, because Claude Code makes sockets in it."""
+    return f"/tmp/swarm-{cid}"
+
+
+def make_temporary(cid):
+    """A new one, also where the card has had one: a bot may have left something there, or put a link in its place."""
+    folder = temporary(cid)
+    with contextlib.suppress(FileNotFoundError):
+        if os.lstat(folder).st_uid != os.getuid():
+            raise OSError(f"{folder} was made by somebody else")
+    frontend.clear(folder)
+    os.mkdir(folder, 0o700)
+
+
+def drop_temporary(cid):
+    folder = temporary(cid)
+    with contextlib.suppress(OSError):
+        if os.lstat(folder).st_uid == os.getuid():
+            frontend.clear(folder)
+
+
+PROGRAMS = {Claude.name: Claude}
+
+
+# ---------- settings ----------
+def profile(sw, bot, name):
+    """A file of the bot's Hermes profile, which stays the one place for its instructions. A senior without one of its
+    own is the builder."""
+    for b in (bot, "builder") if bot == "senior" else (bot,):
+        f = sw.HERMES / "profiles" / b / name
+        if f.is_file():
+            return f.read_text(encoding="utf-8", errors="replace")
+    return ""
+
+
+def settings(p, bot):
+    """The settings of a bot that runs elsewhere, or None for Hermes. Only for settings that `wrong` accepts."""
+    x = (p.get("runners") or {}).get(bot)
+    x = {"use": x} if isinstance(x, str) else x
+    return x if x and x.get("use") in PROGRAMS else None
+
+
+def sandboxed(p):
+    """A bot of this project runs elsewhere, in a sandbox."""
+    return not wrong(p) and any((settings(p, bot) or {"sandbox": False}).get("sandbox", True) for bot in BOTS)
+
+
+def wrong(p):
+    """What is wrong with `runners`, or nothing."""
+    every = p.get("runners")
+    if every is None:
+        return ""
+    if not isinstance(every, dict):
+        return 'runners must be an object, such as {"builder": "claude"}'
+    uses = ("hermes", *PROGRAMS)
+    checks = {
+        "use": lambda v: v in uses,
+        "model": lambda v: isinstance(v, str) and MODEL.fullmatch(v),
+        "effort": lambda v: v in EFFORTS,
+        "api_key": lambda v: isinstance(v, bool),
+        "sandbox": lambda v: isinstance(v, bool),
+    }
+    for bot, x in every.items():
+        if bot not in BOTS:
+            return f"runners names {str(bot)[:40]}, and only these can run elsewhere: {', '.join(BOTS)}"
+        x = {"use": x} if isinstance(x, str) else x
+        if not isinstance(x, dict) or "use" not in x:
+            return f"runners.{bot} must be {' or '.join(uses)}, or an object with `use`"
+        for k, v in x.items():
+            if k not in checks or not checks[k](v):
+                return f"runners.{bot} has a setting that is unknown or wrong: {str(k)[:40]}"
+    if any(settings(p, bot) for bot in BOTS) and inside.on(p):
+        return "runners cannot be used for a project whose bots work in a container (container.bots)"
+    return ""
+
+
+def find(sw, program):
+    """The program, or nothing. SWARM_CLAUDE and the like name another file, which the tests use."""
+    named = os.environ.get(f"SWARM_{program.name.upper()}")
+    return (named if Path(named).is_file() else None) if named else shutil.which(program.binary, path=sw.ENV["PATH"])
+
+
+def missing(sw, program, chosen):
+    """Why a bot with these settings cannot start on this computer, or nothing."""
+    file = find(sw, program)
+    if not file:
+        return f"{program.title} (`{program.binary}`) was not found"
+    stat = os.stat(file)
+    key = (file, stat.st_mtime_ns, stat.st_size)
+    if key not in CHECKED:
+        try:
+            r = subprocess.run([file, "--version"], env=sw.CLEAN_ENV, capture_output=True, text=True, timeout=30)
+            found = re.search(r"(\d+)\.(\d+)\.(\d+)", r.stdout)
+        except (OSError, subprocess.TimeoutExpired):
+            found = None
+        # a failure too is kept, so that a program that hangs holds up a pass only once
+        CHECKED[key] = tuple(map(int, found.groups())) if found else None
+    if not CHECKED[key]:
+        return f"{program.title} did not say which version it is"
+    if CHECKED[key] < program.oldest:
+        said, need = (".".join(map(str, v)) for v in (CHECKED[key], program.oldest))
+        return f"{program.title} {said} is installed, and {need} or newer is needed"
+    lacks = [x for x in program.needs(sw, chosen) if not shutil.which(x, path=sw.ENV["PATH"])]
+    return f"{program.title} needs {' and '.join(lacks)} here, which was not found" if lacks else ""
+
+
+def not_ready(sw, p):
+    """Why a bot of this project that runs elsewhere could not start now, or nothing."""
+    if wrong(p):
+        return ""  # said on its own, as a fault of the settings
+    used = [x for x in (settings(p, bot) for bot in BOTS) if x]
+    why = next(filter(None, (missing(sw, PROGRAMS[x["use"]], x) for x in used)), "")
+    return why or (unlockable(sw, p) if any(x.get("sandbox", True) for x in used) else "")
+
+
+# ---------- the git folder ----------
+def git_folder(sw, workdir):
+    """(the git folder that all checkouts of the repo share, as git says, and why its refs cannot be closed to commands).
+    No folder is a reason too: it is never taken to mean that there is nothing to close."""
+    why = "git cannot say where the git folder of the repo is, so `main` cannot be locked against a bot's commands"
+    try:
+        r = sw.sh(["git", "rev-parse", "--git-common-dir"], cwd=workdir)
+    except OSError:  # the folder is not there
+        return "", why
+    if r.returncode or not r.stdout.strip():
+        said = r.stderr.strip()[-200:]
+        return "", f"{why} ({said})" if said else why
+    git = os.path.realpath(os.path.join(workdir, r.stdout.strip()))
+    kept = sw.sh(["git", "rev-parse", "--show-ref-format"], cwd=workdir).stdout.strip()
+    if kept not in ("files", "reftable"):  # a git older than 2.45 says the option back
+        kept = sw.sh(["git", "config", "--file", f"{git}/config", "extensions.refstorage"]).stdout.strip()
+    if kept == "reftable":
+        return git, "the repo keeps its refs as reftable, so `main` cannot be locked against a bot's commands"
+    # git reads another folder for its settings if this file says so, and a bot's command could have written it
+    other = Path(workdir, ".git", "commondir")
+    if other.is_file() and other.read_text(errors="replace").strip() not in (".", "./"):
+        return git, f"{other} points git at another folder. If you did not write it, delete it"
+    return git, ""
+
+
+def gitlinks(sw, cwd, *asked):
+    """(mode, path) of what `git ls-files -s` or `git ls-tree` lists. Neither runs anything that a repo names."""
+    r = sw.sh(["git", *asked], cwd=cwd, timeout=300)
+    if r.returncode:
+        raise RuntimeError(f"git could not list the files in {cwd}: {r.stderr.strip()[-200:]}")
+    return [(x.split(" ", 1)[0], x.split("\t", 1)[1]) for x in r.stdout.split("\0") if "\t" in x]
+
+
+def submodules(sw, workdir, main):
+    """Why a sandbox cannot be trusted with this repo, if it has submodules. Their settings are in the git folder, where a
+    bot's commands may write, and git runs programs that they name."""
+    for base in (f"origin/{main}", "HEAD"):
+        try:
+            commit = sw.sh(["git", "rev-parse", "--verify", "-q", f"{base}^{{commit}}"], cwd=workdir).stdout.strip()
+            # a large tree takes a while, and what one commit holds never changes
+            kept = sw.ROOT / "submodules" / commit
+            if commit and kept.is_file():
+                has = kept.read_text() == "yes"
+            else:
+                found = gitlinks(sw, workdir, "ls-tree", "-r", "-z", "--full-tree", commit or base)
+                has = any(mode == "160000" or path == ".gitmodules" for mode, path in found)
+                if commit:
+                    create(kept, "yes" if has else "no")
+        except (RuntimeError, OSError) as x:
+            why = str(x)
+            continue
+        if has:
+            return (
+                "the repo has submodules. A bot's commands could change the settings of one, and git would run what "
+                "they name outside the sandbox, so no bot with a sandbox works on this repo"
+            )
+        return ""
+    return why
+
+
+def pinned(sw, workdir, main):
+    """The files in the git folder that a bot's commands may not write: the HEAD of the main checkout, `main`, and what
+    the swarm last saw of `main` at the remote, which it measures a change against. A sandbox can only close a file that
+    is there, so a branch that is only in `packed-refs` is written out first. `packed-refs` itself is left out, because it
+    may be missing. Raises OSError if that cannot be done."""
+    git, why = git_folder(sw, workdir)
+    why = why or submodules(sw, workdir, main)
+    if why:
+        raise OSError(why)
+    out = [os.path.join(git, "HEAD")]
+    for name in (f"refs/heads/{main}", f"refs/remotes/origin/{main}"):
+        f = Path(git, name)
+        if not f.is_file():
+            write_out(sw, workdir, name, f)
+        if f.is_file():
+            out.append(str(f))
+    # What the remote holds: git writes a ref as a new file, and a sandbox that closed only the old file leaves the new
+    # one open. A closed folder stays closed. Then of the main checkout: its index, in which a repo inside the item's
+    # folder could be named, and what says where git finds its settings and what it does with files. A sandbox can only
+    # close a file that is there.
+    os.makedirs(os.path.join(git, "refs/remotes"), exist_ok=True)
+    out.append(os.path.join(git, "refs/remotes"))
+    if os.path.isfile(os.path.join(git, "index")):
+        out.append(os.path.join(git, "index"))
+    with pinning(sw):
+        record = made(sw, git)
+        for name_, text in MADE.items():
+            f = Path(git, name_)
+            if not f.exists():
+                kept = sw.load(record, {"git": git, "made": []})
+                sw.save(record, {"git": git, "made": sorted({*kept["made"], name_})})  # noted before it is made
+                create(f, text)
+            out.append(str(f))
+    return out
+
+
+@contextlib.contextmanager
+def pinning(sw):
+    """One at a time: the scheduler and the programs of all cards make and remove the same files."""
+    (sw.ROOT / "pinned").mkdir(exist_ok=True)
+    with open(sw.ROOT / "pinned/lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def made(sw, git):
+    """Where it is noted which of the files in this git folder are ours."""
+    return sw.ROOT / "pinned" / f"{hashlib.sha256(git.encode()).hexdigest()[:32]}.json"
+
+
+def unpin(sw, done=""):
+    """Remove the files that `pinned` has made, in each repo where no bot with a sandbox works any more, if they still say
+    what we wrote. `done` is a card whose program calls this when its own bot has ended."""
+
+    def at_work(c):
+        run = c["runs"][-1] if c["runs"] and c["id"] != done else None
+        if not run or not c["settings"].get("sandbox", True):
+            return False
+        if run.get("pid") and sw.still(run["pid"], path(sw, c["id"], "pid")):
+            return True
+        return c["status"] == "running" and bool(leftovers(sw, c["id"], c["workdir"]))
+
+    if not any((sw.ROOT / "pinned").glob("*.json")):
+        return
+    with pinning(sw):
+        busy_in = {git_folder(sw, c["workdir"])[0] for c in every(sw) if at_work(c)}
+        for record in (sw.ROOT / "pinned").glob("*.json"):
+            kept = sw.load(record, {"git": "", "made": []})
+            if kept["git"] in busy_in:
+                continue
+            for name_ in kept["made"]:
+                f = Path(kept["git"], name_)
+                if f.is_file() and not f.is_symlink() and f.read_bytes() == MADE[name_].encode():
+                    f.unlink()
+            record.unlink()
+
+
+def create(f, text):
+    """A new file, whole from the start, and never over one that is there."""
+    f.parent.mkdir(parents=True, exist_ok=True)
+    new = f.with_name(f"{f.name}.{os.getpid()}.swarm")
+    new.write_text(text)
+    try:
+        with contextlib.suppress(FileExistsError):
+            os.link(new, f)
+    finally:
+        new.unlink()
+
+
+def write_out(sw, workdir, name, f):
+    """The loose file of a ref that is only packed, written the way git writes one: under its lock, so that no change of
+    git's is written over."""
+
+    def commit():
+        r = sw.sh(["git", "rev-parse", "--verify", "--quiet", name], cwd=workdir)
+        return "" if r.returncode else r.stdout.strip()
+
+    if not commit():
+        return  # there is no such branch
+    f.parent.mkdir(parents=True, exist_ok=True)
+    lock = Path(f"{f}.lock")
+    try:
+        held_by_us = open(lock, "x")  # fails while git, or a run of git that was killed, holds it
+    except FileExistsError:
+        raise OSError(
+            f"{lock} is there, which git makes while it changes a branch. If no git is running, delete that file"
+        ) from None
+    with held_by_us as out:
+        try:
+            sha = commit()
+            if sha and not f.exists():
+                out.write(sha + "\n")
+                out.flush()
+                os.replace(lock, f)
+                return
+        except BaseException:
+            lock.unlink(missing_ok=True)
+            raise
+    lock.unlink(missing_ok=True)
+
+
+def unlockable(sw, p):
+    """Why `main` of this project's repo cannot be closed to commands, or nothing."""
+    if not p.get("repo"):
+        return ""
+    repo = str(Path(p["repo"]).expanduser())
+    why = git_folder(sw, repo)[1] or submodules(sw, repo, p.get("main", "main"))
+    if why:
+        return why
+    items = os.path.join(repo, ".worktrees")  # each item has its folder there, and they are all alike to this question
+    why = open_hooks(sw, repo, os.path.join(items, "swarm-any"), [items])
+    return why and f"{why}, so no bot with a sandbox works on this repo. {REMEDY}"
+
+
+# ---------- repos inside the folder of an item ----------
+def seen_by_a_bot(sw, wt):
+    """The note that a bot with a sandbox has worked in this folder."""
+    path = os.path.abspath(wt)  # the folder itself, also when something has put a link in its place
+    path = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+    return sw.ROOT / "sandboxed" / hashlib.sha256(path.encode()).hexdigest()[:32]
+
+
+def as_git_made_it(sw, wt):
+    """Whether the `.git` of the folder of an item is still the file that says where git keeps it."""
+    dot = Path(wt, ".git")
+    if dot.is_symlink() or not dot.is_file():
+        return False
+    said = dot.read_text(errors="replace")
+    if not said.startswith("gitdir: "):
+        return False
+    kept = os.path.dirname(os.path.realpath(os.path.join(wt, said[len("gitdir: ") :].rstrip("\n"))))
+    top = os.path.realpath(wt)
+    for q in sw.projects().values():
+        repo = os.path.realpath(Path(q.get("repo") or "/nonexistent").expanduser())
+        if top == os.path.join(repo, ".worktrees", os.path.basename(top)):
+            common = git_folder(sw, repo)[0]
+            return not common or kept == os.path.join(common, "worktrees")
+    return os.path.basename(kept) == "worktrees"
+
+
+def nested(sw, wt):
+    """Takes the `.git` out of each repo that was put inside a folder where a sandboxed bot has worked, and says which, or
+    nothing. A repo in the folder has settings of its own, and git runs the programs that they name, in `status`, `diff`
+    and `add`, outside the sandbox and with the owner's tokens. So every step that uses the folder after a bot starts
+    with this, before any of those. It raises if that cannot be done."""
+    if not seen_by_a_bot(sw, wt).exists():
+        return ""
+    if os.path.islink(wt):
+        os.unlink(wt)
+        raise RuntimeError(f"the bot put a link in place of its folder {wt}. I took the link away")
+    if not Path(wt).is_dir():
+        return ""
+    if not as_git_made_it(sw, wt):  # git would take its settings from there, or from the checkout around the folder
+        raise RuntimeError(f"Delete {wt} by hand: its .git is not what git made there")
+    try:
+        found = gitlinks(sw, wt, "ls-files", "-s", "-z") + gitlinks(
+            sw, wt, "ls-tree", "-r", "-z", "--full-tree", "HEAD"
+        )
+    except RuntimeError as x:  # a bot can write into the index of its folder, and then only a person can go on
+        raise RuntimeError(f"Delete {wt} by hand: {x}") from None
+    links = {path for mode, path in found if mode == "160000"}
+    top = os.path.realpath(wt)
+    for q in sw.projects().values():
+        repo = os.path.realpath(Path(q.get("repo") or "/nonexistent").expanduser())
+        if top != os.path.join(repo, ".worktrees", os.path.basename(top)):
+            continue
+        with contextlib.suppress(RuntimeError):  # without a `main` to compare with, every one counts
+            main = gitlinks(sw, wt, "ls-tree", "-r", "-z", "--full-tree", f"origin/{q.get('main', 'main')}")
+            links -= {path for mode, path in main if mode == "160000"}  # no bot put these there
+        # the owner's own git looks into one that the index of the main checkout names
+        here = os.path.relpath(top, repo) + "/"
+        named = gitlinks(sw, repo, "ls-files", "-s", "-z")
+        links |= {path[len(here) :] for mode, path in named if mode == "160000" and path.startswith(here)}
+    for path in links:
+        folder = os.path.join(top, path)
+        if os.path.realpath(folder) != folder or not os.path.isdir(folder):
+            continue  # there is a link on the way, and git does not look behind one
+        os.chmod(folder, os.stat(folder).st_mode | 0o700)
+        inner = os.path.join(folder, ".git")
+        if os.path.isdir(inner) and not os.path.islink(inner):
+            shutil.rmtree(inner)
+        elif os.path.lexists(inner):
+            os.unlink(inner)
+    if not links:
+        return ""
+    names = ", ".join(sorted(links))[:300]
+    return (
+        f"the bot put another git repository inside the folder ({names}). git runs the programs that the settings of "
+        "such a repository name, so I removed its `.git`. Take it out with `git rm --cached` and commit plain files"
+    )
+
+
+def within(path, top):
+    return path == top or path.startswith(top + os.sep)
+
+
+def open_hooks(sw, at, mine, theirs=()):
+    """Why a bot's commands could change the hooks that git runs when it works in the folder `at`, or nothing. A bot
+    writes in the git folder, for its commits, and in the folder of its item: `mine` is where a relative `core.hooksPath`
+    is taken from, as husky sets it, and `theirs` are other places that a bot writes."""
+
+    def ask(*a):
+        return subprocess.run(["git", *a], cwd=at, env=sw.ENV, capture_output=True, text=True, timeout=60)
+
+    # neither runs anything
+    named, common = ask("config", "--type=path", "--get", "core.hooksPath"), ask("rev-parse", "--git-common-dir")
+    if named.returncode == 1:  # not set: git's own folder, which the sandbox closes
+        return ""
+    if named.returncode or common.returncode:
+        return f"git cannot say where the hooks of the repo are ({(named.stderr or common.stderr).strip()[-200:]})"
+    hooks = os.path.join(os.path.abspath(mine), named.stdout.rstrip("\n"))
+    common = os.path.realpath(os.path.join(at, common.stdout.strip()))
+    if os.path.realpath(hooks) == os.path.join(common, "hooks"):
+        return ""
+    for top in (mine, *theirs):
+        top = os.path.abspath(top)
+        if within(os.path.normpath(hooks), top) or within(os.path.realpath(hooks), os.path.realpath(top)):
+            break
+    else:
+        if not within(os.path.realpath(hooks), common):
+            return ""
+    return f"git runs the hooks of the repo from {os.path.normpath(hooks)}, which a bot's commands could change"
+
+
+def gate(sw, wt):
+    """Why work in this folder must not be pushed, or nothing. The push gate of the repo may be among hooks that the bot
+    could have changed: it is never run then, and never skipped in silence."""
+    why = open_hooks(sw, wt, wt) if seen_by_a_bot(sw, wt).exists() else ""
+    return why and f"{why}, so its push gate can neither be run nor skipped. {REMEDY}"
+
+
+def without_hooks(sw, cmd, cwd):
+    """(command, environment) for git or gh. Where a sandboxed bot has worked, a hooks folder that it could have written
+    is not used: git would run those files outside the sandbox and with the owner's tokens. This is the second line, for a
+    setting that appears while a bot works: `unlockable` gives a repo that has one no bot, and `gate` stops a push."""
+    if not isinstance(cmd, list) or cmd[:1] not in (["git"], ["gh"]):
+        return cmd, sw.ENV
+    at = folder = os.path.join(cwd or ".", cmd[2]) if cmd[1:2] == ["-C"] else cwd or "."
+    if cmd[1:3] == ["worktree", "add"]:  # its hooks are those of the folder that it makes
+        folder = next((x for x in cmd[3:] if not x.startswith("-")), at)
+    mine = os.path.join(at, folder)
+    if not seen_by_a_bot(sw, mine).exists() or not open_hooks(sw, at, mine):
+        return cmd, sw.ENV
+    if cmd[0] == "git":
+        return ["git", "-c", f"core.hooksPath={os.devnull}", *cmd[1:]], sw.ENV
+    n = int(sw.ENV.get("GIT_CONFIG_COUNT") or 0)  # gh runs git itself
+    more = {f"GIT_CONFIG_KEY_{n}": "core.hooksPath", f"GIT_CONFIG_VALUE_{n}": os.devnull}
+    return cmd, {**sw.ENV, **more, "GIT_CONFIG_COUNT": str(n + 1)}
+
+
+# ---------- cards ----------
+def ours(card):
+    return isinstance(card, str) and bool(OWN.fullmatch(card))
+
+
+def path(sw, card, end="json"):
+    return sw.ROOT / "cards" / f"{card}.{end}"
+
+
+@contextlib.contextmanager
+def held(sw, card):
+    """The card, for one reader and writer at a time: the scheduler, an extra pass and the bot's own program all write
+    it. What is changed inside is saved. None if there is no such card."""
+    with open(path(sw, card, "lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        c = sw.load(path(sw, card), None)
+        yield c
+        if c is not None:
+            sw.save(path(sw, card), c)
+
+
+FIELDS = (
+    "id",
+    "at",
+    "board",
+    "bot",
+    "settings",
+    "workdir",
+    "main",
+    "key",
+    "runtime",
+    "status",
+    "result",
+    "error",
+    "runs",
+)
+
+
+def read(sw, card):
+    """The card, or None if there is none or its file cannot be used."""
+    try:
+        c = sw.load(path(sw, card), None)
+    except (OSError, ValueError):
+        return None
+    whole = isinstance(c, dict) and all(k in c for k in FIELDS) and isinstance(c["runs"], list)
+    return c if whole and all(isinstance(r, dict) and "outcome" in r for r in c["runs"]) else None
+
+
+def every(sw):
+    found = (read(sw, f.stem) for f in (sw.ROOT / "cards").glob("run-*.json"))
+    return sorted(filter(None, found), key=lambda c: c["at"])
+
+
+def card(sw, card):
+    """A card as `board_card` gives one of Hermes."""
+    c = read(sw, card)
+    if not c:
+        return None
+    keys = ("outcome", "summary", "error", "started", "ended")
+    return {
+        "status": c["status"],
+        "result": c["result"],
+        "error": c["error"],
+        "runs": [{k: r.get(k) for k in keys} for r in c["runs"]],
+    }
+
+
+def make(sw, p, title, assignee, workdir, key, runtime):
+    """A new card that waits to be started, or the one that has this key already."""
+    if not profile(sw, assignee, "SOUL.md").strip():
+        raise Waits(f"{assignee} has no SOUL.md in Hermes, so it would run without its rules. Install it first.")
+    for c in every(sw):
+        if c["key"] == key and c["status"] != "archived":
+            return c["id"]
+    new = f"run-{secrets.token_hex(6)}"
+    path(sw, new).parent.mkdir(parents=True, exist_ok=True)
+    path(sw, new, "md").write_bytes(sw.card_file(key).read_bytes())  # a later card with this key cannot change it
+    name = next((n for n, q in sw.projects().items() if q["board"] == p["board"]), "")
+    item = Path(workdir).name.removeprefix("swarm-")
+    found = re.fullmatch(r"(\d+)([smh]?)", runtime)
+    seconds = int(found[1]) * {"": 1, "s": 1, "m": 60, "h": 3600}[found[2]] if found else 3600
+    sw.save(
+        path(sw, new),
+        {
+            "id": new,
+            "at": time.time(),
+            "board": p["board"],
+            "title": title,
+            "bot": assignee,
+            "settings": settings(p, assignee),
+            "workdir": str(workdir),
+            "main": p.get("main", "main"),
+            "shots": str(sw.ROOT / "jobs/ui" / f"{name}-{item}") if name else "",
+            "key": key,
+            "runtime": seconds,
+            "status": "ready",
+            "result": "",
+            "error": "",
+            "runs": [],
+        },
+    )
+    return new
+
+
+def command(sw, card, verb, args):
+    """What `hermes kanban <verb>` does to a card of Hermes, done to one of ours."""
+    if verb == "reclaim":
+        reclaim(sw, card)
+    else:
+        with held(sw, card) as c:
+            if c and verb == "complete":
+                c.update(status="done", result=args[args.index("--summary") + 1])
+            elif c and verb in ("block", "schedule", "unblock", "archive"):
+                c["status"] = {"block": "blocked", "schedule": "scheduled", "unblock": "ready", "archive": "archived"}[
+                    verb
+                ]
+    return subprocess.CompletedProcess([verb, card], 0, "", "")
+
+
+def reclaim(sw, card):
+    """Stop the bot that works on a card, and wait a moment for it."""
+    with held(sw, card) as c:
+        if not c or c["status"] != "running":
+            return
+        run, wt = c["runs"][-1], c["workdir"]
+        run.update(outcome="reclaimed", ended=int(time.time()))
+        c["status"] = "ready"
+    pid = run.get("pid")
+    line = sw.cleanup.processes(sw).get(pid, ("", "", "", ""))[3] if pid else ""
+    if card in line.split():
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGTERM)
+        until = time.time() + 15
+        while sw.alive(pid) and time.time() < until:
+            time.sleep(0.1)
+        if sw.alive(pid):
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+    end_all(sw, card, wt)
+
+
+def remove(sw, cards):
+    for c in filter(ours, cards):
+        for end in ("json", "md", "system.md", "settings", "lock", "pid", "err"):
+            path(sw, c, end).unlink(missing_ok=True)
+        (sw.ROOT / "jobs" / f"{c}.log").unlink(missing_ok=True)
+        drop_temporary(c)
+
+
+def busy(sw):
+    """The cards whose bot, or the program that watches it, is still there."""
+    return [
+        c["id"]
+        for c in every(sw)
+        if c["status"] == "running"
+        and c["runs"]
+        and (sw.still(c["runs"][-1].get("pid") or 0, path(sw, c["id"], "pid")) or leftovers(sw, c["id"], c["workdir"]))
+    ]
+
+
+# ---------- what it cost ----------
+def tokens(sw, p, wt, bot):
+    """What this bot has used on cards of ours in this folder, as `reports.read_tokens` counts it."""
+    if not (sw.ROOT / "cards").is_dir():
+        return {}
+    wt = os.path.realpath(wt)
+    got = [
+        r["usage"]
+        for c in every(sw)
+        if c["bot"] == bot and c["board"] == p["board"] and os.path.realpath(c["workdir"]) == wt
+        for r in c["runs"]
+        if r.get("usage")
+    ]
+    return {"sessions": len(got), **{k: sum(u.get(k, 0) for u in got) for k in KINDS}} if got else {}
+
+
+def model_of(sw, card):
+    """The model of the last run of one of our cards, once it has said it."""
+    c = read(sw, card) if ours(card) else None
+    return next((r["model"] for r in reversed(c["runs"]) if r.get("model")), "") if c else ""
+
+
+# ---------- processes ----------
+def marked(sw, card, table):
+    """Programs that carry the card's id in their environment. A bot's commands get it from the bot, also one that has
+    put itself in the background in a session of its own."""
+    mark = f"HERMES_KANBAN_TASK={card}"
+    if Path("/proc/self/environ").exists():
+        out = set()
+        for pid in table:
+            with contextlib.suppress(OSError):
+                if mark.encode() in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0"):
+                    out.add(pid)
+        return out
+    r = sw.sh(["ps", "-A", "-wwE", "-o", "pid=,command="])  # macOS
+    return {int(x.split()[0]) for x in r.stdout.splitlines() if mark in x.split()}
+
+
+def leftovers(sw, card, wt):
+    """Everything that the bot of a card has started and that still runs, and no program of a person."""
+    table = sw.cleanup.processes(sw)
+    own = str(path(sw, card, "system.md"))  # the bot's own program was started with this
+    found = marked(sw, card, table)
+    found |= {n for n, x in table.items() if x[2] in sw.cleanup.NO_TERMINAL and own in x[3]}
+    todo = list(found)
+    while todo:
+        parent = todo.pop()
+        kids = [n for n, x in table.items() if x[0] == parent and n not in found]
+        found.update(kids)
+        todo += kids
+    if wt:
+        found.update(sw.cleanup.left_behind(sw, wt))  # one that dropped the mark, found by its folder
+    return [n for n in found if n in table and n not in (1, os.getpid()) and table[n][1] == os.getuid()]
+
+
+def end_all(sw, card, wt):
+    for how, wait in ((signal.SIGTERM, 3), (signal.SIGKILL, 1)):
+        pids = leftovers(sw, card, wt)
+        for pid in pids:
+            with contextlib.suppress(OSError):
+                os.kill(pid, how)
+        until = time.time() + wait
+        while pids and time.time() < until:
+            pids = [n for n in pids if sw.alive(n)]
+            time.sleep(0.05)
+
+
+# ---------- the scheduler's part ----------
+def waiting(sw, st):
+    """(item, project's settings for it, card) of each card of ours that the scheduler waits for."""
+    projs = sw.projects()
+    stopping = sw.wake.stopping(st)
+    for key, e in st["items"].items():
+        pr, i = key.split("/", 1)
+        if pr not in projs or e["state"] not in ("building", "checking") or e.get("waits"):
+            continue
+        it = sw.items(pr).get(i)
+        if ours(e.get("card")) and it and "_error" not in it and e["card"] not in stopping:
+            yield key, sw.at(projs[pr], it), e["card"]
+
+
+def step(sw, st, now):
+    """Called at the end of every scheduler pass, under its lock. Puts back cards whose program is gone, and starts the
+    cards that wait, unless a pause is on. A card that no item waits for is never started. A card that something is wrong
+    with never stops the others."""
+    if not st["enabled"] or not (sw.ROOT / "cards").is_dir():
+        unpin(sw)
+        return []
+    said = []
+
+    def broken(cid, who, why):
+        if not st["seen"].get(f"{cid}-broken"):
+            st["seen"][f"{cid}-broken"] = True
+            said.append(f"🤖 {who}: card {cid} cannot be used: {why}. The other cards go on.")
+
+    for f in sorted((sw.ROOT / "cards").glob("run-*.json")):
+        c = read(sw, f.stem)
+        if not c:
+            end_all(sw, f.stem, "")  # its bot would work on, and a second one could start beside it
+            broken(f.stem, "swarm", f"{f} cannot be read, or lacks fields")
+        elif c["status"] == "running":
+            try:
+                ended(sw, c)
+            except Exception as x:
+                broken(c["id"], "swarm", x)
+    unpin(sw)
+    if st["quota_until"] > now:
+        return said
+    for key, p, cid in list(waiting(sw, st)):
+        try:
+            one(sw, st, key, p, cid, said)
+        except Exception as x:
+            broken(cid, key, x)
+            st["items"][key]["why"] = f"waiting: its card cannot be used: {x}"[:600]
+    return said
+
+
+def one(sw, st, key, p, cid, said):
+    """Start the card that this item waits for, if it can start now."""
+    c = read(sw, cid)
+    if not c or c["status"] != "ready" or wrong(p):
+        return
+    if sum(r["outcome"] not in FREE for r in c["runs"]) >= TRIES:
+        return  # the scheduler parks the item
+    if missing(sw, PROGRAMS[c["settings"]["use"]], c["settings"]) or not sw.wake.gone(sw, cid):
+        return
+    locked = f"{cid}-locked"
+    if c["settings"].get("sandbox", True):
+        if unlockable(sw, p):
+            return  # said for the whole project, by what asks `not_ready`
+        try:  # `command` does it again. Here a card that cannot be run safely waits, and no run is counted
+            pinned(sw, c["workdir"], c["main"])
+        except OSError as x:
+            n = st["seen"][locked] = st["seen"].get(locked, 0) + 1
+            st["items"][key]["why"] = f"waiting: {x}"[:600]
+            if n == 3:  # git holds a lock for a moment now and then
+                said.append(f"🤖 {key}: {x}. Its card waits. I go on by myself when it is in order.")
+            return
+    start(sw, cid)
+    # it started, so what held it up is over, and another fault is news again
+    held_up = [st["seen"].pop(k, None) for k in (locked, f"{cid}-broken")]
+    if any(held_up) or st["items"][key].get("why", "").startswith("waiting"):
+        st["items"][key]["why"] = ""
+
+
+def lost_folder(sw, card):
+    """The folder of a card that waits to be started is gone, so it never can be."""
+    c = read(sw, card) if ours(card) else None
+    return bool(c) and c["status"] == "ready" and not Path(c["workdir"]).is_dir()
+
+
+def ended(sw, c):
+    """A card that says running, while the program that watched the bot is gone: a crash or a restart."""
+    mark, pid = path(sw, c["id"], "pid"), c["runs"][-1].get("pid")
+    if pid and sw.still(pid, mark):
+        return
+    with held(sw, c["id"]) as now:  # it may have ended just now
+        if not now or now["status"] != "running" or now["runs"][-1].get("pid") != pid:
+            return
+        now["error"] = "claude: the program that watched the bot ended, by a crash or a restart"
+        now["runs"][-1].update(outcome="crashed", error=now["error"], ended=int(time.time()))
+        now["status"] = "ready"
+    end_all(sw, c["id"], c["workdir"])
+    drop_temporary(c["id"])
+
+
+def start(sw, cid):
+    log = open(sw.ROOT / "jobs" / f"{cid}.log", "a")
+    with log, held(sw, cid) as c:
+        if c["settings"].get("sandbox", True):
+            note = seen_by_a_bot(sw, c["workdir"])
+            note.parent.mkdir(exist_ok=True)
+            note.touch()
+        run = {"outcome": None, "summary": "", "error": "", "started": int(time.time()), "ended": None}
+        c["runs"].append({**run, "claimed": False, "usage": None, "model": ""})
+        c.update(status="running", error="", result="")
+        path(sw, cid, "pid").write_text("")
+        watcher = subprocess.Popen(
+            [sys.executable, "-I", str(sw.ROOT / "swarm.py"), "_bot", cid],
+            cwd=sw.ROOT,
+            env=sw.ENV,
+            stdout=log,
+            stderr=log,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        c["runs"][-1]["pid"] = watcher.pid
+
+
+# ---------- one run, in a program of its own ----------
+def supervise(sw, cid):
+    """`swarm.py _bot <card>`: runs the bot of a card that the scheduler has just handed out."""
+    if os.environ.get("HERMES_KANBAN_TASK") or not ours(cid) or not path(sw, cid).exists():
+        sys.exit("only the scheduler starts a bot")
+    with held(sw, cid) as c:
+        if c["status"] != "running" or not c["runs"] or c["runs"][-1]["claimed"]:
+            sys.exit("only the scheduler starts a bot")
+        c["runs"][-1].update(claimed=True, pid=os.getpid())
+    stop = threading.Event()
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, lambda *a: stop.set())
+    program = PROGRAMS[c["settings"]["use"]]
+    reader, code, late, errors = program.Reader(), None, False, path(sw, cid, "err")
+    try:
+        code, late = follow(sw, c, program, reader, stop, errors)
+    finally:
+        end_all(sw, cid, c["workdir"])
+        drop_temporary(cid)
+        said = errors.read_text(errors="replace")[-2000:] if errors.exists() else ""
+        if said:
+            print(said, flush=True)  # into the card's log
+        errors.unlink(missing_ok=True)
+        finish(sw, cid, reader, code, late, said, stop.is_set())
+        unpin(sw, cid)
+
+
+def follow(sw, c, program, reader, stop, errors):
+    """Start the bot and read what it says until it ends, its time is up or we are told to stop."""
+    system = path(sw, c["id"], "system.md")
+    system.write_text(program.instructions(sw, c, profile(sw, c["bot"], "SOUL.md")), encoding="utf-8")
+    make_temporary(c["id"])
+    cmd = program.command(sw, c, find(sw, program), system)
+    end = time.time() + c["runtime"]
+    with open(path(sw, c["id"], "md"), "rb") as card, open(errors, "w") as err:
+        bot = subprocess.Popen(
+            cmd,
+            cwd=c["workdir"],
+            env={**program.env(sw, c), "HERMES_KANBAN_TASK": c["id"]},  # so owner-only commands refuse the bot
+            stdin=card,
+            stdout=subprocess.PIPE,
+            stderr=err,
+            encoding="utf-8",
+            errors="replace",
+            start_new_session=True,
+        )
+    lines = queue.Queue()
+
+    def take():
+        with contextlib.suppress(OSError, ValueError):
+            for line in bot.stdout:
+                lines.put(line)
+        lines.put(None)
+
+    threading.Thread(target=take, daemon=True).start()
+    saved, gone, late, looked, answered, lost = None, 0, False, time.time(), 0, 0
+    try:
+        while not stop.is_set():
+            late = time.time() >= end
+            if late:
+                break
+            if reader.result is not None:
+                answered = answered or time.time()
+                if time.time() - answered > LINGER:
+                    break  # it has its answer, and something it started keeps it from ending
+            if time.time() - looked > 2:
+                looked = time.time()
+                lost = 0 if read(sw, c["id"]) else lost + 1
+                if lost >= LOOKS or over(sw, c["id"]):
+                    break  # the scheduler has stopped it, also if its signal did not get here
+            try:
+                line = lines.get(timeout=0.2)
+            except queue.Empty:
+                # something that it started may hold its output open long after it has ended
+                if bot.poll() is not None:
+                    gone = gone or time.time()
+                    if time.time() - gone > 2:
+                        break
+                continue
+            if line is None:
+                break
+            reader.feed(line)
+            now = (reader.usage(), reader.model)
+            if now != saved and read(sw, c["id"]):  # at once, so that a run that costs too much can be stopped
+                saved = now
+                with held(sw, c["id"]) as card:
+                    card["runs"][-1].update(usage=now[0], model=now[1])
+    finally:
+        for how in (signal.SIGTERM, signal.SIGKILL):
+            with contextlib.suppress(OSError):
+                if bot.poll() is None:
+                    os.killpg(bot.pid, how)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                bot.wait(5)
+    return bot.returncode, late
+
+
+def over(sw, cid):
+    """The card is put away, gone or no longer at work on this run."""
+    if not path(sw, cid).exists():
+        return True
+    c = read(sw, cid)
+    return bool(c) and (c["status"] != "running" or c["runs"][-1]["outcome"] is not None)
+
+
+def finish(sw, cid, reader, code, late, errors, stopped=False):
+    if not read(sw, cid):
+        return  # nothing can be written down. The scheduler has said so
+    with held(sw, cid) as c:
+        if not c or not c["runs"]:
+            return
+        run = c["runs"][-1]
+        run.update(usage=reader.usage(), model=reader.model)
+        if run["outcome"]:  # the scheduler stopped it, and has written that down
+            return
+        if late and not reader.result:
+            end = "timed_out", "ready", "", "claude: it ran out of time"
+        elif stopped and not reader.result and sum(r["outcome"] == "shut_down" for r in c["runs"]) < SHUTDOWNS:
+            end = "shut_down", "ready", "", "claude: a shutdown stopped it while it worked"
+        else:
+            end = reader.end(code, errors)
+        outcome, status, summary, error = end
+        run.update(outcome=outcome, summary=summary, error=error, ended=int(time.time()))
+        if c["status"] == "running":
+            c.update(status=status, result=summary, error=error)
