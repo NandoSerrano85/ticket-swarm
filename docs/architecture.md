@@ -87,6 +87,7 @@ It never touches your own worktrees, a branch it did not make, a branch with new
 | `review.py` | The optional [code review](bots.md#swarm-reviewer): what its card says and how its verdict is read |
 | `lessons.py` | [Problems that bots report](self-improvement.md#problems-that-bots-report), cleaned and grouped for the owner |
 | `exam.py` | Lays out, runs and grades exams |
+| `harbor.py` | Writes exam tasks [for Harbor](exams.md#use-the-tasks-with-harbor) |
 | `improve.py` | The [self-improvement loop](self-improvement.md): when it runs, what it decides, and the watch afterwards. Off by default |
 | `trial.py` | Which change the loop may make, and trying it on a copy of the bot |
 | `cleanup.py` | Puts things back when work ends |

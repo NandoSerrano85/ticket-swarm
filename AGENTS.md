@@ -24,9 +24,10 @@ python3 -B tests/test_container.py
 python3 -B tests/test_inside.py
 python3 -B tests/test_install.py
 python3 -B tests/test_terminal_lines.py
+python3 -B tests/test_harbor.py
 pip install ruff==0.17.8 && ruff check . && ruff format --check .
 ```
-They must also pass in one process and in any order: `python3 -B tests/fresh.py backwards`. After a change to `ui-check.mjs`, `frontend.py`, `evals/demo-frontend` or `evals/demo-frontend-checker`, also run `tests/test_ui.py`, `tests/test_demo_frontend.py` and `tests/test_demo_frontend_checker.py` with a browser; their first lines say how. After a change to `container.py` or `inside.py`, also run `tests/test_real_container.py` with a real Docker. All must pass. GitHub runs them on macOS and Linux, on every pull request and on `main`. That is why `swarm upgrade` runs only `tests/test_swarm.py` again before it installs.
+They must also pass in one process and in any order: `python3 -B tests/fresh.py backwards`. After a change to `ui-check.mjs`, `frontend.py`, `evals/demo-frontend` or `evals/demo-frontend-checker`, also run `tests/test_ui.py`, `tests/test_demo_frontend.py` and `tests/test_demo_frontend_checker.py` with a browser; their first lines say how. After a change to `container.py` or `inside.py`, also run `tests/test_real_container.py` with a real Docker. After a change to `harbor.py`, also run `tests/test_real_harbor.py` with a real Docker and Harbor. All must pass. GitHub runs them on macOS and Linux, on every pull request and on `main`. That is why `swarm upgrade` runs only `tests/test_swarm.py` again before it installs.
 
 ## Rules
 - **Standard library only,** Python 3.9 and up. No new services or databases.
@@ -51,7 +52,7 @@ No private code, names, paths, keys or exam tasks from a private repo.
 | Path | What |
 |---|---|
 | `swarm.py` | State, scheduler, commands |
-| `intake.py`, `steps.py`, `exam.py`, `improve.py`, `trial.py`, `lessons.py`, `review.py`, `officer.py`, `memory.py`, `security.py`, `frontend.py`, `cleanup.py`, `budget.py`, `faults.py`, `container.py`, `inside.py`, `reports.py`, `upgrade.py`, `wake.py` | One job each; see the architecture page |
+| `intake.py`, `steps.py`, `exam.py`, `improve.py`, `trial.py`, `lessons.py`, `review.py`, `officer.py`, `memory.py`, `security.py`, `frontend.py`, `cleanup.py`, `budget.py`, `faults.py`, `container.py`, `inside.py`, `harbor.py`, `reports.py`, `upgrade.py`, `wake.py` | One job each; see the architecture page |
 | `ui-check.mjs` | Browser check, the one file that needs Node. It uses the checked project's Playwright |
 | `staged/profiles/<bot>/SOUL.md` | A bot's instructions |
 | `skills/work-items/SKILL.md` | How items are written |
@@ -62,4 +63,4 @@ No private code, names, paths, keys or exam tasks from a private repo.
 | `evals/demo-officer/` | The [officer's exam](docs/exams.md#test-the-officer): a third app, ten times with one planted flaw and three times without |
 | `evals/demo-frontend/` | The [frontend exam](docs/exams.md#test-the-screens): a small site and six screens to build, graded in a real browser |
 | `evals/demo-frontend-checker/` | The [checker's exam on screens](docs/exams.md#test-the-checker-on-screens): 24 changes to those six screens, 12 with a fault that the browser check lets through and 12 good ones |
-| `tests/` | Everything runs with fakes, except `test_real_container.py` and the tests with a browser |
+| `tests/` | Everything runs with fakes, except `test_real_container.py`, `test_real_harbor.py` and the tests with a browser |
