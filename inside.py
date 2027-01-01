@@ -27,6 +27,9 @@ WRITERS = ("builder", "senior")  # only their commits are taken
 BOTS = (*WRITERS, "checker", "swarm-reviewer")  # the planner and the officer do not run a project's code
 TWIN = "-docker"  # each of them gets a copy of its Hermes profile, because this is set for a whole profile
 DESK = (".hermes.md", "HERMES.md", "AGENTS.md", "agents.md", "CLAUDE.md", "claude.md", ".cursorrules")
+TRIES = 3  # to read a builder's commits, if something else than the commits is at fault
+SHORT = 60  # seconds for that in the scheduler, where all other work waits for it
+MANY = 50  # commits that are looked at one by one after a bad one
 CLOSED = "closed"  # what `<name>.json` is called once its bot is over
 WORK = "/workspace"  # Hermes knows no other folder. The item's folder is there, and also at its own path
 # The tools of Hermes that stay, because they work in the container or on the bot's own card. One of the others makes cards, and
@@ -48,6 +51,8 @@ OPENED = {
     ".epub",
     ".pdf",
 }
+# What git says if it could not write the new objects, and nothing is wrong with them
+NOT_ITS = "No space left|quota|[Rr]ead-only file system|[Pp]ermission denied|unable to create|unable to write|[Oo]ut of memory"
 CARD = ("kanban_show", "kanban_complete", "kanban_block", "kanban_heartbeat", "kanban_comment")
 WEB = ("web_search", "web_extract")  # these run outside, so they are a network too
 # What Hermes may ask of Docker. Anything else gets no answer
@@ -56,7 +61,9 @@ DOCKERS = ("/usr/local/bin", "/opt/homebrew/bin", "/Applications/Docker.app/Cont
 
 
 def on(p):
-    return not container.wrong(p) and container.setting(p).get("bots") is True
+    """Whether the owner asked for it. Also if something in the setting is wrong: then the bots wait, and none starts outside."""
+    c = container.setting(p)
+    return not isinstance(c, dict) or c.get("bots", False) is not False or any(k not in container.KEYS for k in c)
 
 
 def room(wt):
@@ -66,10 +73,13 @@ def room(wt):
 def lacks(sw, p):
     """Why no bot of this project can work in a container, or nothing."""
     repo, main = os.path.expanduser(p["repo"]), f"origin/{p.get('main', 'main')}"
-    if submodule(sw, repo, main):
-        return "container.bots does not work in a repo with submodules"
-    if filtered(sw, repo, main):
-        return "container.bots does not work in a repo that uses git LFS or another filter"
+    try:
+        if submodule(sw, repo, main):
+            return "container.bots does not work in a repo with submodules"
+        if filtered(sw, repo, main):
+            return "container.bots does not work in a repo that uses git LFS or another filter"
+    except container.Stopped as e:
+        return str(e)
     shared = sw.git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
     if shared and (Path(shared) / "objects/info/alternates").exists():
         return "container.bots does not work in a clone that borrows its objects from another one"
@@ -86,12 +96,17 @@ def lacks(sw, p):
 
 def submodule(sw, where, commit):
     """With one, `git status` would run git in a folder that the bot can fill with settings of its own."""
-    return any(x.startswith("160000 ") for x in sw.git(where, "ls-tree", "-r", commit).stdout.splitlines())
+    r = sw.git(where, "ls-tree", "-r", commit)
+    if r.returncode:
+        raise container.Stopped(f"git could not list the files of {commit}: {container.short(r.stderr.strip())}")
+    return any(x.startswith("160000 ") for x in r.stdout.splitlines())
 
 
 def filtered(sw, where, commit):
     """If your own git settings know the filter, git would run it outside, on files that a bot chose."""
     r = sw.git(where, "grep", "-qE", r"(^|[[:space:]])filter=", commit, "--", ":(glob)**/.gitattributes")
+    if r.returncode not in (0, 1):  # 1 means that there is none
+        raise container.Stopped(f"git could not search the files of {commit}: {container.short(r.stderr.strip())}")
     return r.returncode == 0
 
 
@@ -122,11 +137,32 @@ def check(sw, p, wt):
 
 # ---------- before a bot starts ----------
 def clear(sw, p, wt):
-    """Before the next card: brings over what nobody has looked at yet. Says what could not be kept, or nothing."""
+    """Before the next card: brings over what nobody has looked at yet. What the next bot has to know about it, or nothing."""
+    if container.wrong(p):
+        raise container.Stopped(container.wrong(p), "container")
     why, waits = container.off(sw)
     if why:  # the next bot could not run a single command either
         raise container.Stopped(why, waits)
-    return take(sw, p, wt)
+    lost = take(sw, p, wt, SHORT, False)
+    return news(wt, lost)
+
+
+def unread(wt):
+    """A builder has ended, and nobody has looked at its commits yet."""
+    return (room(wt) / "take").exists()
+
+
+def news(wt, lost=""):
+    """What a card says about the commits of earlier bots."""
+    d = room(wt)
+    lost, left = lost or text(d / "lost"), text(d / "left").split()
+    (d / "lost").unlink(missing_ok=True)
+    return (f"\nNot all commits of the bot before you could be kept: {lost}.\n" if lost else "") + (
+        "\nAn earlier bot left commits that are not on this branch, in `git stash` or on another branch. `git show <commit>` "
+        f"shows one. Use them only if they help: {', '.join(left)}.\n"
+        if left
+        else ""
+    )
 
 
 def seat(sw, p, bot, wt, read):
@@ -134,8 +170,10 @@ def seat(sw, p, bot, wt, read):
     name = os.urandom(6).hex()
     d, shared = room(wt), sw.git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
     container.stop(sw, p, wt)
+    left = text(d / "left")
     container.remove(d)
     d.mkdir(mode=0o700)
+    (d / "left").write_text(left)
     own_git(sw, p, wt, d / "git", Path(shared))
     (d / "git-file").write_text(f"gitdir: {d / 'git'}\n")
     desk(sw, p, wt, d / name)
@@ -149,7 +187,23 @@ def seat(sw, p, bot, wt, read):
     )
     if bot in WRITERS:
         (d / "take").write_text("")
-    return twin(sw, bot), d / name
+    to = twin(sw, bot)
+    guarded(sw)
+    return to, d / name
+
+
+def guarded(sw):
+    """Hermes lets a tool call through if the check of it cannot run. So no bot starts before it has refused one here."""
+    r = subprocess.run(
+        hook(sw.ROOT / "inside.py"),
+        input='{"tool_name": "kanban_create"}',
+        env=sw.ENV,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if '"block"' not in r.stdout:
+        raise container.Stopped("the check of a bot's tool calls does not run: " + container.short(r.stderr.strip()))
 
 
 def own_git(sw, p, wt, to, shared):
@@ -165,6 +219,11 @@ def own_git(sw, p, wt, to, shared):
     for f in ("shallow", "info/exclude"):
         if (shared / f).is_file():
             shutil.copyfile(shared / f, to / f)
+    mine = sw.git(wt, "config", "--type=path", "core.excludesFile").stdout.strip()
+    mine = Path(mine or os.path.join(sw.ENV.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "git/ignore"))
+    if mine.is_file():  # or `git add -A` takes what the owner ignores in every repo
+        with open(to / "info/exclude", "ab") as f:
+            f.write(b"\n" + mine.read_bytes())
     head, branch = sw.git(wt, "rev-parse", "HEAD").stdout.strip(), sw.git(wt, "branch", "--show-current").stdout.strip()
     refs = sw.git(wt, "for-each-ref", "--format=%(objectname) %(refname)", "refs/remotes/origin", "refs/tags").stdout
     lines = [x for x in refs.splitlines() if not x.endswith("/HEAD")]
@@ -173,10 +232,9 @@ def own_git(sw, p, wt, to, shared):
     )
     (to / "HEAD").write_text(f"ref: refs/heads/{branch}\n" if branch else f"{head}\n")
     sw.git(to, "config", "core.bare", "false")
-    for k in ("user.name", "user.email"):
-        v = sw.git(wt, "config", k).stdout.strip()
-        if v:
-            sw.git(to, "config", k, v)
+    who = re.match(r"(.+) <(.*)> \d+ \S+$", sw.git(wt, "var", "GIT_COMMITTER_IDENT").stdout.strip())
+    for k, v in zip(("user.name", "user.email"), who.groups() if who else ()):  # in there git could not guess it
+        sw.git(to, "config", k, v)
     r = sw.git(wt, f"--git-dir={to}", f"--work-tree={wt}", "read-tree", "HEAD")
     if r.returncode:
         raise RuntimeError("could not fill the git folder for the bot: " + r.stderr.strip()[-200:])
@@ -262,12 +320,20 @@ def twin(sw, bot):
             os.replace(to / (name + ".new"), to / name)
     # the bot's own login, if it has one, and its lock. Hermes keeps the links when it writes
     for name in ("auth.json", "auth.lock"):
-        if (to / name).is_symlink():
-            (to / name).unlink()
-        if (old / "auth.json").exists():
-            (to / name).unlink(missing_ok=True)
-            (to / name).symlink_to(old / name)
+        now = os.readlink(to / name) if (to / name).is_symlink() else ""
+        if not (old / "auth.json").exists():
+            if now:
+                (to / name).unlink()
+        elif now != str(old / name):
+            (to / (name + ".new")).unlink(missing_ok=True)
+            (to / (name + ".new")).symlink_to(old / name)
+            os.replace(to / (name + ".new"), to / name)
     return to.name
+
+
+def hook(me):
+    """With the Python that runs now, because Hermes may not find one, or may find one that is too old."""
+    return [sys.executable, str(me), "tool"]
 
 
 def text(f):
@@ -289,7 +355,7 @@ def settings(cfg, me):
         "  docker_image: ticket-swarm/from-the-project\n"  # inside.py puts the real one there
         "  docker_mount_cwd_to_workspace: true\n  docker_run_as_host_user: true\n  docker_network: false\n"
         "  docker_persist_across_processes: false  # or the next item would get the folder of this one\n"
-        f"  container_persistent: false\nhooks_auto_accept: true\nhooks:\n  pre_tool_call:\n    - command: \"'{me}' tool\"\n      timeout: 300\n"
+        f"  container_persistent: false\nhooks_auto_accept: true\nhooks:\n  pre_tool_call:\n    - command: {json.dumps(shlex.join(hook(me)))}\n      timeout: 300\n"
     )
 
 
@@ -314,54 +380,93 @@ def close(wt):
         f.rename(f.with_name(CLOSED))
 
 
-def take(sw, p, wt):
+def take(sw, p, wt, limit=300, count=True):
     """The bot of the last card is over. If it was a builder, this brings its commits into the real repo, once. Says which of
-    them could not be kept and why, or nothing. Each step that uses the folder after a bot starts with this."""
+    them could not be kept and why, or nothing. Each step that uses the folder after a bot starts with this. It raises `Stopped`
+    if they cannot be read now."""
     d = room(wt)
     close(wt)
     if not (d / CLOSED).exists():
         return ""
     container.stop(sw, p, wt)
-    why = bring(sw, p, wt, d) if (d / "take").exists() else ""
+    try:
+        why = bring(sw, p, wt, d, limit) if unread(wt) else ""
+    except container.Stopped as x:  # the commits are not at fault, so they stay where they are
+        n = int(text(d / "tries") or 0) + 1
+        if x.waits or not count:
+            raise
+        (d / "tries").write_text(str(n))
+        if n < TRIES:
+            raise
+        why = f"they could not be read in {n} tries, and their files are still in the folder. The last reason: {x}"
     (d / "take").unlink(missing_ok=True)
     (d / CLOSED).unlink()
     return why
 
 
-def bring(sw, p, wt, d):
+def bring(sw, p, wt, d, limit):
     old = sw.git(wt, "rev-parse", "HEAD").stdout.strip()
     container.remove(d / "out")
     (d / "out").mkdir()
     args = json.loads((d / CLOSED).read_text())["args"]
     name = f"swarm-{os.urandom(8).hex()}"
     out = f"type=bind,source={d / 'out'},target=/out"
+    # HEAD, and then what it does not hold: other branches, the end of its own one in the middle of a rebase, and the stash
     cmd = (
         "h=$(git rev-parse --verify -q 'HEAD^{commit}') || { echo 'it has no commit' >&2; exit 3; }\n"
-        f'echo "$h"; new=$(git rev-list -n 1 "$h" ^{old}) || exit 4\n'
-        f'test -z "$new" || printf "%s\\n" "$h" ^{old} | git pack-objects -q --revs --thin --stdout > /out/commits'
+        f'new=$(git rev-list -n 1 "$h" ^{old}) || exit 4\n'
+        "left=$({ git for-each-ref --format='%(objectname) %(refname)' refs/heads; git stash list --format='%H refs/stash'; } |\n"
+        f'head -n 20 | while read -r c r; do test -z "$(git rev-list -n 1 "$c" "^$h" ^{old})" || echo "$c $r"; done)\n'
+        'echo "$h HEAD"; echo "$left"\n'
+        f'test -z "$new$left" || printf "%s\\n" "$h" "$left" ^{old} | while read -r c r; do test -z "$c" || echo "$c"; done |\n'
+        "git pack-objects -q --revs --thin --stdout > /out/commits"
     )
     run = ["docker", "run", "--name", name, "--mount", out, *args[:-3], "--entrypoint", "sh", args[-1], "-c", cmd]
-    try:
-        r = container.ran(sw, name, sw.sh(shlex.join(run), cwd=wt, timeout=300))
-    finally:
-        sw.sh(["docker", "rm", "-f", "-v", name], timeout=60)
+    for _ in range(2):  # killed. If that was somebody else, it does not happen twice
+        try:
+            r = container.ran(sw, name, sw.sh(shlex.join(run), cwd=wt, timeout=limit))
+        finally:
+            sw.sh(["docker", "rm", "-f", "-v", name], timeout=60)
+        if r.returncode not in (137, 143):
+            break
     bad = "the commits could not be read: "
-    head = re.match(r"[0-9a-f]{40}([0-9a-f]{24})?\n", r.stdout)
-    if r.returncode or not head:
+    if r.returncode in (124, 137, 143):
+        raise container.Stopped(bad + container.short(r.stderr.strip() or "the container was killed"))
+    tips = re.findall(r"^([0-9a-f]{40}|[0-9a-f]{64}) (HEAD|refs/\S+)$", r.stdout, re.M)
+    if r.returncode or not tips or tips[0][1] != "HEAD":
         return bad + container.short(r.stderr.strip() or "git does not work in this folder any more")
-    head, file = head[0].strip(), d / "out/commits"
+    head, file = tips[0][0], d / "out/commits"
     if file.is_symlink() or (file.exists() and not file.is_file()):
         return bad + "they are not in a file"
     if file.exists():
         # it checks each object and its links
         get = ["git", "-C", str(wt), "index-pack", "--stdin", "--fix-thin", "--strict"]
-        r = sw.sh(f"{shlex.join(get)} < {shlex.quote(str(file))}", timeout=300)
+        r = sw.sh(f"{shlex.join(get)} < {shlex.quote(str(file))}", timeout=limit)
         if r.returncode:
+            ours = r.returncode != 128 or shutil.disk_usage(wt).free < 2**28 or re.search(NOT_ITS, r.stderr)
+            if ours:  # a full disk, or git was killed
+                raise container.Stopped(bad + container.short(r.stderr.strip()))
             return bad + container.short(r.stderr.strip())
     if sw.git(wt, "rev-parse", "-q", "--verify", head + "^{commit}").stdout.strip() != head:
         return bad + "the last one is missing"
+    mine = f"refs/heads/{sw.git(wt, 'branch', '--show-current').stdout.strip()}"
+    ahead = [c for c, ref in tips[1:] if ref == mine]
+    left = [*text(d / "left").split(), *(c for c, ref in tips[1:] if ref != mine)]
+    (d / "left").write_text("\n".join(dict.fromkeys(left[-20:])))
+    why = use(sw, wt, old, head)
+    if ahead:
+        why += "; " if why else ""
+        why += (
+            f"HEAD was not at the end of the branch, as in the middle of a rebase. The branch ended at {ahead[0]}. Look at it with "
+            f"`git log {ahead[0]}`, and bring over what is missing"
+        )
+    return why
+
+
+def use(sw, wt, old, head):
+    """Moves the item's branch to the newest commit that may be used. Says what is wrong with the others, or nothing."""
     why, later = "", sw.git(wt, "rev-list", "--first-parent", head, f"^{old}").stdout.split()
-    for commit in later or [head]:  # the newest one that may be used. This is before git looks at the folder with it
+    for commit in (later or [head])[:MANY]:  # this is before git looks at the folder with it
         wrong = (
             "a submodule or another repo was committed"
             if submodule(sw, wt, commit)
@@ -371,11 +476,15 @@ def bring(sw, p, wt, d):
         )
         if not wrong:
             break
-        why = f"{wrong}. Take it out again. That commit and those after it were dropped, and their files are still in the folder"
+        why = f"{wrong}. Take it out again. That commit and those next to it were dropped, and their files are still in the folder"
     else:
         return why
     r = sw.git(wt, "reset", "-q", commit)
-    return bad + r.stderr.strip()[-200:] if r.returncode else why
+    if r.returncode:
+        raise container.Stopped(
+            "git could not move the branch to the new commits: " + container.short(r.stderr.strip())
+        )
+    return why
 
 
 # ---------- in place of `docker`, for Hermes ----------
@@ -386,8 +495,12 @@ def docker():
 
 def spec():
     """What the swarm wrote down for the card of this bot."""
+    return json.loads(paper().read_text())
+
+
+def paper():
     desk = Path(os.environ["HERMES_KANBAN_WORKSPACE"])
-    return json.loads(desk.with_name(desk.name + ".json").read_text())
+    return desk.with_name(desk.name + ".json")
 
 
 def refused(call):
@@ -399,8 +512,10 @@ def refused(call):
             return "no files can be handed over. Say in the summary what you did"
         return "" if mine else "only your own card"
     if name == "read_file":
-        path = str(given.get("path") or "")
-        if {Path(x).suffix.lower() for x in (path, os.path.realpath(path))} & OPENED:
+        path = str(given.get("path") or "").strip()
+        if ".." in Path(path).parts:  # after a link, this is one file for Hermes and another one for the system
+            return "give the path without `..`"
+        if {Path(x).suffix.lower() for x in (path, posixpath.normpath(path), os.path.realpath(path))} & OPENED:
             return "this tool would open such a file outside the container. Read it with a command in the terminal"
     if name in WEB and not spec()["network"]:
         return "this project gives its bots no network"
@@ -449,7 +564,11 @@ def main(args):
     old = subprocess.run([real, "ps", "-aq", "--filter", label], capture_output=True, text=True).stdout.split()
     if old:
         subprocess.run([real, "rm", "-f", "-v", *old], capture_output=True)
-    os.execv(real, [real, "run", "-d", "--name", name, *labels, *card["args"], "infinity"])
+    r = subprocess.run([real, "run", "-d", "--name", name, *labels, *card["args"], "infinity"])
+    if not r.returncode and not paper().exists():  # the swarm has closed this place in the meantime
+        subprocess.run([real, "rm", "-f", "-v", name], capture_output=True)
+        sys.exit("ticket-swarm has ended this card")
+    sys.exit(r.returncode)
 
 
 if __name__ == "__main__":

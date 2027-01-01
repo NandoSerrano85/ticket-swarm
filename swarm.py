@@ -431,12 +431,13 @@ def card_file(key):
 def bot_card(p, title, body, bot, wt, key, read=()):
     """A card for a bot that works on an item, in a container if the project wants that. `read` are the files that it names."""
     if inside.on(p):
-        lost = inside.clear(sys.modules[__name__], p, wt)
-        body += f"\nNot all commits of the bot before you could be kept: {lost}.\n" if lost else ""
+        body += inside.clear(sys.modules[__name__], p, wt)
         body += inside.for_card(sys.modules[__name__], p, wt)
         card_file(key).parent.mkdir(parents=True, exist_ok=True)
         card_file(key).write_text(body)  # what the container gets has to be there
         bot, wt = inside.seat(sys.modules[__name__], p, bot, wt, [card_file(key), p["rules"], *read])
+    else:  # the setting may have been switched off in the middle of an item
+        body += inside.news(wt)
     return make_card(p, title, body, bot, wt, key)
 
 
@@ -759,7 +760,7 @@ def tick(st, now=None, dry=False, woken=False):
         try:  # what a builder in a container has committed, so that a person or a new plan finds it on the branch
             q = at(projs[pr], items(pr)[i])
             if reports.place(q, i).exists():
-                lost = inside.take(sys.modules[__name__], q, reports.place(q, i))
+                lost = inside.take(sys.modules[__name__], q, reports.place(q, i), inside.SHORT, False)
                 why += f"\nNot all of its commits could be kept: {lost}" if lost else ""
         except Exception:  # its folder goes only after this has been done
             pass
@@ -840,7 +841,10 @@ def tick(st, now=None, dry=False, woken=False):
         ready = ROOT / "jobs" / f"{pr}-{i}-prepare.json"
         wt = reports.place(p, i)
         fresh = wt.exists() and load(ready, {}).get("ok") and (not inside.on(p) or inside.prepared(p, wt))
-        if (p.get("setup") or inside.on(p)) and not fresh:
+        unread = inside.unread(wt)
+        if unread and fresh:
+            (inside.room(wt) / "take").write_text("ready")
+        if unread or (p.get("setup") or inside.on(p)) and not fresh:
             worktree(p, i)
             e.update(state="preparing", feedback=feedback, started=e.get("started") or int(now), why="")
             e["pid"] = spawn("prepare", pr, i)
@@ -864,6 +868,7 @@ def tick(st, now=None, dry=False, woken=False):
             f"swarm-{pr}-{i}-{e.get('round', 1)}-build-{n}",
         )
         e.setdefault("cards", []).append(e["card"])
+        e.pop("idle", None)
         e.update(state="building", attempt=n, started=e.get("started") or int(now), why="")
         e["run"] = {**run, "card": e["card"]}
 
@@ -899,9 +904,22 @@ def tick(st, now=None, dry=False, woken=False):
             return True
         wt, _ = worktree(p, i)
         cleanup.stop_processes(me, wt)
-        lost = inside.take(me, p, wt)
+        slow, lost = False, ""
+        try:
+            lost = inside.take(me, p, wt, inside.SHORT, False)
+        except container.Stopped as x:
+            if x.waits:
+                raise
+            slow = True  # the step before the next builder tries it again, and has more time
+        e.pop("idle", None)
         status = git(wt, "status", "--porcelain")
-        finished = not lost and budget.committed(me, p, i, run) and status.returncode == 0 and not status.stdout.strip()
+        finished = (
+            not lost
+            and not slow
+            and budget.committed(me, p, i, run)
+            and status.returncode == 0
+            and not status.stdout.strip()
+        )
         budget.note(me, p, pr, i, e, stopped=True)
         st["digest"].append(
             f"✋ {pr}: I stopped a run of {i}. It had cost {stop['times']:.1f} times as much as a normal one."
@@ -1372,7 +1390,8 @@ def tick(st, now=None, dry=False, woken=False):
                     if r.get("running"):
                         park(pr, i, e, f"the {kind} step crashed; see jobs/{pr}-{i}-{kind}.log", infra=True)
                         continue
-                if kind != "prepare" and not r.get("waits") and held(pr, p, e):
+                done = kind in ("publish", "merge") and r["ok"]  # no bot is needed now
+                if kind != "prepare" and not done and not r.get("waits") and held(pr, p, e):
                     continue
                 if e.pop("idle", None):
                     e["why"] = ""
@@ -1392,7 +1411,12 @@ def tick(st, now=None, dry=False, woken=False):
                         start(pr, i, e, it, e.pop("feedback", ""))
                     else:
                         park(pr, i, e, r["why"], infra=True, log=True)
-                elif kind == "verify" and e.get("fixing") and r.get("sha") in (e.get("head"), e.get("sha")):
+                elif (
+                    kind == "verify"
+                    and e.get("fixing")
+                    and not (r.get("spoilt") or r.get("keep"))
+                    and r.get("sha") in (e.get("head"), e.get("sha"))
+                ):
                     says = " ".join(e.get("answer", "").split())[:160]
                     park(pr, i, e, "the builder found nothing to change" + (f'. It says: "{says}"' if says else ""))
                 elif not r["ok"] and r.get("broken") and not e.get("from", "").startswith("main-broken"):
@@ -1436,7 +1460,7 @@ def tick(st, now=None, dry=False, woken=False):
                     else:
                         again(pr, i, e, it, f"{r['why']}\n{r.get('tail', '')}", log=True)
                 elif not r["ok"]:
-                    same = kind == "verify" and r["sha"] == e.get("sha")
+                    same = kind == "verify" and r["sha"] == e.get("sha") and not r.get("spoilt")
                     e["sha"] = r.get("sha", e.get("sha"))
                     if r.get("infra"):
                         # what is finished stays finished, if only a container could not do its work
@@ -1722,7 +1746,14 @@ def tick(st, now=None, dry=False, woken=False):
     }
     for pr, p in projs.items():
         found = items(pr)
-        why, words = next(iter(holds(st, pr, p, found, now)), ("", ""))
+        every = holds(st, pr, p, found, now)
+        why, words = next(iter(every), ("", ""))
+        if why == "paused" and any(e.get("idle") for k, e in st["items"].items() if k.startswith(pr + "/")):
+            # work that had begun goes on in a pause, and now it waits for the owner
+            for kind, more in every:
+                if kind in ("limit", "container") and not st["seen"].get(f"{pr}-{kind}"):
+                    said.append(news[kind].format(pr, why=more))
+                    st["seen"][f"{pr}-{kind}"] = True
         if why in ("paused", "docker"):  # the owner was told when it began
             continue
         for kind, text in news.items():  # in the order of holds(), so all before this one are over

@@ -176,7 +176,9 @@ def release(sw, st, p, pr, i, e):
     trouble = None
     for q in places(p):
         wt, branch = folder(q, i), branch_of(q, i)
-        lost = inside.take(sw, q, wt) if wt.exists() else ""  # if this cannot be done now, the folder stays
+        lost = (
+            inside.take(sw, q, wt, inside.SHORT) if wt.exists() else ""
+        )  # if this cannot be done now, the folder stays
         if lost:
             st["digest"].append(f"✂️ {pr}: some commits of {i} are not on its branch: {lost}"[:400])
         try:
