@@ -166,13 +166,21 @@ def note(sw, repo, branch):
     return sw.ROOT / "marks" / hashlib.sha256(name.encode()).hexdigest()[:32]
 
 
+def dropped(sw, repo, branch):
+    """Where it is kept that the mark of a deleted branch is still to be taken out of git's settings."""
+    return note(sw, repo, branch).with_suffix(".gone")
+
+
 def ours(sw, repo, branch):
+    if dropped(sw, repo, branch).exists():
+        return False  # the mark is left from a branch of ours that is gone
     return bool(sw.git(repo, "config", f"branch.{branch}.{MARK}").stdout.strip()) or note(sw, repo, branch).exists()
 
 
 def mark(sw, repo, branch):
     """Say that the branch is one of ours. git's settings are locked while a command of a bot on Claude Code runs in the
     repo, and then a file of our own says it. Returns what git said, if the mark could not be made."""
+    dropped(sw, repo, branch).unlink(missing_ok=True)
     r = sw.sh(["git", "config", f"branch.{branch}.{MARK}", "true"], cwd=repo)
     if r.returncode and "could not lock config" in r.stderr:
         note(sw, repo, branch).parent.mkdir(exist_ok=True)
@@ -190,7 +198,36 @@ def drop_branch(sw, p, branch, tip):
     if tip and ours(sw, p["repo"], branch) and tip_of(sw, p, branch) == tip:
         sw.git(p["repo"], "branch", "-D", branch)  # git refuses if someone has it checked out
         if not tip_of(sw, p, branch):
-            note(sw, p["repo"], branch).unlink(missing_ok=True)
+            unmark(sw, p["repo"], branch)
+
+
+def unmark(sw, repo, branch):
+    """Take the mark of a branch that is gone, so that a later branch of a person with its name is not taken for ours.
+    git's settings may be locked just now, and then a later pass tries again."""
+    r = sw.sh(["git", "config", "--unset-all", f"branch.{branch}.{MARK}"], cwd=repo)
+    gone = dropped(sw, repo, branch)
+    if r.returncode in (0, 5):  # 5: there was none
+        gone.unlink(missing_ok=True)
+        note(sw, repo, branch).unlink(missing_ok=True)
+    else:
+        gone.parent.mkdir(exist_ok=True)
+        sw.save(gone, [str(repo), branch])
+
+
+def unmark_dropped(sw):
+    for f in (sw.ROOT / "marks").glob("*.gone"):
+        repo, branch = sw.load(f, ["", ""])
+        if Path(repo).expanduser().is_dir():
+            unmark(sw, repo, branch)
+        else:
+            f.unlink()
+
+
+def unsee(sw, q, i):
+    """With the folder and the branch of an item, what a bot did there is gone, and so the note that one worked there."""
+    wt = folder(q, i)
+    if not wt.exists() and not tip_of(sw, q, branch_of(q, i)):
+        sw.runners.seen_by_a_bot(sw, wt).unlink(missing_ok=True)
 
 
 def release(sw, st, p, pr, i, e):
@@ -238,6 +275,7 @@ def release(sw, st, p, pr, i, e):
             drop_remote(sw, q, e, branch)
         elif tip:
             e.setdefault("tips", {})[q.get("repo_name", "")] = tip
+        unsee(sw, q, i)
     for card in dict.fromkeys([*e.get("cards", []), *([e["card"]] if e.get("card") else [])]):
         end_card(sw, p["board"], card)
     if trouble:
@@ -257,6 +295,7 @@ def forget(sw, p, pr, i, e):
     """The last traces, some time later. The run record used by `swarm score` stays."""
     for q in places(p):
         drop_branch(sw, q, branch_of(q, i), e.get("tips", {}).get(q.get("repo_name", "")))
+        unsee(sw, q, i)
     jobs = sw.ROOT / "jobs"
     for kind in ("prepare", "verify", "publish", "merge"):
         for end in ("json", "log"):
@@ -267,7 +306,7 @@ def forget(sw, p, pr, i, e):
     for f in jobs.glob("swarm-*.md"):
         if re.fullmatch(slug + r"-\d+-(build|review|pr-review|check2?)-\d+", f.stem):
             f.unlink()
-    shutil.rmtree(jobs / "ui" / f"{pr}-{i}", ignore_errors=True)
+    sw.frontend.clear(jobs / "ui" / f"{pr}-{i}")
     sw.runners.remove(sw, e.get("cards", []))
 
 
@@ -307,6 +346,8 @@ def idle_audits(sw, st):
 
 def due(sw, st, now):
     day = time.strftime("%Y-%m-%d", time.localtime(now))
+    if any((sw.ROOT / "marks").glob("*.gone")):
+        return True
     return st["seen"].get("swept") != day or any(True for _ in todo(sw, st, now)) or bool(idle_audits(sw, st))
 
 
@@ -347,6 +388,7 @@ def sweep(sw, st, now=None, only=""):
                 st["digest"].append(f"🧹 {pr}: could not clean up after {i}: {str(x)[:160]}")
     if only:
         return
+    unmark_dropped(sw)
     for p, wt in idle_audits(sw, st):
         try:
             stop_processes(sw, wt)
@@ -362,6 +404,9 @@ def sweep(sw, st, now=None, only=""):
 def daily(sw, projs, now):
     for board in {*(p["board"] for p in projs.values()), "swarm-security", "swarm-exam"}:
         sw.sh(["hermes", "kanban", "--board", board, "gc"])  # its old logs and events
+    for f in (sw.ROOT / "submodules").glob("*"):  # what was found in a commit of `main`. Asked again if still needed
+        if now - f.stat().st_mtime > 30 * DAY:
+            f.unlink(missing_ok=True)
     for f in (sw.ROOT / "jobs").glob("*"):  # cards and logs of planning and audits
         if f.suffix in (".md", ".log") and now - f.stat().st_mtime > 30 * DAY:
             f.unlink(missing_ok=True)

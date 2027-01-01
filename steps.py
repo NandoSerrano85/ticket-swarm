@@ -4,6 +4,7 @@ import contextlib
 import json
 import re
 import time
+from pathlib import Path
 
 import cleanup
 import container
@@ -16,6 +17,9 @@ import security
 def check_change(sw, p, it, wt):
     """Path checks: judge the diff itself, never the builder's own account of it."""
     base = f"origin/{p.get('main', 'main')}"
+    hidden = shallowed(sw, wt, base)
+    if hidden:
+        return hidden, []
     if sw.git(wt, "status", "--porcelain").stdout.strip():
         return "uncommitted files were left in the worktree", []
     rows = [
@@ -37,6 +41,26 @@ def check_change(sw, p, it, wt):
     if locked:
         return "changed protected files: " + ", ".join(locked[:5]), files
     return "", files
+
+
+def shallowed(sw, wt, base):
+    """Why the history of the change cannot be read whole, or nothing. git takes a commit that the `shallow` file names
+    to have no parents, so what was done before it does not show. A clone that is shallow names only commits of the
+    remote there."""
+    try:
+        f = Path(wt, sw.git(wt, "rev-parse", "--git-path", "shallow").stdout.strip())
+        named = set(f.read_text(errors="replace").split()) if f.is_file() else set()
+    except OSError:
+        named = set()
+    if not named:
+        return ""
+    hit = sorted(named & set(sw.git(wt, "rev-list", f"{base}..HEAD").stdout.split()))
+    if not hit:
+        return ""
+    return (
+        f"git's `shallow` file in the repo names a commit of this change ({hit[0][:10]}), which hides the work before it. "
+        f"Take that line out of {f}"
+    )
 
 
 def shorten(text, n=3000):
@@ -230,6 +254,7 @@ def do_verify(sw, project, i):
     inside.close(wt)
     container.begin(sw, p, wt)
     spoilt = sw.runners.nested(sw, wt) or inside.take(sw, p, wt)
+    frontend.clear(frontend.shots(sw, project, i))  # what the builder left there, before anyone reads it
     sha, t0 = sw.git(wt, "rev-parse", "HEAD").stdout.strip(), time.time()
     ready = sw.ROOT / "jobs" / f"{project}-{i}-prepare.json"
     if p.get("setup") and not sw.load(ready, {"ok": True})["ok"]:  # main changed under finished work
@@ -399,6 +424,9 @@ def do_publish(sw, project, i):
                     "waits": needs(sw, r),
                 },
             )
+    why = sw.runners.gate(sw, wt)
+    if why:
+        return sw.save(out, {"ok": False, "why": why, "tail": "", "infra": True, "keep": True, "unpushed": True})
     # the repo's own pre-push gate runs here and is never skipped
     r = sw.sh(["git", "push", "-u", "origin", branch], cwd=wt, timeout=sw.PUBLISH_TIMEOUT)
     if r.returncode:
@@ -612,6 +640,9 @@ def do_merge(sw, project, i):
     main, sha, url = f"origin/{p.get('main', 'main')}", pub["sha"], pub["url"]
     no = lambda why, tail="", **k: sw.save(out, {"ok": False, "why": why, "tail": security.redact(tail)[-6000:], **k})  # noqa: E731
     if p.get("local"):
+        why = sw.runners.gate(sw, wt)
+        if why:
+            return no(why, infra=True, keep=True, unpushed=True)
         r = sw.git(
             wt, "push", "-q", "origin", f"{sha}:refs/heads/{p.get('main', 'main')}"
         )  # refused unless it moves main straight forward
@@ -620,6 +651,8 @@ def do_merge(sw, project, i):
         cleanup.stop_processes(sw, wt)
         sw.sh(["git", "worktree", "remove", "--force", str(wt)], cwd=p["repo"], timeout=300)
         sw.sh(["git", "branch", "-D", branch], cwd=p["repo"])
+        if not cleanup.tip_of(sw, p, branch):
+            cleanup.unmark(sw, p["repo"], branch)
         return sw.save(out, {"ok": True, "url": sha[:10], "broken": ""})
     # GitHub lists some checks late, and an empty list holds up nothing. This step used to start up to two minutes after the
     # publish step had ended. Now it starts at once, so it waits as long as that ever took.

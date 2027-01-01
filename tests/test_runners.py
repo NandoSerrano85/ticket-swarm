@@ -4,6 +4,9 @@ import contextlib
 import io
 import json
 import os
+import re
+import secrets
+import shlex
 import shutil
 import signal
 import subprocess
@@ -112,6 +115,24 @@ time.sleep(do.get("linger", 0))
 
 BUILD = {"commit": "app/x/new.txt"}
 PASS = {"summary": "VERDICT: PASS, I tried it"}
+
+
+def shut(deny, file):
+    """Whether one of the `Read` rules closes this file, read as `.gitignore` patterns are: a pattern that matches a folder
+    closes what is in it, and letters of both cases are alike."""
+    parts = str(file).split("/")[1:]
+    for rule in (x.removeprefix("Read(/").removesuffix(")") for x in deny):
+        want = rule.removesuffix("/**").split("/")[1:]
+        if len(want) > len(parts):
+            continue
+        for w, part in zip(want, parts):
+            found = re.findall(r"\[(?:\\.|[^\]\\])*\]|\?\*|\*|[^\[*?]+", w)
+            regex = "".join(x if x[0] == "[" else {"?*": ".+", "*": ".*"}.get(x, re.escape(x)) for x in found)
+            if not re.fullmatch(regex, part, re.I | re.A):  # as JavaScript does without its `u` flag
+                break
+        else:
+            return True
+    return False
 
 
 def alive(pid):
@@ -531,7 +552,7 @@ class Called(Base):
         ):
             self.assertIn(f"Read(/{f})", g["permissions"]["deny"])
             self.assertIn(str(f), g["sandbox"]["filesystem"]["denyRead"])
-        self.assertIn(f"Read(/{self.d / '.claude/.credentials.json'})", g["permissions"]["deny"])
+        self.assertTrue(shut(g["permissions"]["deny"], self.d / ".claude/.credentials.json"))
         self.assertIn(str(self.d / ".claude"), g["sandbox"]["filesystem"]["denyRead"])
         for f in (self.d / "profiles", self.s.ROOT / "evals"):
             self.assertIn(f"Read(/{f}/**)", g["permissions"]["deny"])
@@ -739,7 +760,9 @@ class Refs(Base):
 
     def test_the_index_of_the_owner_and_commondir_are_denied(self):
         self.assertFalse((self.repo / ".git/commondir").exists())
-        denied = self.denied()
+        self.started()  # the files that are made for it are there while a bot works
+        argv = self.calls()[-1]["argv"]
+        denied = json.loads(argv[argv.index("--settings") + 1])["sandbox"]["filesystem"]["denyWrite"]
         for f in self.pinned("index", "commondir", "info/attributes", "info/exclude"):
             self.assertIn(f, denied)
         # git takes the folder itself for its common folder, as without the file
@@ -1134,12 +1157,41 @@ class Review1(Base):
         g = json.loads(argv[argv.index("--settings") + 1])
         self.assertIn(str(config), g["sandbox"]["filesystem"]["denyRead"])  # all of it for commands
         deny = g["permissions"]["deny"]
-        for f in (".claude.json", "history.jsonl", ".credentials.json"):
-            self.assertIn(f"Read(/{config / f})", deny)
-        for d in ("projects/other", "todos"):
-            self.assertIn(f"Read(/{config / d}/**)", deny)
+        # also what is not there yet: a copy of the settings, and the chats of a folder that the owner opens later
+        late = ("backups/.claude.json.backup.1", "projects/-a-new-one/chat.jsonl", f"projects/{own}x/t", "new", ".x/y")
+        late += (f"projects/{own[:-1]}/t", f"projects/{own[:5]}/t", f"projects/x{own[1:]}/t", "projects.bak", "[p]/y")
+        for f in (".claude.json", "history.jsonl", ".credentials.json", "projects/other/chat.jsonl", "todos/a", *late):
+            self.assertTrue(shut(deny, config / f), f)
         # Claude Code puts a long output of a command here and tells the bot to read it
-        self.assertFalse([x for x in deny if own in x or x in (f"Read(/{config}/**)", f"Read(/{config}/projects/**)")])
+        for f in (f"projects/{own}/a-session/tool-results/t.txt", f"projects/{own}/x"):
+            self.assertFalse(shut(deny, config / f), f)
+
+    def test_the_patterns_shut_out_every_other_name(self):
+        others = self.s.runners.others
+        for own in ("a", "abc", "-a-B9-z", "Z0", "-var-tmp-repo--worktrees-swarm-x"):
+            with self.subTest(own):
+                deny = [f"Read(//c/{x})" for x in others(own, True)]
+                self.assertFalse(shut(deny, f"/c/{own}"))
+                self.assertFalse(shut(deny, f"/c/{own}/t.txt"))
+                near = [own + "x", own + "-", own[:-1] + "!", "x" + own, ".x", "~", "[", "]", "^", "é", "a b", "{"]
+                near += [
+                    own[:i] + c + own[i + 1 :]
+                    for i, x in enumerate(own)
+                    for c in "-09aAzZ.!^_["
+                    if c.lower() != x.lower()
+                ]
+                near += [own[:i] for i in range(1, len(own))]
+                for name in near:
+                    self.assertTrue(shut(deny, f"/c/{name}/chat"), name)
+
+    def test_a_path_that_is_too_long_for_a_folder_name_is_cut_as_claude_code_cuts_it(self):
+        wt = "/x/" + "a" * 300
+        deny = self.s.runners.Claude.unreadable(self.s, wt)
+        config = self.s.runners.Claude.config(self.s)[0]
+        own = "-x-" + "a" * 197
+        self.assertFalse(shut(deny, f"{config}/projects/{own}-1a2b3c/t.txt"))
+        for other in (own, own + "a", own[:-1] + "-1a2b3c"):
+            self.assertTrue(shut(deny, f"{config}/projects/{other}/t.txt"), other)
 
     def test_the_bot_hears_that_a_server_lives_as_long_as_its_command(self):
         self.item("x")
@@ -1204,17 +1256,15 @@ class Review1(Base):
         said = self.go(3)
         self.assertEqual(len([x for x in said if "was not found" in x]), 1, said)
 
-    def test_a_config_folder_with_very_many_projects_still_starts_a_bot(self):
-        config = self.d / "cfg"
+    def test_long_settings_go_to_a_file(self):
+        config = self.d / ("c" * 150) / ("d" * 150)  # Linux refuses a single argument over 128 KB
         self.s.ENV["CLAUDE_CONFIG_DIR"] = self.s.CLEAN_ENV["CLAUDE_CONFIG_DIR"] = str(config)
-        for n in range(1500):
-            (config / "projects" / f"-home-somebody-a-project-with-a-long-name-{n}").mkdir(parents=True)
         self.item("x")
         self.go()
         self.assertTrue(self.calls(), self.logs())
         argv = self.calls()[0]["argv"]
         g = json.loads(Path(argv[argv.index("--settings") + 1]).read_text())
-        self.assertGreater(len(g["permissions"]["deny"]), 1500)
+        self.assertTrue(shut(g["permissions"]["deny"], config / "history.jsonl"))
 
     def test_each_card_has_a_temporary_folder_of_its_own_that_goes_with_it(self):
         self.item("x", size="M")
@@ -1228,18 +1278,40 @@ class Review1(Base):
             self.assertNotEqual(folder, self.s.ENV.get("TMPDIR"))
 
     def test_a_temporary_folder_that_somebody_else_made_is_not_used(self):
-        real = self.s.runners.temporary
-        self.item("x")
-        wt, _ = self.s.worktree(self.s.projects()["p"], "x")
-        card = self.s.make_card(self.s.projects()["p"], "t", "body", "builder", wt, "k")
-        there = Path(real(card))
+        card = f"run-{secrets.token_hex(6)}"  # the folder is in `/tmp`, which all runs of these tests share
+        there = Path(self.s.runners.temporary(card))
         there.symlink_to(self.d)
         self.addCleanup(there.unlink, True)
-        self.st["items"]["p/x"].update(state="building", card=card, attempt=1)
-        self.step()
-        self.settle()
-        self.assertEqual(self.calls(), [])
+        with unittest.mock.patch("os.getuid", return_value=os.getuid() + 1), self.assertRaises(OSError):
+            self.s.runners.make_temporary(card)
         self.assertTrue(there.is_symlink())
+
+    def test_what_is_in_place_of_a_temporary_folder_of_ours_is_made_new(self):
+        victim = self.d / "victim"
+        victim.mkdir()
+        (victim / "kept").write_text("mine")
+        card = f"run-{secrets.token_hex(6)}"  # the folder is in `/tmp`, which all runs of these tests share
+        there = Path(self.s.runners.temporary(card))
+        self.addCleanup(shutil.rmtree, there, True)
+        for how in ("a link", "a folder with links in it"):
+            with self.subTest(how):
+                if how == "a link":
+                    there.symlink_to(victim)
+                else:
+                    shutil.rmtree(there)
+                    (there / "deep").mkdir(parents=True)
+                    (there / "deep/way").symlink_to(victim)
+                    (there / "deep").chmod(0)
+                self.s.runners.make_temporary(card)
+                self.assertFalse(there.is_symlink())
+                self.assertEqual(list(there.iterdir()), [])
+                self.assertEqual([f.read_text() for f in victim.iterdir()], ["mine"])
+        self.s.runners.drop_temporary(card)
+        self.assertFalse(os.path.lexists(there))
+        there.symlink_to(victim)
+        self.s.runners.drop_temporary(card)
+        self.assertFalse(os.path.lexists(there))
+        self.assertEqual([f.read_text() for f in victim.iterdir()], ["mine"])
 
 
 class Locked(Base):
@@ -1258,6 +1330,97 @@ class Locked(Base):
         self.s.cleanup.drop_folder(self.s, p, wt)
         self.s.cleanup.drop_branch(self.s, p, branch, self.s.cleanup.tip_of(self.s, p, branch))
         self.assertFalse(self.s.cleanup.ours(self.s, self.repo, branch))
+
+    def marked(self, branch):
+        return subprocess.run(
+            ["git", "config", f"branch.{branch}.ticketswarm"], cwd=self.repo, capture_output=True, text=True
+        ).stdout.strip()
+
+    def dropped_while_locked(self):
+        p = self.s.projects()["p"]
+        wt, branch = self.s.worktree(p, "x")
+        self.s.cleanup.drop_folder(self.s, p, wt)
+        self.assertEqual(self.marked(branch), "true")
+        (self.repo / ".git/config.lock").write_text("")
+        tip = self.s.cleanup.tip_of(self.s, p, branch)
+        self.s.cleanup.drop_branch(self.s, p, branch, tip)
+        self.assertEqual((self.s.cleanup.tip_of(self.s, p, branch), self.marked(branch)), ("", "true"))
+        return p, branch
+
+    def test_the_mark_of_a_branch_that_went_while_locked_goes_later(self):
+        p, branch = self.dropped_while_locked()
+        self.assertFalse(self.s.cleanup.ours(self.s, self.repo, branch))  # a person's next one is theirs
+        self.assertTrue(self.s.cleanup.due(self.s, self.st, time.time()))
+        self.s.cleanup.sweep(self.s, self.st)  # still locked
+        (self.repo / ".git/config.lock").unlink()
+        self.assertTrue(self.s.cleanup.due(self.s, self.st, time.time()))
+        self.s.cleanup.sweep(self.s, self.st)
+        self.assertEqual(self.marked(branch), "")
+        self.assertFalse(self.s.cleanup.due(self.s, self.st, time.time()))
+
+    def test_a_new_branch_of_ours_with_that_name_keeps_its_mark(self):
+        p, branch = self.dropped_while_locked()
+        (self.repo / ".git/config.lock").unlink()
+        self.assertEqual(self.s.worktree(p, "x")[1], branch)
+        self.s.cleanup.sweep(self.s, self.st)
+        self.assertEqual(self.marked(branch), "true")
+        self.assertTrue(self.s.cleanup.ours(self.s, self.repo, branch))
+
+
+class Seen(Base):
+    """The note that a bot with a sandbox has worked in a folder lasts as long as the branch that holds its work."""
+
+    def built(self):
+        self.item("x", size="M", proof="true")
+        self.go(5)
+        self.assertEqual(self.state("x"), "pr", self.logs())
+        wt = self.repo / ".worktrees/swarm-x"
+        note = self.s.runners.seen_by_a_bot(self.s, wt)
+        self.assertTrue(note.exists())
+        return wt, note
+
+    def release(self, state, head=""):
+        e = {**self.e(), "state": state, "head": head}
+        p = self.s.projects()["p"]
+        self.s.cleanup.release(self.s, self.st, p, "p", "x", e)
+        return p, e
+
+    def test_it_stays_with_a_branch_that_stays(self):
+        _, note = self.built()
+        self.release("set aside")
+        self.assertTrue(note.exists())
+
+    def test_it_goes_with_the_branch_of_merged_work(self):
+        wt, note = self.built()
+        head = self.s.git(wt, "rev-parse", "HEAD").stdout.strip()
+        self.release("merged", head)
+        self.assertFalse(note.exists())
+
+    def test_it_goes_when_the_branch_is_forgotten(self):
+        _, note = self.built()
+        p, e = self.release("set aside")
+        self.s.cleanup.forget(self.s, p, "p", "x", e)
+        self.assertFalse(note.exists())
+
+    def test_it_stays_when_a_person_has_added_to_the_branch(self):
+        wt, note = self.built()
+        p, e = self.release("set aside")
+        tip = self.s.git(
+            self.repo,
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "user.name=t",
+            "commit-tree",
+            "-p",
+            "x-s1",
+            "-m",
+            "mine",
+            "x-s1^{tree}",
+        ).stdout.strip()
+        self.s.git(self.repo, "update-ref", "refs/heads/x-s1", tip)
+        self.s.cleanup.forget(self.s, p, "p", "x", e)
+        self.assertTrue(note.exists())
 
 
 HOOKS = ("pre-push", "post-checkout", "post-merge", "reference-transaction")
@@ -1298,7 +1461,14 @@ class Hooks(Base):
             r = self.s.git(wt, *c)
             self.assertEqual(r.returncode, 0, (c, r.stderr))
 
+    def setting(self, where):
+        c = ["core.hooksPath", where] if where else ["--unset", "core.hooksPath"]
+        subprocess.run(["git", "config", *c], cwd=self.repo, check=True)
+
     def folder(self, sandboxed):
+        """The folder of an item in which a bot has worked. The setting is made while it works, as `npm ci` makes it in a
+        repo with husky."""
+        self.setting(None)
         self.set(runners=self.RUNNERS if sandboxed else {})
         self.item("x")
         wt, branch = self.s.worktree(self.s.projects()["p"], "x")
@@ -1309,8 +1479,88 @@ class Hooks(Base):
         if sandboxed:
             self.go()
             self.assertTrue(self.calls())
+        self.setting(".husky")
         self.forget()
         return wt
+
+    def why_not(self):
+        return self.s.runners.not_ready(self.s, self.s.projects()["p"])
+
+    def test_a_repo_with_hooks_that_a_bot_could_write_gets_no_bot(self):
+        (self.repo / ".git/objects/hooks").mkdir()
+        inside = self.repo / ".worktrees/swarm-other/hooks"  # the folder of another item
+        for where in (".husky", "hooks", str(self.repo / ".git/objects/hooks"), str(inside), ".git/../.husky"):
+            with self.subTest(where):
+                self.setting(where)
+                why = self.why_not()
+                for said in ("hooks", "Hermes", '"sandbox": false'):
+                    self.assertIn(said, why)
+        self.setting(".husky")
+        self.item("x", size="M")
+        said = self.go(3)
+        self.assertEqual((self.calls(), self.state("x")), ([], "approved"), self.logs())  # nothing new starts
+        self.assertIn("hooks", "".join(said))
+
+    def test_a_card_that_waits_is_not_started(self):
+        self.setting(None)
+        self.item("x")
+        with unittest.mock.patch.object(self.s.runners, "start"):  # handed out, and not yet started
+            self.tick()
+        self.setting(".husky")
+        self.go(3)
+        self.assertEqual((self.calls(), self.state("x"), self.cards_of_ours()[0]["runs"]), ([], "building", []))
+
+    def test_hooks_out_of_reach_of_a_bot_stop_nothing(self):
+        (self.repo / ".git/hooks").mkdir(exist_ok=True)
+        for where in (None, str(self.repo / ".git/hooks"), str(self.repo / ".husky"), os.devnull, str(self.d / "own")):
+            with self.subTest(where):
+                if where or self.s.git(self.repo, "config", "core.hooksPath").stdout:
+                    self.setting(where)
+                self.assertEqual(self.why_not(), "")
+
+    def test_without_the_sandbox_such_a_repo_has_its_bot(self):
+        self.set(runners={"builder": {"use": "claude", "sandbox": False}})
+        self.assertEqual(self.why_not(), "")
+        self.item("x")
+        self.go()
+        self.assertEqual(len(self.calls()), 1, self.logs())
+
+    def publishes(self, **project):
+        """One item, whose repo gets such a setting while its builder works."""
+        self.setting(None)
+        self.set(runners={"builder": "claude"}, **project)
+        self.item("x", proof="true")
+        self.tick()
+        self.settle()
+        self.setting(".husky")
+        self.forget()
+        return self.go(6)
+
+    def pushed(self):
+        return subprocess.run(["git", "ls-remote", "origin"], cwd=self.repo, capture_output=True, text=True).stdout
+
+    def test_work_is_never_pushed_past_the_gate(self):
+        before = self.pushed()
+        said = self.publishes()
+        job = self.s.load(self.s.ROOT / "jobs/p-x-publish.json", {})
+        self.assertEqual((job.get("ok"), self.pushed()), (False, before), self.logs())
+        self.assertIn("hooks", job["why"])
+        self.assertIn("hooks", "".join(said))
+        self.assertNotIn("could not test", "".join(said))
+        self.assertNotIn("pre-push", self.ran())
+        self.assertEqual(len(self.calls()), 1)  # no bot is sent back for it
+        self.assertNotEqual(self.state("x"), "pr")
+
+    def test_work_of_a_local_project_is_not_merged_past_the_gate(self):
+        self.publishes()  # writes the jobs that `do_merge` reads
+        before = self.pushed()
+        sha = self.s.git(self.repo / ".worktrees/swarm-x", "rev-parse", "HEAD").stdout.strip()
+        self.set(local=True)
+        self.s.save(self.s.ROOT / "jobs/p-x-publish.json", {"ok": True, "sha": sha, "url": "branch x"})
+        self.s.do_merge("p", "x")
+        job = self.s.load(self.s.ROOT / "jobs/p-x-merge.json", {})
+        self.assertEqual((job.get("ok"), self.pushed()), (False, before), job)
+        self.assertIn("hooks", job["why"])
 
     def test_a_hook_that_a_bot_could_change_is_not_run(self):
         self.use(self.folder(sandboxed=True))
@@ -1320,20 +1570,13 @@ class Hooks(Base):
         self.use(self.folder(sandboxed=False))
         self.assertEqual(self.ran(), sorted(HOOKS))
 
-    def test_a_push_of_checked_work_runs_no_hook_of_the_bot(self):
-        self.item("x", size="M", proof="true")
-        self.go(5)
-        self.assertEqual(self.state("x"), "pr", self.logs())
-        self.assertNotIn("pre-push", self.ran())
-
     def test_hooks_that_a_bot_cannot_write_still_run(self):
         shutil.copytree(self.repo / ".husky", self.repo / ".git/hooks", dirs_exist_ok=True)
         wt = self.folder(sandboxed=True)
         own = str(self.repo / ".git/hooks")  # git's own folder, which the sandbox closes: named, and without a setting
         for n, where in enumerate((str(self.repo / ".husky"), own, None)):
             with self.subTest(where):
-                c = ["core.hooksPath", where] if where else ["--unset", "core.hooksPath"]
-                subprocess.run(["git", "config", *c], cwd=self.repo, check=True)
+                self.setting(where)
                 self.forget()
                 self.s.git(wt, "push", "-q", "origin", f"HEAD:refs/heads/t{n}")
                 self.assertIn("pre-push", self.ran())
@@ -1467,6 +1710,525 @@ class Missed(Base):
         with unittest.mock.patch.object(self.s.cleanup, "processes", return_value=table):
             with unittest.mock.patch.object(self.s.cleanup, "left_behind", return_value=[]):
                 self.assertEqual(sorted(self.s.runners.leftovers(self.s, card, self.repo)), [10, 13])
+
+
+class Shots(Base):
+    """A bot may write in the folder of its screenshots. Code that uses the folder later makes it new first, so that
+    nothing that a bot left in it can lead anywhere."""
+
+    def setUp(self):
+        super().setUp()
+        self.victim = self.d / "victim"
+        (self.victim / "sub").mkdir(parents=True)
+        for f in ("report.json", "kept", "sub/kept"):
+            (self.victim / f).write_text("mine")
+        self.out = self.s.frontend.shots(self.s, "p", "x")
+        self.before = self.s.sh
+
+        def sh(cmd, cwd=None, timeout=120):
+            if not isinstance(cmd, str) or not cmd.startswith("UI_CHECK="):
+                return self.before(cmd, cwd, timeout)
+            cfg = json.loads(shlex.split(cmd)[0].split("=", 1)[1])
+            out = Path(cfg["out"])  # as the browser check does: it makes the folder and writes into it
+            out.mkdir(parents=True, exist_ok=True)
+            for f in ("report.json", "home-phone.png"):
+                (out / f).write_text("new")
+            return subprocess.CompletedProcess(cmd, 0, "fine", "")
+
+        self.s.sh = sh
+
+    def plant(self):
+        """What a bot can leave: links for the names that the check writes, and for the folder of `before`."""
+        self.out.mkdir(parents=True)
+        (self.out / "report.json").symlink_to(self.victim / "kept")
+        (self.out / "home-phone.png").symlink_to(self.victim / "sub/kept")
+        (self.out / "before").symlink_to(self.victim)
+        (self.out / "deep").mkdir()
+        (self.out / "deep/way").symlink_to(self.victim)
+        (self.out / "deep").chmod(0o000)  # and a folder that it has shut
+
+    def whole(self):
+        found = {str(f.relative_to(self.victim)): f.read_text() for f in self.victim.rglob("*") if f.is_file()}
+        self.assertEqual(found, {"report.json": "mine", "kept": "mine", "sub/kept": "mine"})
+        self.assertEqual(sorted(x.name for x in self.victim.iterdir()), ["kept", "report.json", "sub"])
+
+    def check(self, **frontend):
+        p = {"frontend": {"url": "http://127.0.0.1:9/", **frontend}, "repo_name": "app"}
+        it = {"pages": [], "area": ["app/x/"]}
+        return self.s.frontend.verify(self.s, p, "p", "x", it, self.repo, None, [])
+
+    def no_links(self):
+        self.assertFalse(self.out.is_symlink())
+        self.assertEqual([f for f in self.out.rglob("*") if f.is_symlink()], [])
+
+    def test_links_in_the_folder_lead_nowhere(self):
+        self.plant()
+        self.assertEqual(self.check()[0], "")
+        self.whole()
+        self.no_links()
+        self.assertEqual((self.out / "home-phone.png").read_text(), "new")
+
+    def test_the_check_by_hand_does_the_same(self):
+        self.plant()
+        p = {"frontend": {"url": "http://127.0.0.1:9/"}}
+        self.s.frontend.run(self.s, p, "p", "x", {}, self.repo, self.out / "before")
+        self.whole()
+        self.assertFalse((self.out / "before").is_symlink())
+
+    def test_a_folder_that_is_a_link_is_not_followed(self):
+        for how in ("verify", "switched off", "run"):
+            with self.subTest(how):
+                self.out.parent.mkdir(parents=True, exist_ok=True)
+                self.out.symlink_to(self.victim)
+                if how == "switched off":
+                    off = self.s.ROOT / "jobs/ui/p-app-off.json"
+                    self.s.save(off, {"until": time.time() + 99, "why": "w"})
+                    self.check(auto=True)
+                elif how == "verify":
+                    self.check()
+                else:
+                    self.s.frontend.run(self.s, {"frontend": {"url": "http://x"}}, "p", "x", {}, self.repo)
+                self.whole()
+                self.assertFalse(self.out.is_symlink())
+                shutil.rmtree(self.out, ignore_errors=True)
+
+    def test_a_bot_gets_a_folder_that_is_new(self):
+        self.out.parent.mkdir(parents=True)
+        self.out.symlink_to(self.victim)
+        self.plan({})
+        self.item("x")
+        self.go()
+        self.whole()
+        self.assertTrue(self.out.is_dir())
+        self.assertFalse(self.out.is_symlink())
+
+    def test_the_checks_of_an_item_without_screens_take_the_folder_away(self):
+        self.item("x", size="M", proof="test -f app/x/new.txt")
+        self.tick()
+        self.settle()
+        shutil.rmtree(self.out, ignore_errors=True)
+        self.plant()
+        self.go(4)
+        self.assertEqual(self.state("x"), "pr", self.logs())
+        self.whole()
+        self.assertFalse(os.path.lexists(self.out))
+
+    def test_cleaning_up_takes_a_link_away(self):
+        self.out.parent.mkdir(parents=True)
+        self.out.symlink_to(self.victim)
+        self.s.cleanup.forget(self.s, self.s.projects()["p"], "p", "x", {"cards": []})
+        self.whole()
+        self.assertFalse(os.path.lexists(self.out))
+
+
+class Unreadable(Base):
+    """The file of a card cannot be read while its bot works."""
+
+    def spoil(self, card):
+        # once it has written down the last of what the bot has said so far, or it would write the card over this
+        self.until(lambda: self.cards_of_ours()[0]["runs"][-1]["usage"]["output_tokens"] == 7)
+        f = self.s.ROOT / "cards" / f"{card['id']}.json"
+        f.write_text("{not a card")
+        self.addCleanup(f.unlink, True)
+
+    def bot(self):
+        return self.calls()[0]["pid"]
+
+    def test_the_program_that_watches_stops_its_bot(self):
+        card = self.started()
+        watcher = card["runs"][-1]["pid"]
+        self.spoil(card)  # and no pass of the scheduler comes
+        self.until(lambda: not alive(self.bot()) and not self.s.alive(watcher), 30)
+
+    def test_one_bad_read_does_not_stop_it(self):
+        card = self.started(sleep=12)
+        f = self.s.ROOT / "cards" / f"{card['id']}.json"
+        self.until(lambda: self.cards_of_ours()[0]["runs"][-1]["usage"]["output_tokens"] == 7)
+        whole = f.read_text()
+        f.write_text("{not a card")
+        self.addCleanup(f.unlink, True)
+        time.sleep(2.5)  # it looks every two seconds
+        f.write_text(whole)
+        time.sleep(3)
+        self.assertTrue(alive(self.bot()), self.logs())
+
+    def test_a_pass_ends_everything_of_such_a_card_and_one_bot_works_at_a_time(self):
+        card = self.started(setsid=True)
+        child = int((self.fake / "setsid.pid").read_text())
+        os.kill(card["runs"][-1]["pid"], signal.SIGKILL)  # so only the scheduler can do it
+        self.spoil(card)
+        self.tick()
+        self.until(lambda: not alive(self.bot()) and not alive(child), 10)
+
+
+class History(Base):
+    """A bot's commands write in the git folder. Nothing that they put there may change what the swarm reads of a commit."""
+
+    def setUp(self):
+        super().setUp()
+        self.item("x")
+        self.wt, _ = self.s.worktree(self.s.projects()["p"], "x")
+        self.commit("deploy.sh")  # outside the item's area
+        self.bad = self.head()
+        self.commit("app/x/new.txt")
+
+    def git(self, *a, cwd=None):
+        who = ["-c", "user.email=t@t", "-c", "user.name=t"]
+        r = subprocess.run(["git", *who, *a], cwd=cwd or self.wt, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, (a, r.stderr))
+        return r.stdout.strip()
+
+    def commit(self, name):
+        f = self.wt / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("x")
+        self.git("add", name)
+        self.git("commit", "-qm", name)
+
+    def head(self):
+        return self.git("rev-parse", "HEAD")
+
+    def check(self):
+        p = self.s.projects()["p"]
+        return self.s.steps.check_change(self.s, p, self.s.items("p")["x"], self.wt)
+
+    def assert_seen(self):
+        why, files = self.check()
+        self.assertIn("outside the item's area: deploy.sh", why)
+        self.assertEqual(sorted(files), ["app/x/new.txt", "deploy.sh"])
+        log = self.s.git(self.wt, "log", "--format=", "--name-only", "origin/main..HEAD").stdout.split()
+        self.assertEqual(sorted(log), ["app/x/new.txt", "deploy.sh"])
+        # and so for a proof and a check of the project, which are commands of their own
+        said = self.s.sh("git log --format= --name-only origin/main..HEAD", cwd=self.wt)
+        self.assertEqual((sorted(said.stdout.split()), said.stderr), (["app/x/new.txt", "deploy.sh"], ""))
+
+    def test_as_it_is(self):
+        self.assert_seen()
+
+    def test_a_replacement_hides_nothing(self):
+        real = self.head()
+        self.git("rm", "-q", "deploy.sh")  # so that `status` is clean for one who reads the replacement
+        tree = self.git("write-tree")
+        self.git("replace", real, self.git("commit-tree", tree, "-p", "origin/main", "-m", "clean"))
+        why, _ = self.check()  # the work tree is as the replacement says, so not as the real commit says
+        self.assertEqual(why, "uncommitted files were left in the worktree")
+        self.git("--no-replace-objects", "reset", "-q", "--hard")
+        self.assert_seen()
+
+    def test_a_graft_hides_nothing(self):
+        # the remote's `main` is said to come from the bad commit, so a change would be measured from there
+        grafts = self.repo / ".git/info/grafts"
+        grafts.write_text(f"{self.git('rev-parse', 'origin/main')} {self.bad}\n")
+        self.assert_seen()
+
+    def test_a_line_in_shallow_fails_the_attempt(self):
+        for commit in (self.bad, self.head()):
+            with self.subTest(commit):
+                (self.repo / ".git/shallow").write_text(commit + "\n")
+                why, files = self.check()
+                self.assertEqual(files, [])
+                for said in ("shallow", commit[:10]):
+                    self.assertIn(said, why)
+
+    def test_a_clone_that_is_shallow_is_checked_as_any_other(self):
+        origin = self.git("config", "remote.origin.url", cwd=self.repo)
+        for n in range(3):
+            self.git("commit", "-q", "--allow-empty", "-m", str(n), cwd=self.repo)
+        self.git("push", "-q", "origin", "main", cwd=self.repo)
+        clone = self.d / "clone"
+        self.git("clone", "-q", "--depth", "1", Path(os.path.join(self.repo, origin)).resolve().as_uri(), str(clone))
+        self.assertTrue((clone / ".git/shallow").read_text().strip())
+        self.wt = clone
+        self.git("checkout", "-q", "-b", "work")
+        self.commit("app/x/new.txt")
+        self.assertEqual(self.check(), ("", ["app/x/new.txt"]))
+
+
+class Made(Base):
+    """What is made in the git folder so that a sandbox can close it goes again once no bot with a sandbox works there."""
+
+    NAMES = ("commondir", "info/attributes", "info/exclude")
+
+    def setUp(self):
+        super().setUp()
+        for name in self.NAMES:
+            (self.repo / ".git" / name).unlink(missing_ok=True)
+
+    def there(self):
+        return [n for n in self.NAMES if (self.repo / ".git" / n).exists()]
+
+    def test_they_go_when_the_bot_has_ended(self):
+        self.started(sleep=3)
+        self.assertEqual(self.there(), list(self.NAMES))
+        self.settle()
+        self.assertEqual(self.there(), [], self.logs())
+        said = [
+            subprocess.run(["git", "rev-parse", a], cwd=self.repo, capture_output=True, text=True).stdout
+            for a in ("--git-dir", "--git-common-dir")
+        ]
+        self.assertEqual(said[0], said[1])
+
+    def test_they_stay_while_another_bot_works_in_the_repo(self):
+        self.started()
+        self.s.runners.unpin(self.s, "run-000000000000")  # as the program of another card does when it ends
+        self.assertEqual(self.there(), list(self.NAMES))
+
+    def test_what_was_there_or_has_been_written_to_stays(self):
+        (self.repo / ".git/info").mkdir(exist_ok=True)
+        (self.repo / ".git/info/exclude").write_text("")  # the owner's own, empty or not
+        self.started(sleep=3)
+        (self.repo / ".git/info/attributes").write_text("*.a text\n")
+        self.settle()
+        self.assertEqual(self.there(), ["info/attributes", "info/exclude"])
+
+    def test_after_a_crash_the_next_pass_takes_them_away(self):
+        card = self.started()
+        for enabled in (False, True):  # also while the swarm is paused
+            with self.subTest(enabled=enabled):
+                pid = card["runs"][-1]["pid"]
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGKILL)
+                    os.kill(self.calls()[0]["pid"], signal.SIGKILL)
+                self.until(lambda: not self.s.alive(pid) and not alive(self.calls()[0]["pid"]))
+                self.st["enabled"] = enabled
+                self.st["quota_until"] = time.time() + 99  # and nothing new starts
+                self.tick()
+                self.assertEqual(self.there(), [])
+
+    def test_a_card_that_never_started_leaves_none(self):
+        self.item("x")
+        with unittest.mock.patch.object(self.s.runners, "start"):
+            self.tick()
+        self.assertEqual(self.there(), list(self.NAMES))
+        self.st["quota_until"] = time.time() + 99
+        self.s.runners.step(self.s, self.st, time.time())
+        self.assertEqual(self.there(), [])
+
+
+class Stuck(Base):
+    """A card that waits and cannot start is never a silent wait."""
+
+    def handed_out(self):
+        self.item("x")
+        with unittest.mock.patch.object(self.s.runners, "start"):
+            self.tick()
+        return self.e()["card"]
+
+    def test_the_item_says_why_and_a_later_fault_is_told_again(self):
+        card = self.handed_out()
+        for fault in ("No space left on device", "Too many open files"):
+            with self.subTest(fault):
+                with unittest.mock.patch.object(self.s.runners, "start", side_effect=OSError(fault)):
+                    said = "".join(self.go(3))
+                    self.assertEqual(said.count(fault), 1, said)
+                    self.assertIn(fault, self.e()["why"])
+                self.s.runners.step(self.s, self.st, time.time())  # it starts now
+                self.settle()
+                self.assertEqual(self.e()["why"], "")
+                self.assertNotIn(f"{card}-broken", self.st["seen"])
+                c = self.s.load(self.s.ROOT / "cards" / f"{card}.json", {})
+                c.update(status="ready", runs=[])
+                self.s.save(self.s.ROOT / "cards" / f"{card}.json", c)
+
+    def test_a_card_whose_folder_is_gone_parks_the_item_and_the_retry_makes_it_new(self):
+        self.set(auto=True)
+        self.handed_out()
+        wt = self.repo / ".worktrees/swarm-x"
+        shutil.rmtree(wt)
+        self.tick()
+        self.assertEqual((self.state("x"), self.calls()), ("parked", []), self.logs())
+        self.assertIn("folder", self.e()["why"])
+        for _ in range(6):
+            self.go(now=time.time() + 7200)
+            if self.calls():
+                break
+        self.assertTrue(self.calls(), (self.e(), self.logs()))
+        self.assertTrue(wt.is_dir())
+
+
+class Review2(Base):
+    def handed_out(self):
+        self.item("x")
+        with unittest.mock.patch.object(self.s.runners, "start"):
+            self.tick()
+        return self.e()["card"]
+
+    def test_the_bot_of_a_watcher_that_died_is_stopped(self):
+        card = self.started()
+        watcher, bot = card["runs"][-1]["pid"], self.calls()[0]["pid"]
+        os.kill(watcher, signal.SIGKILL)
+        self.until(lambda: not self.s.alive(watcher))
+        self.assertTrue(alive(bot))
+        self.st["quota_until"] = time.time() + 99  # so that no other starts
+        self.tick()
+        self.until(lambda: not alive(bot), 10)
+
+    def test_what_a_pass_has_to_say_is_saved_before_any_bot_starts(self):
+        self.plan({"do": "blocked", "summary": "I NEED A PATH"})
+        self.item("x")
+        self.go()
+        kept = []
+
+        def step(sw, st, now):
+            kept.extend(json.loads((sw.ROOT / "state.json").read_text()).get("unsaid", []))
+            return []
+
+        with unittest.mock.patch.object(self.s.runners, "step", step):
+            said = self.go()
+        self.assertIn("I NEED A PATH", "".join(said))
+        self.assertIn("I NEED A PATH", "".join(kept))
+
+    def test_no_card_starts_while_the_settings_of_the_project_are_wrong(self):
+        self.handed_out()
+        self.set(container={"image": "x", "bots": True})
+        self.assertTrue(self.s.runners.wrong(self.s.projects()["p"]))
+        self.s.runners.step(self.s, self.st, time.time())
+        self.settle()
+        self.assertEqual((self.calls(), self.cards_of_ours()[0]["runs"]), ([], []))
+
+    def test_an_answer_counts_when_the_time_ends_after_it(self):
+        self.plan({"commit": "app/x/new.txt", "linger": 30})
+        card = self.handed_out()
+        f = self.s.ROOT / "cards" / f"{card}.json"
+        self.s.save(f, {**self.s.load(f, {}), "runtime": 3})  # shorter than it may stay on after its answer
+        self.s.runners.start(self.s, card)
+        self.settle()
+        c = self.s.load(f, {})
+        self.assertEqual((c["status"], c["runs"][-1]["outcome"]), ("done", "completed"), self.logs())
+
+    def test_a_bot_cannot_start_a_bot(self):
+        card = self.handed_out()
+        f = self.s.ROOT / "cards" / f"{card}.json"
+        run = {"outcome": None, "summary": "", "error": "", "started": 1, "ended": None, "claimed": False, "pid": 0}
+        self.s.save(f, {**self.s.load(f, {}), "status": "running", "runs": [run]})
+        os.environ["HERMES_KANBAN_TASK"] = "run-000000000000"
+        with self.assertRaises(SystemExit):
+            self.s.runners.supervise(self.s, card)
+        self.assertEqual((self.s.load(f, {})["runs"][-1]["claimed"], self.calls()), (False, []))
+
+    def test_a_ref_that_has_appeared_meanwhile_is_not_written_over(self):
+        main = self.repo / ".git/refs/heads/main"
+        self.s.git(self.repo, "branch", "other", "main")
+        main.write_text("ref: refs/heads/other\n")
+        self.s.runners.write_out(self.s, self.repo, "refs/heads/main", main)
+        self.assertEqual(main.read_text(), "ref: refs/heads/other\n")
+        self.assertFalse(Path(f"{main}.lock").exists())
+
+    def test_a_branch_that_cannot_be_marked_for_another_reason_says_so(self):
+        failed = subprocess.CompletedProcess(["git", "config", "x"], 3, "", "error: invalid key")
+        with unittest.mock.patch.object(self.s, "sh", return_value=failed):
+            self.assertIs(self.s.cleanup.mark(self.s, self.repo, "b"), failed)
+        self.assertFalse(self.s.cleanup.note(self.s, self.repo, "b").exists())
+
+
+class Small(Base):
+    def listings(self):
+        """How often the whole tree of a commit is listed while the block runs."""
+        real, seen = self.s.sh, []
+
+        def sh(cmd, cwd=None, timeout=120):
+            seen.extend([cmd] if "ls-tree" in cmd else [])
+            return real(cmd, cwd, timeout)
+
+        with unittest.mock.patch.object(self.s, "sh", sh):
+            yield seen
+
+    def test_the_tree_of_one_commit_of_main_is_listed_once(self):
+        p = self.s.projects()["p"]
+        with contextlib.contextmanager(self.listings)() as seen:
+            for _ in range(3):
+                self.assertEqual(self.s.runners.not_ready(self.s, p), "")
+            self.assertEqual(len(seen), 1)
+            link = f"160000,{'1' * 40},app/sub"
+            who = ["-c", "user.email=t@t", "-c", "user.name=t"]
+            for c in (["update-index", "--add", "--cacheinfo", link], ["commit", "-qm", "sub"], ["push", "-q"]):
+                subprocess.run(["git", *who, *c], cwd=self.repo, check=True, capture_output=True)
+            for _ in range(2):
+                self.assertIn("submodules", self.s.runners.not_ready(self.s, p))
+            self.assertEqual(len(seen), 2)
+
+    def test_a_folder_whose_index_git_cannot_read_says_what_to_do(self):
+        self.item("x")
+        self.go()
+        wt = self.repo / ".worktrees/swarm-x"
+        index = Path(self.s.git(wt, "rev-parse", "--path-format=absolute", "--git-path", "index").stdout.strip())
+        index.write_text("rubbish")
+        with self.assertRaises(RuntimeError) as x:
+            self.s.runners.nested(self.s, wt)
+        self.assertIn(f"Delete {wt} by hand", str(x.exception)[:160])
+
+
+class Folder(Base):
+    """The folder of an item is used by code after its bot. It has to be what git made there."""
+
+    def setUp(self):
+        super().setUp()
+        self.item("x")
+        self.go()
+        self.wt = self.repo / ".worktrees/swarm-x"
+        self.p = self.s.projects()["p"]
+        self.victim = self.d / "victim"
+        subprocess.run(["git", "init", "-q", str(self.victim)], check=True, capture_output=True)
+        (self.victim / "kept").write_text("mine")
+        who = ["-c", "user.email=t@t", "-c", "user.name=t"]
+        for c in (["add", "kept"], ["commit", "-qm", "k"], ["worktree", "add", "-q", str(self.d / "theirs")]):
+            subprocess.run(["git", *who, *c], cwd=self.victim, check=True, capture_output=True)
+
+    def refused(self):
+        with self.assertRaises(RuntimeError) as x:
+            self.s.runners.nested(self.s, self.wt)
+        return str(x.exception)
+
+    def made_new(self):
+        self.assertEqual(self.s.worktree(self.p, "x")[0], self.wt)
+        self.assertTrue((self.wt / ".git").is_file())
+        self.assertEqual((self.victim / "kept").read_text(), "mine")
+
+    def test_a_link_in_its_place_is_taken_away_and_not_followed(self):
+        for target in (self.victim, self.d / "nowhere"):
+            with self.subTest(target.name):
+                shutil.rmtree(self.wt)
+                self.wt.symlink_to(target)
+                with self.assertRaises(RuntimeError) as x:
+                    self.s.worktree(self.p, "x")
+                self.assertIn("link", str(x.exception))
+                self.assertFalse(os.path.lexists(self.wt))
+                self.made_new()
+
+    def test_a_dot_git_that_git_did_not_make_there_is_not_used(self):
+        dot = self.wt / ".git"
+        real = dot.read_text()
+        ran = self.d / "ran"
+        monitor = self.d / "monitor"
+        monitor.write_text(f"#!/bin/sh\ntouch '{ran}'\n")
+        monitor.chmod(0o755)
+        for how in ("a repo of its own", "nothing", "a link", "another git folder"):
+            with self.subTest(how):
+                if dot.is_dir() and not dot.is_symlink():
+                    shutil.rmtree(dot)
+                else:
+                    dot.unlink(missing_ok=True)
+                if how == "a repo of its own":
+                    subprocess.run(["git", "init", "-q", str(self.wt)], check=True, capture_output=True)
+                    subprocess.run(["git", "config", "core.fsmonitor", str(monitor)], cwd=self.wt, check=True)
+                elif how == "a link":
+                    (self.d / "dot").write_text(real)
+                    dot.symlink_to(self.d / "dot")
+                elif how == "another git folder":
+                    dot.write_text((self.d / "theirs/.git").read_text())  # a work tree of another repo
+                self.assertIn(f"Delete {self.wt} by hand", self.refused())
+                with self.assertRaises(RuntimeError):
+                    self.s.cleanup.release(self.s, self.st, self.p, "p", "x", {"state": "set aside"})
+                self.assertTrue(self.wt.is_dir())
+                self.assertFalse(ran.exists())
+        dot.unlink()
+        dot.write_text(real)
+        self.assertEqual(self.s.runners.nested(self.s, self.wt), "")
+
+    def test_the_folder_of_a_hermes_bot_is_not_asked(self):
+        self.s.runners.seen_by_a_bot(self.s, self.wt).unlink()
+        (self.wt / ".git").unlink()
+        self.assertEqual(self.s.runners.nested(self.s, self.wt), "")
 
 
 class Needs(unittest.TestCase):

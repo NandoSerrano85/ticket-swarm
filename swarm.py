@@ -97,6 +97,9 @@ DOCKER = re.compile(
 )
 LOGIN = re.compile(r"no usable login|LoggedOut|\b401\b|auth login", re.I)
 ENV = {**os.environ, "PATH": f"/opt/homebrew/bin:/usr/local/bin:{Path.home()}/.local/bin:" + os.environ.get("PATH", "")}
+# A bot can write in the git folder. There, a replacement ref or a line in `info/grafts` would change what the swarm reads of
+# a commit: its files and its parents. git reads neither with these. The second names a file that cannot be there.
+ENV.update(GIT_NO_REPLACE_OBJECTS="1", GIT_GRAFT_FILE="/dev/null/none")
 
 # Code written by a bot runs without any tokens or passwords from this machine's environment.
 CLEAN_ENV = {k: v for k, v in ENV.items() if not re.search(r"TOKEN|SECRET|PASSW|API_?KEY|PRIVATE|CREDENTIAL", k, re.I)}
@@ -517,7 +520,7 @@ def release_cards(st):
 def worktree(p, i):
     """A clean checkout from the latest main, made here so the base is never in doubt."""
     path, branch = Path(p["repo"]).expanduser() / ".worktrees" / f"swarm-{i}", p.get("branch", "{id}-s1").format(id=i)
-    if path.exists():
+    if path.exists() or path.is_symlink():
         runners.nested(sys.modules[__name__], path)  # before git looks at the folder
         steps.restore(sys.modules[__name__], path)
         return path, branch
@@ -1344,6 +1347,9 @@ def schedule(st, now, dry, woken):
                 if c is None or c["status"] == "archived":
                     park(pr, i, e, "its card was removed from the board", infra=True)
                     continue
+                if runners.lost_folder(sys.modules[__name__], e["card"]):  # the retry makes it new
+                    park(pr, i, e, "the folder of the item is gone, so its card cannot start", infra=True)
+                    continue
                 last = c["runs"][-1] if c["runs"] else {"outcome": None, "summary": "", "error": ""}
                 if woken and last.get("ended") and not wake.closed(sys.modules[__name__], e["card"], last["ended"]):
                     # Something else woke this pass. The watcher looks at this card again
@@ -1503,7 +1509,8 @@ def schedule(st, now, dry, woken):
                         e["recheck"] = kind == "verify" or bool(r.get("keep"))
                         if r.get("keep") and p.get("auto") and not st["seen"].get(f"{pr}-untested"):
                             st["seen"][f"{pr}-untested"] = True  # it may need the owner, and trying again takes hours
-                            said.append(f"⚠️ {pr}: I could not test {i}: {r['why'][:300]}. I try it again later.")
+                            what = f"{i} is not pushed" if r.get("unpushed") else f"I could not test {i}"
+                            said.append(f"⚠️ {pr}: {what}: {r['why'][:300]}. I try it again later.")
                         park(pr, i, e, r["why"], infra=True, log=True)
                     elif same:
                         park(pr, i, e, f"the second attempt changed nothing. {r['why']}")

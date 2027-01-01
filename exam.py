@@ -899,10 +899,13 @@ def draft(sw, project, commit, proof, repo=""):
     for f in tests:
         to = d / "hidden/files" / f
         to.parent.mkdir(parents=True, exist_ok=True)
-        blob = subprocess.run(["git", "show", f"{new}:{f}"], cwd=cwd, capture_output=True, check=True)  # may be binary
+        # may be binary
+        blob = subprocess.run(["git", "show", f"{new}:{f}"], cwd=cwd, env=sw.ENV, capture_output=True, check=True)
         to.write_bytes(blob.stdout)
     (d / "hidden/grade.sh").write_text(proof + "\n")
-    patch = subprocess.run(["git", "diff", "--binary", old, new, "--", *code], cwd=cwd, capture_output=True, check=True)
+    patch = subprocess.run(
+        ["git", "diff", "--binary", old, new, "--", *code], cwd=cwd, env=sw.ENV, capture_output=True, check=True
+    )
     (d / "solution.patch").write_bytes(patch.stdout)
     item = {
         "goal": git("log", "-1", "--format=%s", new).stdout.strip(),
