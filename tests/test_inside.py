@@ -394,6 +394,24 @@ class Work(Inside):
         self.assertEqual(self.s.git(self.wt, "log", "-1", "--format=%s").stdout, "x\n")
         self.assertEqual([w for w, _ in self.where], ["builder-docker", "checker-docker"])  # no builder is asked again
 
+    def test_one_kill_is_tried_again_at_once(self):
+        self.begin()
+        self.build()
+        self.flag("spoils", text=f"test -e {self.d}/once || {{ touch {self.d}/once; exit 137; }}")
+        self.assertEqual(self.take(), "")
+        self.assertEqual(self.s.git(self.wt, "log", "-1", "--format=%s").stdout, "x\n")
+
+    def test_what_was_dropped_is_said_once(self):
+        """Also if the step before the next builder took the commits, and if the owner has switched it off since."""
+        self.begin()
+        self.bot("git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),app/sub; git commit -qm bad")
+        p = self.project(container=None)
+        self.s.do_prepare("p", "x")
+        self.assertIn("a submodule", (self.box / "lost").read_text())
+        for k, n in (("a", 1), ("b", 0)):
+            self.s.bot_card(p, "t", "body", "builder", self.wt, k)
+            self.assertEqual(self.cards[-1][1].count("could be kept: a submodule"), n)
+
     def test_a_fault_that_does_not_pass_ends_too(self):
         self.begin()
         self.build()
@@ -537,6 +555,24 @@ class Work(Inside):
         self.tick()
         self.assertEqual((e["state"], e["attempt"]), ("building", 2))  # so it did not do all it had to
         self.assertIn("Not all of its commits could be kept: a submodule", self.cards[-1][1])
+
+    def test_a_run_that_is_stopped_and_cannot_be_read_at_once(self):
+        """The next builder gets the commits from the step before it, which has more time."""
+        self.begin()
+        self.build()
+        e = self.st["items"]["p/x"]
+        e["run"]["stop"] = {"times": 9.0, "at": 1}
+        self.project(stop_at=3)
+        self.s.cleanup.halt = lambda *a: "stopped"
+        self.flag("spoils", text="exit 137")
+        self.tick()
+        self.assertEqual((e["state"], self.i.unread(self.wt)), ("preparing", True))
+        self.flag("spoils", False)
+        self.tick()  # the step ran with the fault, so it is done again later, and nobody is blamed
+        for _ in range(3):
+            self.tick(now=e.get("retry_at", self.s.time.time()) + 1)
+            e = self.st["items"]["p/x"]
+        self.assertEqual(self.s.git(self.wt, "log", "-1", "--format=%s").stdout, "x\n", e)
 
     def test_a_bot_that_ends_while_docker_is_off_waits(self):
         self.begin()
