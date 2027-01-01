@@ -55,7 +55,7 @@ Harness parts also go stale. Each one assumes something the model cannot do alon
 
 ## Related work
 
-Harbor [16] is a more general way to package and run agent tasks, usually in containers. This project has its own small runner because it grades the installed Hermes bots on the same cards they get in real work.
+Harbor [16] is a more general way to package and run agent tasks, usually in containers. This project has its own small runner because it grades the installed Hermes bots on the same cards they get in real work. For other agents, [`swarm exam harbor`](exams.md#use-the-tasks-with-harbor) writes tasks of kind `build` in Harbor's format, as the source of Harbor 0.32.0 reads it [38].
 
 ## Not shown yet
 
@@ -100,3 +100,4 @@ There are no published results for this project. Nothing here claims it beats a 
 35. [thread_cpu_throttler.cc](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/platform/scheduler/common/thread_cpu_throttler.cc), the Chromium source, read on 29 December 2026. A second thread interrupts the slowed thread every 200 microseconds, and the slowed thread then waits in a busy loop.
 36. Goran Petrović, Marko Ivanković, Gordon Fraser and René Just, [Practical Mutation Testing at Scale](https://arxiv.org/abs/2102.11378), arXiv:2102.11378v2, 26 February 2021. Only the abstract was read.
 37. Goran Petrović, Marko Ivanković, Gordon Fraser and René Just, [Does mutation testing improve testing practices?](https://arxiv.org/abs/2103.07189), arXiv:2103.07189v1, 12 March 2021. Only the abstract was read.
+38. [harbor 0.32.0](https://pypi.org/project/harbor/0.32.0/), the Harbor package on PyPI. The task format and what its usage data holds were read from its source.

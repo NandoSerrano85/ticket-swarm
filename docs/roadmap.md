@@ -136,7 +136,10 @@ The reasons for some of these are in [gaps.md](gaps.md).
   - [ ] Tried with real bots, and on a Mac
   - [ ] The planner, the officer, exams, and the checker of screens
 - **Other runners.** Hermes Agent is the only one supported.
-- **Harbor tasks.** Harbor also gives a task its own folder with instructions, tests and a solution [16], so an exporter looks practical.
+- **Harbor tasks.** Harbor also gives a task its own folder with instructions, tests and a solution [16].
+  - [x] [`swarm exam harbor` writes build tasks for Harbor](exams.md#use-the-tasks-with-harbor). Harbor's own oracle and nop pass and fail the demo tasks as they should
+  - [ ] Run with another agent
+  - [ ] The other kinds of task
 
 ## Not planned
 

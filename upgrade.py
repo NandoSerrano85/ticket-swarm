@@ -145,6 +145,7 @@ def upgrade(sw, st, back=False):
             in (
                 "security.py",
                 "exam.py",
+                "harbor.py",
                 "improve.py",
                 "trial.py",
                 "lessons.py",

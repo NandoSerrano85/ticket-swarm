@@ -14,7 +14,7 @@ jobs:
         include:
           - {os: ubuntu-24.04, python: "3.9"}  # the oldest that the README promises. Newer images do not have it
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30  # on macOS this job has taken over 20 with nothing wrong
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -40,13 +40,14 @@ jobs:
       - run: python -B tests/test_inside.py
       - run: python -B tests/test_install.py
       - run: python -B tests/test_terminal_lines.py
+      - run: python -B tests/test_harbor.py
       - run: pip install ruff==0.17.8 && ruff check . && ruff format --check .
   owners-mac:  # all tests in one process, 256 open files at most, and a real `hermes` on the path that no test may call
     strategy:
       matrix:
         order: [forwards, backwards]  # a private copy may add tests, so no test may lean on what ran before it
     runs-on: macos-latest
-    timeout-minutes: 25
+    timeout-minutes: 35  # all tests in one process, and macOS is slow
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -60,7 +61,7 @@ jobs:
           if [ -e /tmp/hermes.calls ]; then echo "a test called the real hermes:"; cat /tmp/hermes.calls; exit 1; fi
   container:  # bots in a container, with a real Docker and the real Hermes, but no model
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20  # with the Harbor step, which builds images
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -68,6 +69,13 @@ jobs:
           python-version: "3.12"
       - run: pip install -q hermes-agent==0.19.0 && python -c "import hermes_cli"  # without it the tests would be skipped
       - run: docker pull -q "$REAL_IMAGE" && python -B tests/test_real_container.py -v
+        env:
+          REAL_IMAGE: python@sha256:6a5147c10864953ec4f0bfb231392018cf6eef451f6226a1355f8009864d4a31
+      - run: |
+          python -m venv "$RUNNER_TEMP/harbor" && "$RUNNER_TEMP/harbor/bin/pip" install -q pip==26.1
+          # the date also holds still what Harbor needs, so a new release of one of those cannot turn this job red
+          "$RUNNER_TEMP/harbor/bin/pip" install -q --uploaded-prior-to 2026-12-29T00:00:00Z harbor==0.32.0
+          HARBOR="$RUNNER_TEMP/harbor/bin/harbor" python -B tests/test_real_harbor.py -v  # the image is there from the step before
         env:
           REAL_IMAGE: python@sha256:6a5147c10864953ec4f0bfb231392018cf6eef451f6226a1355f8009864d4a31
   browser:
