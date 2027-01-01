@@ -6,6 +6,7 @@ to run the app. "frontend" in harness.json overrides what it found, and `false` 
 
 import fcntl
 import json
+import os
 import re
 import shlex
 import shutil
@@ -159,6 +160,30 @@ def routes(f, files):
 
 def shots(sw, project, i):
     return sw.ROOT / "jobs/ui" / f"{project}-{i}"
+
+
+def clear(folder, keep=False):
+    """Take away a folder of screenshots, with all that is in it, and never through a link: a bot may have written in it,
+    and code works here next. `keep` empties it and leaves it in place, or makes it: the check that a bot runs in its
+    sandbox cannot take the folder itself away."""
+    folder = Path(folder)
+    if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+        folder.unlink()
+    if folder.is_dir():
+        shut = [folder]
+        while shut:  # open each folder first, or what is in it cannot be removed. A link is not followed
+            d = shut.pop()
+            os.chmod(d, os.stat(d).st_mode | 0o700)
+            shut += [Path(x.path) for x in os.scandir(d) if x.is_dir(follow_symlinks=False)]
+        for x in list(os.scandir(folder)):
+            if x.is_dir(follow_symlinks=False):
+                shutil.rmtree(x.path)
+            else:
+                os.unlink(x.path)
+        if not keep:
+            folder.rmdir()
+    if keep:
+        folder.mkdir(parents=True, exist_ok=True)
 
 
 def brief(p, wt):
@@ -329,7 +354,7 @@ def run(sw, p, project, i, it, wt, out=None):
     if not (f.get("start") or f.get("url")):
         return "", BY_HAND
     out = out or shots(sw, project, i)
-    (out / "report.json").unlink(missing_ok=True)  # never read an earlier answer
+    clear(out, keep=True)  # never read an earlier answer
     if f.get("build"):
         r = sw.sh(f["build"], cwd=wt, timeout=sw.PROOF_TIMEOUT)
         if r.returncode:
@@ -406,10 +431,9 @@ def verify(sw, p, project, i, it, wt, undo, files, exam=None):
     and looks even when real work has switched it off."""
     out, auto = exam or shots(sw, project, i), p["frontend"].get("auto")
     it = {**it, "routes": routes(p["frontend"], files)}
-    shutil.rmtree(out / "before", ignore_errors=True)
+    clear(out)
     gave_up = sw.ROOT / "jobs/ui" / f"{project}-{p.get('repo_name', 'app')}-off.json"
     if auto and not exam and sw.load(gave_up, {"until": 0})["until"] > time.time():
-        shutil.rmtree(out, ignore_errors=True)  # screenshots of an earlier attempt would mislead
         return "", by_hand(sw.load(gave_up, {})["why"]), ""
     if not undo:
         why, text = run(sw, p, project, i, it, wt, out)

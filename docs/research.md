@@ -101,3 +101,9 @@ There are no published results for this project. Nothing here claims it beats a 
 36. Goran Petrović, Marko Ivanković, Gordon Fraser and René Just, [Practical Mutation Testing at Scale](https://arxiv.org/abs/2102.11378), arXiv:2102.11378v2, 26 February 2021. Only the abstract was read.
 37. Goran Petrović, Marko Ivanković, Gordon Fraser and René Just, [Does mutation testing improve testing practices?](https://arxiv.org/abs/2103.07189), arXiv:2103.07189v1, 12 March 2021. Only the abstract was read.
 38. [harbor 0.32.0](https://pypi.org/project/harbor/0.32.0/), the Harbor package on PyPI. The task format and what its usage data holds were read from its source.
+39. [Run Claude Code programmatically](https://code.claude.com/docs/en/headless), Claude Code documentation, read on 1 January 2027.
+40. [CLI reference](https://code.claude.com/docs/en/cli-reference), Claude Code documentation, read on 1 January 2027. Permission modes: [Configure permissions](https://code.claude.com/docs/en/permissions).
+41. [Authentication](https://code.claude.com/docs/en/authentication), Claude Code documentation, read on 1 January 2027.
+42. [Set up Bash sandboxing](https://code.claude.com/docs/en/sandbox-setup), [the overview](https://code.claude.com/docs/en/sandboxing) and [troubleshooting](https://code.claude.com/docs/en/sandbox-troubleshooting), Claude Code documentation, read on 1 January 2027.
+43. [Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance), Claude Code documentation, read on 1 January 2027.
+44. [All settings](https://code.claude.com/docs/en/settings-reference) (`disableClaudeAiConnectors`) and [Environment variables](https://code.claude.com/docs/en/env-vars) (`ENABLE_CLAUDEAI_MCP_SERVERS`), Claude Code documentation, read on 1 January 2027.
