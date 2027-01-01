@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 import container
+import inside
 
 DAY = 86400
 OVER = ("merged", "set aside", "replaced", "dropped")
@@ -175,6 +176,9 @@ def release(sw, st, p, pr, i, e):
     trouble = None
     for q in places(p):
         wt, branch = folder(q, i), branch_of(q, i)
+        lost = inside.take(sw, q, wt) if wt.exists() else ""  # if this cannot be done now, the folder stays
+        if lost:
+            st["digest"].append(f"✂️ {pr}: some commits of {i} are not on its branch: {lost}"[:400])
         try:
             sw.steps.faults.drop(sw, q, wt)  # left by a check that was killed
         except Exception as x:  # all else is still cleaned, and this is tried again
@@ -186,11 +190,15 @@ def release(sw, st, p, pr, i, e):
         if wt.exists():
             sw.steps.restore(sw, wt)
             stop_processes(sw, wt)
-            r = sw.git(wt, "status", "--porcelain")
+            # Another repo in here may have settings of its own that run a program, so git does not look into it
+            r = sw.git(wt, "status", "--porcelain", "--ignore-submodules=dirty")
             if r.returncode or r.stdout.strip():
                 patch = sw.ROOT / "jobs" / f"{pr}-{i}-unfinished.patch"
                 patch.parent.mkdir(exist_ok=True)
-                for cmd in (["add", "-A", "-N"], ["diff", "--binary", f"--output={patch}", "HEAD"]):
+                for cmd in (
+                    ["add", "-A", "-N"],
+                    ["diff", "--binary", "--ignore-submodules=dirty", f"--output={patch}", "HEAD"],
+                ):
                     r = sw.git(wt, *cmd)
                     if r.returncode:  # the folder stays until its edits are safe
                         raise RuntimeError("could not save its edits: " + r.stderr.strip()[-120:])

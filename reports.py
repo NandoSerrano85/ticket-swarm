@@ -63,10 +63,13 @@ def of_item(sw, p, i, bot):
     got = [read_tokens(sw, bot, *folder(p, i))]
     db = sw.HERMES / "kanban/boards" / p["board"] / "kanban.db"
     if (sw.HERMES / "profiles" / (bot + inside.TWIN)).exists() and db.exists():
-        desk = inside.room(place(p, i)) / "desk"
+        room = f"{inside.room(place(p, i))}/"
         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)
         try:
-            cards = [c for (c,) in con.execute("SELECT id FROM tasks WHERE workspace_path=?", (str(desk),))]
+            cards = [
+                c
+                for (c,) in con.execute("SELECT id FROM tasks WHERE substr(workspace_path,1,length(?))=?", (room, room))
+            ]
         finally:
             con.close()
         said = [f"work kanban task {c}" for c in cards]

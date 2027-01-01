@@ -58,6 +58,16 @@ jobs:
           ulimit -n 256
           python -B tests/fresh.py ${{ matrix.order }}
           if [ -e /tmp/hermes.calls ]; then echo "a test called the real hermes:"; cat /tmp/hermes.calls; exit 1; fi
+  container:  # bots in a container, with a real Docker and the real Hermes, but no model
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: docker pull -q python:3.12 && pip install -q hermes-agent==0.19.0
+      - run: REAL_IMAGE=python:3.12 python -B tests/test_real_container.py -v
   browser:
     strategy:
       fail-fast: false

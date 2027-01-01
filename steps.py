@@ -196,6 +196,7 @@ def do_prepare(sw, project, i):
     if p.get("setup") and not why and sw.git(wt, "status", "--porcelain").stdout.strip():
         why = "setup leaves files that git does not ignore. Add them to .gitignore, or use a command that does not change tracked files"
     if not why and inside.on(p):  # what the proofs get, the bots need too
+        inside.close(wt)
         container.begin(sw, p, wt)
         r = container.install(sw, p, wt)
         if r and r.returncode:
@@ -216,6 +217,7 @@ def do_verify(sw, project, i):
         raise
     except Exception:
         pass
+    inside.close(wt)
     container.begin(sw, p, wt)
     spoilt = inside.take(sw, p, wt)
     sha, t0 = sw.git(wt, "rev-parse", "HEAD").stdout.strip(), time.time()
@@ -323,6 +325,7 @@ def do_publish(sw, project, i):
     it, out = sw.items(project)[i], sw.ROOT / "jobs" / f"{project}-{i}-publish.json"
     p = sw.at(sw.projects()[project], it)
     wt, branch = sw.worktree(p, i)
+    inside.take(sw, p, wt)  # the checker is over
     checked = sw.load(sw.ROOT / "jobs" / f"{project}-{i}-verify.json", {}).get("sha")
     # an earlier publish may have merged main into the checked code, and that commit is just as good
     ours = sw.ROOT / "jobs" / f"{project}-{i}-merged.json"
@@ -666,6 +669,7 @@ def do_merge(sw, project, i):
     if not same:  # something else landed at the same moment, so nobody has tested this combination
         sw.git(wt, "checkout", "-q", "--detach", main)
         try:
+            inside.close(wt)
             container.begin(sw, p, wt)
             r = container.install(sw, p, wt)
             untested = "the container's setup failed" if r and r.returncode else ""

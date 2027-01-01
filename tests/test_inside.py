@@ -24,7 +24,7 @@ if a[0] == "run" and "target=/out" in " ".join(a):  # a builder's commits are re
     env = {"PATH": os.environ["PATH"], "GIT_DIR": wt + ".bot/git", "GIT_WORK_TREE": wt}
     code = subprocess.run(["sh", "-c", a[-1].replace("/out", out)], cwd=wt, env=env).returncode
     if has("spoils"):
-        subprocess.run(["sh", "-c", open(os.path.join(home, "spoils")).read()], cwd=out)
+        code = code or subprocess.run(["sh", "-c", open(os.path.join(home, "spoils")).read()], cwd=out).returncode
     with open(os.path.join(home, a[a.index("--name") + 1]), "w") as f:
         f.write(f"exited {code} false")
     sys.exit(code)
@@ -100,6 +100,17 @@ class Inside(Fake, without_tests(test_swarm.Base)):
     def head(self):
         return self.s.git(self.wt, "rev-parse", "HEAD").stdout.strip()
 
+    def seat(self, bot):
+        """The next bot's place, as `bot_card` makes it."""
+        p = self.s.projects()["p"]
+        return self.i.clear(self.s, p, self.wt), self.i.seat(self.s, p, bot, self.wt, [])
+
+    def desk(self):
+        return next(self.box.glob("*.json")).with_suffix("")
+
+    def spec(self):
+        return json.loads(self.desk().with_suffix(".json").read_text())
+
     def take(self):
         return self.i.take(self.s, self.s.projects()["p"], self.wt)
 
@@ -120,7 +131,7 @@ class Work(Inside):
 
     def test_from_the_builder_to_the_pull_request(self):
         self.begin()
-        self.assertEqual(self.where, [("builder-docker", f"{self.box}/desk")])
+        self.assertEqual(self.where, [("builder-docker", str(self.desk()))])
         self.assertIn("You work in a container with the Docker image app:dev", self.cards[0][1])
         before = self.head()
         self.build()
@@ -129,7 +140,7 @@ class Work(Inside):
         self.tick()
         self.tick()
         self.assertEqual(self.state("x"), "checking", self.st["items"]["p/x"])
-        self.assertEqual(self.where[1], ("checker-docker", f"{self.box}/desk"))
+        self.assertEqual(self.where[1], ("checker-docker", str(self.desk())))
         after = self.head()
         self.assertNotEqual(after, before)
         self.build("app/x/evil.txt")  # a checker commits nothing
@@ -149,10 +160,8 @@ class Work(Inside):
         self.finish(0)
         self.tick()
         self.tick()
-        self.assertEqual(self.where[1], ("swarm-reviewer-docker", f"{self.box}/desk"))
-        self.assertIn(
-            f"{self.s.home('p')}/intake/k.md", " ".join(json.loads((self.box / "box.json").read_text())["args"])
-        )
+        self.assertEqual(self.where[1], ("swarm-reviewer-docker", str(self.desk())))
+        self.assertIn(f"{self.s.home('p')}/intake/k.md", " ".join(self.spec()["args"]))
 
     def test_a_change_with_screens_is_checked_outside(self):
         self.begin()
@@ -167,7 +176,7 @@ class Work(Inside):
 
     def test_what_the_container_sees(self):
         self.begin(container={**ON, "own": ["node_modules"], "memory": "2g"})
-        args = json.loads((self.box / "box.json").read_text())["args"]
+        args = self.spec()["args"]
         wt, git = str(self.wt), os.path.realpath(self.repo) + "/.git"
         card, rules = f"{self.s.ROOT}/jobs/swarm-p-x-1-build-1.md", f"{self.s.home('p')}/rules.md"
         self.assertEqual(
@@ -202,7 +211,7 @@ class Work(Inside):
 
     def test_a_network_if_the_project_allows_one(self):
         self.begin(container={**ON, "network": True})
-        box = json.loads((self.box / "box.json").read_text())
+        box = self.spec()
         self.assertNotIn("none", box["args"])
         self.assertTrue(box["network"])
         self.assertIn("It has a network.", self.cards[0][1])
@@ -271,15 +280,52 @@ class Work(Inside):
         for _ in range(2):
             self.tick()
             e = self.st["items"]["p/x"]
-            self.assertEqual(
-                (e["state"], e["waits"], len(self.cards), e.get("reviews", 0)), ("checking", "docker", 2, 0)
-            )
+            self.assertEqual((e["state"], e["idle"], len(self.cards), e.get("reviews", 0)), ("checking", True, 2, 0))
+            self.assertIn("Docker is not running", e["why"])
         self.flag("off", False)
         self.tick()
         self.tick()
         self.assertEqual(
             (e["state"], self.where[-1][0], e["reviews"], e["attempt"]), ("checking", "checker-docker", 1, 1)
         )
+
+    def test_what_a_run_cost_is_written_down_once(self):
+        """Docker ends after the proof has passed, and before the checker starts. First the scheduler sees it, then not."""
+        self.begin()
+        self.s.budget.cost = lambda *a: 50
+        self.build()
+        self.finish(0)
+        self.tick()
+        e, costs = self.st["items"]["p/x"], self.s.home("p") / "costs.jsonl"
+        self.assertEqual(e["state"], "verifying")
+        self.flag("off")
+        self.tick()
+        self.assertEqual((e["state"], e["idle"], costs.exists()), ("verifying", True, False))
+        self.c.not_ready = lambda *a: ("", "")
+        for _ in range(3):
+            self.tick()
+            self.assertEqual((e["state"], e["idle"], e["attempt"]), ("verifying", True, 1))
+        self.flag("off", False)
+        self.tick()
+        self.assertEqual((e["state"], e["why"], len(costs.read_text().splitlines())), ("checking", "", 1))
+
+    def test_an_open_pull_request_is_looked_at_while_docker_is_off(self):
+        (self.d / "profiles/swarm-reviewer/.ticket-swarm").write_text("")
+        self.begin(pr_review=True)
+        e = self.st["items"]["p/x"]
+        e.update(state="pr", url="https://github.com/o/r/pull/7", head=self.head(), deep="due", polled=0)
+        looked = []
+        self.s.steps.look_at_pr = lambda *a: looked.append(1) or ("", "", "")
+        self.flag("off")
+        for k in range(3):
+            self.tick(now=self.s.time.time() + 700 * k)
+            self.assertEqual((e["state"], e.get("waits"), e["deep"], len(looked)), ("pr", None, "due", k + 1))
+            self.assertNotIn("idle", e)
+            self.tick(now=self.s.time.time() + 700 * k + 60)  # and not again at once
+            self.assertEqual(len(looked), k + 1)
+        self.flag("off", False)
+        self.tick(now=self.s.time.time() + 2100)
+        self.assertEqual((e["state"], self.where[-1][0]), ("checking", "swarm-reviewer-docker"))
 
     def test_docker_ends_just_before_the_first_bot_starts(self):
         self.begin()
@@ -311,6 +357,59 @@ class Work(Inside):
         self.tick()
         self.assertEqual(started, ["prepare"])
 
+    def test_a_builder_that_asks_something_keeps_its_commits(self):
+        for auto in (False, True):  # parked, or back to the planner
+            self.begin(auto=auto)
+            before = self.head()
+            self.build(f"app/x/{auto}.txt")
+            self.finish(len(self.cards) - 1, status="blocked", outcome="blocked", text="which colour?")
+            self.tick()
+            self.assertIn(self.state("x"), ("parked", "replanning"))
+            self.assertNotEqual(self.head(), before)
+
+    def test_commits_that_could_not_be_taken_keep_the_folder(self):
+        p = self.begin()
+        self.build()
+        e = self.st["items"]["p/x"]
+        self.flag("off")
+        with self.assertRaises(self.c.Stopped):
+            self.s.cleanup.release(self.s, self.st, p, "p", "x", e)
+        self.assertTrue((self.box / "git").exists() and self.wt.exists())
+        self.flag("off", False)
+        self.s.cleanup.release(self.s, self.st, p, "p", "x", e)
+        self.assertFalse(self.box.exists() or self.wt.exists())
+        self.assertEqual(self.s.git(self.repo, "log", "-1", "--format=%s", "x-s1").stdout, "x\n")
+
+    def test_another_repo_in_the_folder_runs_nothing(self):
+        """Its own settings name a program, and git outside would run it if it looked into that repo."""
+        p = self.begin()
+        out = self.d / "ran"
+        (self.wt / "app/a.txt").write_text("edited\n")
+        sub = self.wt / "app/x/n"
+        sub.mkdir(parents=True)
+        (sub / "h").write_text(f"#!/bin/sh\ntouch {out}\n")
+        (sub / "h").chmod(0o755)
+        for x in (
+            ["init", "-q"],
+            ["config", "user.email", "a"],
+            ["config", "user.name", "a"],
+            ["add", "h"],
+            ["commit", "-qm", "n"],
+        ):
+            self.assertEqual(self.s.git(sub, *x).returncode, 0)
+        self.s.git(sub, "config", "core.fsmonitor", str(sub / "h"))
+        self.s.git(self.wt, "add", "-A", "-N")
+        self.s.git(self.wt, "diff", "HEAD")
+        self.assertTrue(out.exists())  # this is the danger
+        out.unlink()
+        self.s.git(self.wt, "reset", "-q")
+        for _ in range(2):  # also if the first try was cut off after `git add`
+            self.s.git(self.wt, "add", "-A", "-N")
+        e = self.st["items"]["p/x"]
+        self.s.cleanup.release(self.s, self.st, p, "p", "x", e)
+        self.assertFalse(out.exists() or self.wt.exists())
+        self.assertIn("+edited", (self.s.ROOT / "jobs/p-x-unfinished.patch").read_text())
+
     def test_a_run_that_is_stopped_keeps_its_commits(self):
         self.begin()
         self.build()
@@ -321,6 +420,46 @@ class Work(Inside):
         self.tick()
         self.assertEqual(self.state("x"), "verifying")
         self.assertNotEqual(self.head(), before)
+
+    def test_a_run_that_is_stopped_while_docker_is_off_waits(self):
+        self.begin()
+        self.build()
+        e = self.st["items"]["p/x"]
+        e["run"]["stop"] = {"times": 9.0, "at": 1}
+        self.project(stop_at=3)
+        self.s.cleanup.halt = lambda *a: "stopped"
+        self.flag("off")
+        self.tick()
+        self.assertEqual(
+            (e["state"], e["attempt"], bool(e["run"]["stop"]), self.st["digest"]), ("building", 1, True, [])
+        )
+        self.flag("off", False)
+        self.tick()
+        self.assertEqual(e["state"], "verifying")
+
+    def test_a_run_that_is_stopped_says_what_was_dropped(self):
+        self.begin()
+        self.build(more="git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),app/sub; git commit -qm bad")
+        e = self.st["items"]["p/x"]
+        e["run"]["stop"] = {"times": 9.0, "at": 1}
+        self.project(stop_at=3)
+        self.s.cleanup.halt = lambda *a: "stopped"
+        self.tick()
+        self.assertEqual((e["state"], e["attempt"]), ("building", 2))  # so it did not do all it had to
+        self.assertIn("Not all of its commits could be kept: a submodule", self.cards[-1][1])
+
+    def test_a_bot_that_ends_while_docker_is_off_waits(self):
+        self.begin()
+        self.build()
+        self.finish(0)
+        self.flag("off")
+        e = self.st["items"]["p/x"]
+        for _ in range(2):
+            self.tick()
+            self.assertEqual((e["state"], e["idle"], e["why"][:8]), ("building", True, "waiting:"))
+        self.flag("off", False)
+        self.tick()
+        self.assertEqual((e["state"], e.get("idle"), e["why"]), ("verifying", None, ""))
 
     def test_it_goes_when_the_item_is_over(self):
         p = self.begin()
@@ -341,8 +480,52 @@ class Work(Inside):
         self.assertEqual(said[0], ["rm", "-f", "-v", "abc"])
         name = next(x[x.index("--name") + 1] for x in self.calls() if "target=/out" in " ".join(x))
         self.assertEqual(said[1:], [["rm", "-f", "-v", name]])
-        self.i.seat(self.s, self.s.projects()["p"], "checker", self.wt, [])
+        self.seat("checker")
         self.assertEqual(self.calls("rm")[n + 2 :], [["rm", "-f", "-v", "abc"]])
+
+    def test_a_bot_that_is_over_cannot_start_its_container_again(self):
+        self.begin()
+        mine = {"HERMES_KANBAN_WORKSPACE": str(self.desk()), "HERMES_KANBAN_TASK": "t0"}
+        start = lambda: subprocess.run(  # noqa: E731
+            [sys.executable, "-B", str(self.i.__file__), *"run -d --name hermes-1 x".split()],
+            env={"PATH": f"{self.bin}:/usr/bin:/bin", **mine},
+            capture_output=True,
+            text=True,
+        )
+        self.build()
+        self.flag("off")
+        with self.assertRaises(self.c.Stopped):
+            self.take()
+        self.flag("off", False)
+        self.assertIn("does not know this card's container", start().stderr)
+        self.take()
+        self.assertIn("does not know this card's container", start().stderr)
+        self.seat("checker")  # and the next one's is not its own
+        self.assertIn("does not know this card's container", start().stderr)
+        self.s.save(self.s.ROOT / "jobs/p-x-verify.json", {"sha": self.head()})
+        self.s.do_publish("p", "x")  # the checker is over too
+        self.assertEqual(list(self.box.glob("*.json")), [])
+        self.seat("checker")
+        self.s.do_prepare("p", "x")
+        self.assertEqual(list(self.box.glob("*.json")), [])
+
+    def test_a_profile_that_cannot_be_used_holds_the_project(self):
+        self.project()
+        self.item("x")
+        for spoil in (
+            lambda: self.profile("checker", more="hooks:\n  pre_tool_call: []\n"),
+            lambda: self.profile("checker") and self.profile("senior-docker"),
+        ):
+            spoil()
+            said = " ".join(self.tick() + self.tick())
+            self.assertEqual(self.state("x"), "approved")
+            self.assertEqual(said.count("container.bots"), 1, said)
+            self.st["seen"].clear()
+
+    def test_an_upgrade_points_it_out(self):
+        src = Path(test_swarm.SRC).with_name("upgrade.py").read_text()
+        for f in ("container.py", "inside.py"):
+            self.assertIn(f'"{f}"', src)
 
     def test_it_is_sealed(self):
         was = self.s.seal()
@@ -396,12 +579,12 @@ class Git(Inside):
         self.begin()
         self.build()
         self.take()
-        p, first = self.s.projects()["p"], self.head()
-        self.i.seat(self.s, p, "builder", self.wt, [])
+        first = self.head()
+        self.seat("builder")
         self.bot("echo m > app/x/new.txt; git add -A; git commit -q --amend -m y")
         self.assertEqual(self.take(), "")
         self.assertEqual(self.s.git(self.wt, "log", "--format=%s", "origin/main..HEAD").stdout, "y\n")
-        self.i.seat(self.s, p, "builder", self.wt, [])
+        self.seat("builder")
         self.bot("git reset -q --hard origin/main")  # and back to where nothing is new
         self.assertEqual(
             (self.take(), self.head()), ("", self.s.git(self.wt, "rev-parse", "origin/main").stdout.strip())
@@ -409,30 +592,30 @@ class Git(Inside):
         self.assertNotEqual(first, self.head())
 
     def test_commits_are_taken_once_and_only_from_a_builder(self):
-        p = self.begin()
+        self.begin()
         self.build()
         self.take()
         was = self.head()
         self.build("app/x/2.txt")
         self.assertEqual((self.take(), self.head()), ("", was))
-        self.i.seat(self.s, p, "checker", self.wt, [])
+        self.seat("checker")
         self.build("app/x/3.txt")
         self.assertEqual((self.take(), self.head()), ("", was))
 
     def test_commits_that_nobody_took_are_not_lost(self):
-        p = self.begin()
+        self.begin()
         self.build()
         was = self.head()
         self.flag("off")
         with self.assertRaises(self.c.Stopped):
             self.take()
         self.flag("off", False)
-        self.i.seat(self.s, p, "senior", self.wt, [])
+        self.seat("senior")
         self.assertNotEqual(self.head(), was)
         self.assertEqual(self.bot("git log -1 --format=%s"), "x\n")
 
     def test_git_that_a_bot_has_broken(self):
-        p = self.begin()
+        self.begin()
         was = self.head()
         for spoil, want in (
             ("rm $GIT_DIR/HEAD", "could not be read"),
@@ -447,22 +630,48 @@ class Git(Inside):
                 "hasDotgit",
             ),
         ):
-            self.i.seat(self.s, p, "builder", self.wt, [])
+            self.seat("builder")
             self.bot(spoil)
             self.assertIn(want, self.take())
             self.assertEqual(self.head(), was)
         for spoil, want in (
             ("rm commits; ln -s /etc/passwd commits", "not in a file"),
+            ("exit 7", "git does not work in this folder any more"),
             ("rm commits; mkdir commits", "not in a file"),
             ("echo x > commits", "could not be read"),
             ("rm commits", "the last one is missing"),
         ):
-            self.i.seat(self.s, p, "builder", self.wt, [])
+            self.seat("builder")
             self.build()
             self.flag("spoils", text=spoil)
             self.assertIn(want, self.take(), spoil)
             self.assertEqual(self.head(), was)
             self.s.git(self.wt, "clean", "-fdq")
+
+    def test_the_good_commits_before_a_bad_one_stay(self):
+        self.begin()
+        for spoil, want in (
+            (
+                "git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),app/sub; git commit -qm bad",
+                "a submodule",
+            ),
+            ("echo '*.bin filter=mine' > app/.gitattributes; git add -A; git commit -qm bad", "with a filter"),
+        ):
+            self.seat("builder")
+            self.build(f"app/x/{want[-4:]}.txt", more=f"{spoil}; git commit -q --allow-empty -m later")
+            was = self.head()
+            lost = self.seat("senior")[0]
+            self.assertIn(want, lost)
+            self.assertEqual(self.s.git(self.wt, "log", "--format=%s", f"{was}..HEAD").stdout, "x\n")
+        self.bot("rm app/.gitattributes")
+        self.build("app/x/new.txt")
+        self.assertEqual(self.take(), "")
+
+    def test_the_next_bot_hears_what_was_dropped(self):
+        p = self.begin()
+        self.build(more="git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),app/sub; git commit -qm bad")
+        self.s.bot_card(p, "t", "body", "builder", self.wt, "k")
+        self.assertIn("Not all commits of the bot before you could be kept: a submodule", self.cards[-1][1])
 
     def test_a_builder_whose_commits_cannot_be_read_hears_why(self):
         self.begin()
@@ -518,6 +727,15 @@ class Git(Inside):
         (self.repo / "app/.gitattributes").write_text("*.sh text myfilter=x\n")
         self.land()
         self.assertEqual(ready(), ("", ""))
+        for key, off, want in (
+            ("core.sparseCheckout", "false", "a sparse checkout"),
+            ("remote.origin.promisor", None, "leaves objects out"),
+            ("extensions.partialClone", None, "leaves objects out"),
+        ):
+            self.s.git(self.repo, "config", key, "true" if off or "remote" in key else "origin")
+            self.assertIn(want, ready()[0], key)
+            self.s.git(self.repo, "config", *([key, off] if off else ["--unset", key]))
+            self.assertEqual(ready(), ("", ""))
         self.s.git(self.repo, "update-index", "--add", "--cacheinfo", f"160000,{'a' * 40},sub")
         self.land(add=False)
         self.assertEqual(ready(), ("container.bots does not work in a repo with submodules", "container"))
@@ -535,20 +753,31 @@ class Hermes(Inside):
         (self.repo / "CLAUDE.md").write_text("rules of main\n")
         (self.repo / "AGENTS.md").symlink_to("CLAUDE.md")
         (self.repo / ".cursorrules").symlink_to("../secret")
+        (self.repo / ".hermes.md").symlink_to("HERMES.md")  # one that ends nowhere
+        (self.repo / "HERMES.md").symlink_to(".hermes.md")
+        (self.repo / "app/AGENTS.md").symlink_to("../AGENTS.md")  # a link to a link
+        (self.repo / "app/HERMES.md").write_text("Hermes reads this one only at the top")
+        (self.repo / "app/CLAUDE.md").write_bytes(b"caf\xe9\n")
+        (self.repo / ".cursor/rules").mkdir(parents=True)
+        (self.repo / ".cursor/rules/a.mdc").write_text("cursor\n")
         (self.d / "secret").write_text("private")
         for x in (["add", "-A"], ["commit", "-qm", "m"], ["push", "-q", "origin", "main"]):
             self.s.git(self.repo, *x)
-        p = self.begin()
-        desk = self.box / "desk"
-        self.assertEqual(
-            {f.name: f.read_text() for f in desk.iterdir()},
-            dict.fromkeys(("AGENTS.md", "CLAUDE.md"), "rules of main\n"),
-        )
+        self.begin()
+        files = lambda: {str(f.relative_to(self.desk())): f.read_text() for f in self.desk().rglob("*") if f.is_file()}  # noqa: E731
+        want = {
+            **dict.fromkeys(("AGENTS.md", "CLAUDE.md", "app/AGENTS.md"), "rules of main\n"),
+            "app/CLAUDE.md": "caf\ufffd\n",  # Latin-1, which is no UTF-8
+            ".cursor/rules/a.mdc": "cursor\n",
+            ".git": "The bot's git folder is in its container.\n",  # where Hermes stops looking further up
+        }
+        self.assertEqual(files(), want)
+        self.assertRegex(self.cards[0][1], r"instructions for its parts in .*\bapp/AGENTS\.md.*Read those")
         (self.wt / "CLAUDE.md").unlink()
         (self.wt / "CLAUDE.md").symlink_to(self.d / "secret")
-        self.i.seat(self.s, p, "checker", self.wt, [])
-        self.assertEqual((desk / "CLAUDE.md").read_text(), "rules of main\n")
-        self.assertFalse(any(f.is_symlink() for f in desk.iterdir()))
+        self.seat("checker")
+        self.assertEqual(files(), want)
+        self.assertFalse(any(f.is_symlink() for f in self.desk().rglob("*")))
 
     def test_the_copy_of_a_profile(self):
         self.assertEqual(self.i.twin(self.s, "builder"), "builder-docker")
@@ -584,6 +813,8 @@ class Hermes(Inside):
         old.write_text("{}")
         self.i.twin(self.s, "builder")
         self.assertEqual(d.resolve(), old.resolve())
+        # and its lock, or the two could renew the login at the same moment
+        self.assertEqual(os.readlink(d.with_name("auth.lock")), str(old.with_name("auth.lock")))
         self.i.twin(self.s, "builder")
         old.unlink()
         self.i.twin(self.s, "builder")
@@ -591,7 +822,7 @@ class Hermes(Inside):
 
     def test_a_profile_that_is_not_ours(self):
         self.profile("builder-docker")
-        with self.assertRaisesRegex(RuntimeError, "not from ticket-swarm"):
+        with self.assertRaisesRegex(RuntimeError, "you have a Hermes profile with that name"):
             self.i.twin(self.s, "builder")
         self.assertIn("backend: local", (self.d / "profiles/builder-docker/config.yaml").read_text())
         self.profile("checker", more="hooks:\n  pre_tool_call: []\n")
@@ -602,7 +833,7 @@ class Hermes(Inside):
         """Runs the file as Hermes does."""
         env = {
             "PATH": f"{self.bin}:/usr/bin:/bin",
-            "HERMES_KANBAN_WORKSPACE": f"{self.box}/desk",
+            "HERMES_KANBAN_WORKSPACE": str(next(self.box.glob("*.json"), Path("/nowhere/x.json")).with_suffix("")),
             "HERMES_KANBAN_TASK": "t1",
             **env,
         }
@@ -633,9 +864,19 @@ class Hermes(Inside):
         self.assertEqual(self.tool("kanban_comment", {"task_id": "t1"}), "")
         for x in ({"task_id": "t2"}, {"task_id": "t1", "board": "other"}, {"board": "other"}):
             self.assertIn("only your own card", self.tool("kanban_comment", x))
+        for x in ("/home/me/a.docx", "a.ipynb", "b/A.XLSX", "x.docx/y/..", "c.docx/", "d.pdf"):
+            self.assertIn("outside the container", self.tool("read_file", {"path": x}), x)
+        (self.d / "a.docx").write_text("x")
+        (self.d / "link.txt").symlink_to("a.docx")
+        self.assertIn("outside the container", self.tool("read_file", {"path": str(self.d / "link.txt")}))
+        for x in ("a.txt", "/workspace/docx", "a.docx.md"):
+            self.assertEqual(self.tool("read_file", {"path": x}), "", x)
+        for x in ({"artifacts": ["/etc/passwd"]}, {"metadata": {"artifacts": ["/etc/passwd"]}}):
+            self.assertIn("no files can be handed over", self.tool("kanban_complete", {"summary": "s", **x}))
+        self.assertEqual(self.tool("kanban_complete", {"summary": "s", "metadata": {"files": 1}}), "")
         self.assertIn("no network", self.tool("web_search"))
         self.project(container={**ON, "network": True})
-        self.i.seat(self.s, self.s.projects()["p"], "checker", self.wt, [])
+        self.seat("checker")
         self.assertEqual(self.tool("web_search"), "")
 
     def test_a_call_that_cannot_be_judged_is_refused(self):
@@ -655,7 +896,7 @@ class Hermes(Inside):
         got = [json.loads(x) for x in (self.bin / "calls").read_text().splitlines()[n:]]
         self.assertEqual(got[0], ["ps", "-aq", "--filter", f"label=ticketswarm={self.wt}"])
         self.assertEqual(got[1], ["rm", "-f", "-v", "abc"])
-        args = json.loads((self.box / "box.json").read_text())["args"]
+        args = self.spec()["args"]
         self.assertEqual(got[2], ["run", "-d", "--name", "hermes-1", "--label", "hermes-agent=1", *args, "infinity"])
 
     def test_the_other_commands(self):
@@ -678,10 +919,11 @@ class Hermes(Inside):
 
     def test_what_a_bot_has_used(self):
         p = self.begin()
-        desk = f"{self.box}/desk"
+        desk = f"{self.box}/a-card-before-this-one"  # each card has a folder of its own
         self.db.execute("alter table tasks add column workspace_path text")
         self.db.execute("update tasks set workspace_path=? where id='t0'", (desk,))
         self.db.execute("insert into tasks(id,workspace_path) values('t8','/elsewhere')")
+        self.db.execute("insert into tasks(id,workspace_path) values('t9',?)", (f"{self.box}2/x",))
         for bot, rows in (
             ("builder", [("a", str(self.wt), None, 1)]),
             ("builder-docker", [("b", None, None, 10), ("c", None, "b", 100), ("d", None, None, 1000)]),
@@ -696,6 +938,7 @@ class Hermes(Inside):
                     ("b", "user", "work kanban task t0"),
                     ("d", "user", "work kanban task t8"),
                     ("d", "assistant", "work kanban task t0"),
+                    ("d", "user", "work kanban task t9"),
                 ],
             )
             con.commit()
