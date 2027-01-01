@@ -253,9 +253,13 @@ def do_verify(sw, project, i):
         pass
     inside.close(wt)
     container.begin(sw, p, wt)
-    spoilt = sw.runners.nested(sw, wt) or inside.take(sw, p, wt)
+    spoilt = sw.runners.nested(sw, wt)
+    unmade, nobody = sw.runners.codex.settle(sw, wt)  # a commit that code could not make for a bot is made now
+    spoilt = spoilt or ("" if nobody else unmade) or inside.take(sw, p, wt)
     frontend.clear(frontend.shots(sw, project, i))  # what the builder left there, before anyone reads it
     sha, t0 = sw.git(wt, "rev-parse", "HEAD").stdout.strip(), time.time()
+    if nobody:
+        return sw.save(out, {"ok": False, "why": unmade, "tail": "", "sha": sha, "infra": True, "keep": True})
     ready = sw.ROOT / "jobs" / f"{project}-{i}-prepare.json"
     if p.get("setup") and not sw.load(ready, {"ok": True})["ok"]:  # main changed under finished work
         do_prepare(sw, project, i)
@@ -376,6 +380,9 @@ def do_publish(sw, project, i):
     container.begin(sw, p, wt)
     sw.git(wt, "fetch", "origin", "-q")
     before = sw.git(wt, "rev-parse", "HEAD").stdout.strip()
+    if sw.runners.codex.ours_open(sw, wt):  # not begun here, so it is not ended either
+        why = "a merge is open in the folder. Finish it and commit"
+        return sw.save(out, {"ok": False, "why": why, "tail": ""})
     m = sw.git(wt, "merge", f"origin/{p.get('main', 'main')}", "--no-edit")
     if m.returncode:
         sw.git(wt, "merge", "--abort")
