@@ -49,7 +49,8 @@ def say(x):
 def child(name, **k):
     p = subprocess.Popen(["sleep", "60"], start_new_session=True, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **k)
-    (d / name).write_text(str(p.pid))
+    (d / (name + ".tmp")).write_text(str(p.pid))
+    os.replace(d / (name + ".tmp"), d / name)
 
 
 u = do.get("usage", {"input_tokens": 100, "cache_creation_input_tokens": 20, "cache_read_input_tokens": 300, "output_tokens": 7})
@@ -1833,9 +1834,12 @@ class Shots(Base):
 class Unreadable(Base):
     """The file of a card cannot be read while its bot works."""
 
+    def heard(self):
+        """Until the last of what the bot has said so far is in the card. Later it would be written over what a test did."""
+        self.until(lambda: ((self.cards_of_ours()[0]["runs"][-1]["usage"] or {}).get("output_tokens")) == 7)
+
     def spoil(self, card):
-        # once it has written down the last of what the bot has said so far, or it would write the card over this
-        self.until(lambda: self.cards_of_ours()[0]["runs"][-1]["usage"]["output_tokens"] == 7)
+        self.heard()
         f = self.s.ROOT / "cards" / f"{card['id']}.json"
         f.write_text("{not a card")
         self.addCleanup(f.unlink, True)
@@ -1852,7 +1856,7 @@ class Unreadable(Base):
     def test_one_bad_read_does_not_stop_it(self):
         card = self.started(sleep=12)
         f = self.s.ROOT / "cards" / f"{card['id']}.json"
-        self.until(lambda: self.cards_of_ours()[0]["runs"][-1]["usage"]["output_tokens"] == 7)
+        self.heard()
         whole = f.read_text()
         f.write_text("{not a card")
         self.addCleanup(f.unlink, True)
@@ -1863,7 +1867,9 @@ class Unreadable(Base):
 
     def test_a_pass_ends_everything_of_such_a_card_and_one_bot_works_at_a_time(self):
         card = self.started(setsid=True)
+        self.until((self.fake / "setsid.pid").exists)
         child = int((self.fake / "setsid.pid").read_text())
+        self.heard()
         os.kill(card["runs"][-1]["pid"], signal.SIGKILL)  # so only the scheduler can do it
         self.spoil(card)
         self.tick()
