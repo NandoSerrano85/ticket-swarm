@@ -903,6 +903,7 @@ def schedule(st, now, dry, woken):
         e["senior"] = strong or e.get("senior", False)
         by = "senior" if strong else "builder"
         run = budget.begin(sys.modules[__name__], p, i, it, by, wt)
+        runners.codex.forget(sys.modules[__name__], wt, ("uncommitted",))  # it was about the builder before
         body = build_body(p, pr, i, it, wt, feedback)
         if strong and n > 1:
             body += "\nThe earlier attempt's commits are on this branch. Find out why it failed, keep what is right and redo the rest.\n"
@@ -1287,7 +1288,9 @@ def schedule(st, now, dry, woken):
                 main = at(projs[pr], items(pr)[i]).get("main", "main")
                 save(ROOT / "jobs" / f"{pr}-{i}-prepare.json", {"ok": False})  # main may need other packages now
                 git(wt, "fetch", "origin", "-q")
-                if git(wt, "merge", f"origin/{main}", "--no-edit").returncode:
+                # not where a commit is still to be made or a merge is open: the abort would take the bot's work
+                held_back = runners.codex.held_back(sys.modules[__name__], wt)
+                if not held_back and git(wt, "merge", f"origin/{main}", "--no-edit").returncode:
                     git(wt, "merge", "--abort")
                 e.update(state="verifying", glitches=e.get("glitches", 0) + 1, recheck=False, sha="", why="")
                 e.pop("ended", None)
@@ -1423,7 +1426,8 @@ def schedule(st, now, dry, woken):
                 elif c["status"] == "blocked" and docker_off(f"{last['summary']} {fault}"):
                     wait_for_docker(pr, i, e)
                 elif c["status"] in ("blocked", "triage", "scheduled"):
-                    park(pr, i, e, (last["summary"] or c["error"] or "the bot stopped and asked for help"))
+                    why = last["summary"] or c["error"] or "the bot stopped and asked for help"
+                    park(pr, i, e, why, infra=bool(c.get("infra")))
                 elif c["status"] != "running" and sum(r["outcome"] not in runners.FREE for r in c["runs"]) >= 2:
                     card_command(p["board"], "block", "--kind", "capability", e["card"], "swarm: run limit")
                     park(pr, i, e, "the bot ended twice without a result: " + fault[:200], infra=True)
