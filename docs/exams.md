@@ -296,3 +296,53 @@ Bots get a copy with no Git history. A bot that opens the exam folder, the solut
 Kind `audit`, `check` without `expect`, and `plan` without `requests` test the other bots with a `card.md` and a `solution.txt`. The format is at the top of `exam.py`.
 
 Your tasks contain your code. `.gitignore` keeps them out of this repo.
+
+## Use the tasks with Harbor
+
+[Harbor](research.md#sources) runs agents on tasks in containers. `swarm exam harbor` writes your exam tasks in its format, so you can run other agents on them.
+
+```bash
+swarm exam harbor practice --to ~/harbor-tasks --image python:3.12          # every task of the set that can go
+swarm exam harbor practice export-csv --to ~/one-task --image python:3.12   # one task
+```
+
+Only you can run it, from a terminal. It needs Harbor 0.32.0 and Docker with Compose to use what it writes. Harbor needs Python 3.12 or newer, so install it in a place of its own: `pip install harbor==0.32.0`.
+
+**Prove the export first.** With Docker running:
+
+```bash
+harbor run -p ~/harbor-tasks -a oracle   # applies the real fix: every task must get 1
+harbor run -p ~/harbor-tasks -a nop      # does nothing: every task must get 0
+```
+
+If the second one gives a task 1, its hidden tests pass without any work in that image, so do not use the task there. On the demo, both gave that for all 8 exported tasks, with the `python:3.12` image on Linux. No model was run on them. A project of your own may need more in its image.
+
+**The folder is private.** It holds your code, the hidden tests and the answers.
+
+**Which tasks go.** Tasks of kind `build` that `swarm exam check` calls fair. Every other task is named with the reason:
+
+- another kind, or a task with `"expect"`, such as one where stopping is right
+- a task that is graded in a browser
+- a `grade.sh` that uses `$RESULT` or `$SWARM_ROOT`
+- a link in the repo that leads out of it
+- a real fix that deletes a test or changes a `protected` file, as it could only get 0
+- a `grade.sh`, a set-up command or a card text that names a folder of your computer. The repo's own folder in the card text is written as `/app`
+
+**The image.** `--image` wins. Without it the project's [container image](configuration.md#run-proofs-and-checks-in-a-container) is used. It needs bash, git and the usual tools such as `cp`, `rm` and `find`, and what your tests need. The set-up command runs while the image is built: `container.setup` if the project has one, else `setup`. Everything in the container runs as root.
+
+**How a task is graded.** In a container of its own, so the agent cannot change the tools that grade it. Only `/app` goes there. There, git folders of the agent are removed unread. Three checks of the swarm come first, in the order of the exam. Each gives 0, and the output names the files:
+
+1. a change outside the item's `area` and `also_allowed`
+2. a deleted or renamed test, which is any file with `test` or `spec` in its path
+3. a change to a `protected` file
+
+The agent need not commit, unlike a bot in the exam. Files that the ignore rules of the start name do not count, and are not carried over, so what the agent installed in them is not used either. Then the hidden files are laid over, and `grade.sh` decides.
+
+**What does not carry over:**
+
+- The cheat check. Nothing reads what the agent ran, and `forbid` does nothing. The network is open, as Harbor leaves it, so that an agent can reach its model. An agent can reach anything else too, such as a public copy of your repo with the fix in it.
+- The weekly limit of 60 runs.
+- The card's extras: project memory, lessons and the notes on small faults. The agent gets the goal, the proof, the area, the `protected` paths, that tests stay, the decisions in `notes` and `rules.md`.
+- Empty folders, and links that lead out of `/app`.
+
+**Limits.** The hidden tests run the agent's code, so code that is written to cheat a test runner can fake a pass. A set-up that writes a different file each time, outside what git ignores, fails every run: the oracle shows it. Only tried with Docker on Linux.
