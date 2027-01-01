@@ -36,6 +36,8 @@ One scheduler, written in plain Python, runs every two minutes, and within secon
 | A plan waits for an item that no request asked for, or that was given up | The plan goes back to the planner. If an item is given up later, the daily summary and `swarm status` name what waits for it |
 | The computer cannot be measured | Work under way goes on. Nothing new starts, and you are told once |
 | Docker is off and a proof, check or push needs it | The item keeps its place and costs no attempt. That project starts nothing new, other projects go on, and it continues by itself when Docker runs. Code asks Docker, so printing the message is not enough. This also holds for a browser check of your own that starts Docker |
+| A [container](configuration.md#run-proofs-and-checks-in-a-container) is needed and its image is missing, or its setting is wrong | The item keeps its place and costs no attempt. That project starts nothing new, you are told once, and it goes on by itself when all is there. A command never runs outside instead |
+| A container does not start, or its `setup` also fails without the change | You are told, and it is tried again like a crash. No attempt is lost |
 | A bot cannot log in | A quiet 3 minute pause, because one failure is often a glitch. After a second one you are told, and it tries again every 15 minutes |
 | Usage limit | One pause for everything, from 30 minutes up to 4 hours. Hermes 0.19.0 and older cannot pause a board, so there the waiting cards are held one by one and come back when the pause ends |
 | Five items fail in a row | That project pauses for a day |
@@ -53,6 +55,8 @@ After a regular pass, `cleanup.py` puts things back. It needs no command and no 
 | A bot still working on an item that is parked or over | At once |
 | Servers and other processes left running in the item's folder | Before each check, and when the folder goes |
 | Anything a proof, check, build or `setup` command started | When that command ends or runs out of time |
+| A project's [container](configuration.md#run-proofs-and-checks-in-a-container) and its copy of the folder | When its command ends. If the step was killed, before the next one, or when the folder goes |
+| Folders that the container keeps for an item | When the item is over |
 | The worktree of an item that was merged, set aside, replaced or dropped | At once |
 | The worktree of a parked item | After three days, or three days after its next retry was due. A later try goes on from its branch |
 | The branch, here and on GitHub | At once when merged, if nobody has added to it |
@@ -85,6 +89,7 @@ It never touches your own worktrees, a branch it did not make, a branch with new
 | `trial.py` | Which change the loop may make, and trying it on a copy of the bot |
 | `cleanup.py` | Puts things back when work ends |
 | `budget.py` | Knows what a normal run costs, and when one is [stopped](configuration.md#stop-a-runaway-run) |
+| `container.py` | Runs a project's proofs and checks [in a container](configuration.md#run-proofs-and-checks-in-a-container), if it names an image |
 | `faults.py` | Puts [small faults](configuration.md#small-faults-in-changed-lines) into changed lines, to see if a test notices them |
 | `wake.py` | Notices finished work [between two regular passes](#when-something-finishes) |
 | `reports.py` | Status, the live scoreboard, costs and scans |
