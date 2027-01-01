@@ -273,6 +273,7 @@ def seal():
         ROOT / "lessons.py",
         ROOT / "review.py",
         ROOT / "runners.py",
+        ROOT / "codex.py",
         ROOT / "cleanup.py",
         ROOT / "container.py",
         ROOT / "inside.py",
@@ -1189,6 +1190,11 @@ def schedule(st, now, dry, woken):
             said.append(
                 "🔑 Claude Code is not logged in, or its login has expired. Run `claude auth login`, or `claude setup-token`. "
                 "Everything is paused. I try again every 15 minutes, or run `swarm resume` to go on right away."
+            )
+        elif st["login_fails"] == 2 and why.lstrip().startswith("codex:"):
+            said.append(
+                "🔑 Codex CLI is not logged in, or its login has expired. Run `codex login`. Everything is paused. I try "
+                "again every 15 minutes, or run `swarm resume` to go on right away."
             )
         elif st["login_fails"] == 2:
             said.append(

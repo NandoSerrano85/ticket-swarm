@@ -648,7 +648,7 @@ class Settings(Base):
             [],
             {"planner": "claude"},
             {"officer": "claude"},
-            {"builder": "codex"},
+            {"builder": "gemini"},
             {"builder": True},
             {"builder": {}},
             {"builder": {"use": "claude", "model": "--dangerously-skip-permissions"}},
@@ -656,6 +656,7 @@ class Settings(Base):
             {"builder": {"use": "claude", "api_key": "yes"}},
             {"builder": {"use": "claude", "sandbox": 0}},
             {"builder": {"use": "claude", "mode": "auto"}},
+            {"builder": {"use": "claude", "network": True}},  # only Codex CLI closes the network
         ):
             self.assertIn("runners", wrong({"runners": bad}), bad)
         for c in ({"image": "img", "bots": True}, {"image": "img", "nonsense": 1}):

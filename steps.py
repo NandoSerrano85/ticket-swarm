@@ -253,9 +253,13 @@ def do_verify(sw, project, i):
         pass
     inside.close(wt)
     container.begin(sw, p, wt)
-    spoilt = sw.runners.nested(sw, wt) or inside.take(sw, p, wt)
+    spoilt = sw.runners.nested(sw, wt)
+    unmade, nobody = sw.runners.codex.uncommitted(sw, wt)  # what code would not commit for a bot that cannot itself
+    spoilt = spoilt or ("" if nobody else unmade) or inside.take(sw, p, wt)
     frontend.clear(frontend.shots(sw, project, i))  # what the builder left there, before anyone reads it
     sha, t0 = sw.git(wt, "rev-parse", "HEAD").stdout.strip(), time.time()
+    if nobody:
+        return sw.save(out, {"ok": False, "why": unmade, "tail": "", "sha": sha, "infra": True, "keep": True})
     ready = sw.ROOT / "jobs" / f"{project}-{i}-prepare.json"
     if p.get("setup") and not sw.load(ready, {"ok": True})["ok"]:  # main changed under finished work
         do_prepare(sw, project, i)

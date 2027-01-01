@@ -6,6 +6,8 @@
 - With `"review": false`, code reaches main with no person looking. Use branch protection, CI and a deploy approval as further layers. The swarm never overrides them.
 - Bot-written code and your checks run with a cleaned environment: variables that look like tokens, keys or passwords are removed. Files on disk are still readable, unless the project runs its proofs and checks [in a container](docs/configuration.md#run-proofs-and-checks-in-a-container). The bots can [work in one](docs/configuration.md#let-the-bots-work-in-the-container) too. Without that they run outside. That page lists what stays outside in both cases.
 - Bots [on Claude Code](docs/configuration.md#what-a-bot-on-claude-code-can-do) write only where its sandbox lets them, and what they write runs later without it, in proofs and checks. They can read most of your files and reach any host that speaks through its proxy.
+- Bots [on Codex CLI](docs/configuration.md#what-a-bot-on-codex-cli-can-do) write only in their folder and have no network, unless you give it. The swarm commits their work. They can read most of your files.
+- On Linux, a single file that either sandbox closes [can be read after it is replaced](docs/configuration.md#a-closed-file-that-is-replaced).
 - The security officer sends package names and versions to OSV. It sends no code.
 
 ## Reporting a problem
