@@ -9,6 +9,8 @@
   swarm exam demo frontend                          six screens for the builder, each with a trap, graded in a real browser
   swarm exam demo frontend-checker                  24 changes to those screens for the checker: 12 with a fault the browser check
                                                     lets through, and 12 good ones
+  swarm exam harbor <set> [task] --to <folder> [--image <image>]
+                                                    owner only; writes build tasks for Harbor, to run other agents on them
   swarm exam draft <project> <commit> "<test command>"   owner only; makes a practice task from a finished commit
   swarm exam run <project> [--set S] [--tasks N] [--runs N]   owner only; picks up where it stopped
   swarm exam run <project> --reviewer               the same for the optional swarm-reviewer, on tasks with a change to judge
@@ -66,6 +68,7 @@ import time
 from pathlib import Path
 
 import frontend
+import harbor
 import officer
 import reports
 import review
@@ -75,6 +78,7 @@ import steps
 BOTS = {"build": "builder", "check": "checker", "plan": "planner", "audit": "officer"}
 SETS = ("practice", "held_out", "sealed")
 WEEKLY, FAIR_RUNS = 60, 3
+GRADE_MINUTES = 20  # what grade.sh gets if a task names no "grade_minutes"
 VERDICTS = ("pass", "fail")
 AUDITS = ("flaw", "sound")
 DEMOS = {
@@ -591,7 +595,7 @@ def grade(sw, t, work, answer):
     r = sw.sh(
         f"WORK={shlex.quote(str(copy))} RESULT={shlex.quote(str(result))} {more}bash {shlex.quote(str(script))}",
         cwd=copy,
-        timeout=t.get("grade_minutes", 20) * 60,
+        timeout=t.get("grade_minutes", GRADE_MINUTES) * 60,
     )
     shutil.rmtree(copy, ignore_errors=True)
     if t.get("browser") and r.returncode == NO_GRADER:
@@ -1265,6 +1269,9 @@ def command(sw, a):
     if a[:1] == ["demo"] and len(a) < 3 and "".join(a[1:]) in DEMOS:
         sw.owner_only()
         return demo(sw, DEMOS["".join(a[1:])])
+    if a[:1] == ["harbor"]:
+        sw.owner_only()
+        return harbor.command(sw, a[1:])
     if a[:1] == ["draft"] and len(a) in (4, 5):
         sw.owner_only()
         return draft(sw, *a[1:])

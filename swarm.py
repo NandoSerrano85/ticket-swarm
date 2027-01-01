@@ -19,6 +19,7 @@
   swarm.py inbox <project> "..."     hand over product information or a request as plain text
   swarm.py upgrade                   owner only: test and install the newest version of this system; --back undoes it
   swarm.py exam check|run|results|compare   test the bots on real past work; see exam.py
+  swarm.py exam harbor <set> --to <folder>   owner only: write exam tasks for Harbor, to run other agents on them
   swarm.py improve on|off <project>  owner only: let it test one small change a week; also accept|reject
   swarm.py ui <project> <id>         check one item's screens for accessibility, size, speed and focus
   swarm.py tickets <project>         which ticket files can start now, and what holds up the rest
@@ -261,6 +262,7 @@ def seal():
         ROOT / "memory.py",
         ROOT / "intake.py",
         ROOT / "exam.py",
+        ROOT / "harbor.py",
         ROOT / "improve.py",
         ROOT / "trial.py",
         ROOT / "lessons.py",
