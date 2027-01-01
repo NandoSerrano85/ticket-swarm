@@ -157,6 +157,7 @@ def upgrade(sw, st, back=False):
                 "lessons.py",
                 "review.py",
                 "runners.py",
+                "codex.py",
                 "budget.py",
                 "faults.py",
                 "container.py",
