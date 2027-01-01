@@ -96,6 +96,12 @@ def upgrade(sw, st, back=False):
         )
     if sw.exam.running(sw):
         sys.exit("An exam is running, and it must end with the bots it started with. Run this again when it is over.")
+    at_work = sw.runners.busy(sw) if back else []
+    if at_work:  # an earlier version may not know these cards, and would start a second bot in the same folder
+        sys.exit(
+            f"A bot on Claude Code is at work ({', '.join(at_work)}), and an earlier version may not know of it. "
+            "Run this again when it is done."
+        )
     if back:
         if not keep.exists():
             sys.exit("there is no earlier version to go back to")
@@ -150,6 +156,7 @@ def upgrade(sw, st, back=False):
                 "trial.py",
                 "lessons.py",
                 "review.py",
+                "runners.py",
                 "budget.py",
                 "faults.py",
                 "container.py",

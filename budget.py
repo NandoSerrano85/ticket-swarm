@@ -10,6 +10,7 @@ import statistics
 import time
 
 import reports
+import runners
 import trial
 
 FEW = 10  # with fewer finished runs nobody can say what is normal
@@ -51,7 +52,9 @@ def model(sw, bot):
 
 def begin(sw, p, i, it, bot, wt):
     """What is known before a card is made. Earlier runs in the same folder are not this one's cost."""
-    run = {"repo": p.get("repo_name", ""), "bot": bot, "model": model(sw, bot), "size": it["size"]}
+    # a run on another program says its model itself, once it works
+    named = "" if runners.settings(p, bot) else model(sw, bot)
+    run = {"repo": p.get("repo_name", ""), "bot": bot, "model": named, "size": it["size"]}
     return {**run, "head": sw.git(wt, "rev-parse", "HEAD").stdout.strip(), "starts": 1, "spent": spent(sw, p, i, bot)}
 
 
@@ -64,6 +67,7 @@ def of(e):
 def started(sw, p, i, run, starts):
     """Hermes starts a bot again after a usage limit or a crash. What the lost start cost is not the new one's.
     If the cost cannot be read, the next pass tries again."""
+    run["model"] = runners.model_of(sw, run["card"]) or run["model"]
     if run["spent"] is None or starts > run["starts"]:
         n = spent(sw, p, i, run["bot"])
         if n is not None:
@@ -107,6 +111,8 @@ def note(sw, p, project, i, e, stopped=False):
     often smaller, and so are rounds of fixes."""
     run = of(e)
     e.pop("run", None)
+    if run:
+        run["model"] = runners.model_of(sw, run["card"]) or run["model"]
     n = cost(sw, p, i, run) if run and (stopped or committed(sw, p, i, run)) else 0
     if not n:
         return
