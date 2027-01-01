@@ -81,6 +81,16 @@ def live_steps(sw):
     return sorted({(m[2], m[3], m[1]) for m in found if m})
 
 
+def unknown_cards(sw, st, keep):
+    """The items whose card is for a program that the version in `keep` does not have, and has not ended."""
+    old = keep / "runners.py"
+    if not old.exists() or re.search(r"^import codex$", old.read_text(errors="replace"), re.M):
+        return []  # one without `runners.py` takes every card of ours for gone, and parks its item
+    ours = {c["id"] for c in sw.runners.every(sw) if c["settings"].get("use") == "codex"}
+    held = (k for k, e in st["items"].items() if e["state"] in ("building", "checking") and e.get("card") in ours)
+    return sorted(held)
+
+
 def upgrade(sw, st, back=False):
     keep = sw.ROOT / "previous"
     live = live_steps(sw)
@@ -99,12 +109,19 @@ def upgrade(sw, st, back=False):
     at_work = sw.runners.busy(sw) if back else []
     if at_work:  # an earlier version may not know these cards, and would start a second bot in the same folder
         sys.exit(
-            f"A bot on Claude Code is at work ({', '.join(at_work)}), and an earlier version may not know of it. "
+            f"A bot on Claude Code or Codex CLI is at work ({', '.join(at_work)}), and an earlier version may not know "
+            "of it. "
             "Run this again when it is done."
         )
     if back:
         if not keep.exists():
             sys.exit("there is no earlier version to go back to")
+        waiting = unknown_cards(sw, st, keep)
+        if waiting:  # it would fail on them in every pass
+            sys.exit(
+                f"The earlier version does not know Codex CLI, and items still wait for a bot on it ({', '.join(waiting)}). "
+                "Let them end, or drop them, and run this again."
+            )
         install(sw, keep, st)
         st["harness"] = st.pop("harness_before", "")  # so the newer version can be installed again
         print("\n".join([*st.pop("unsaid", []), "The earlier harness is back."]))  # it may not know of kept messages

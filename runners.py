@@ -97,6 +97,13 @@ class Claude:
         return {k: sw.ENV[k] for k in names if sw.ENV.get(k)}
 
     @staticmethod
+    def lacking(sw, settings):
+        """Why a run with these settings could not sign in, or nothing."""
+        if settings.get("api_key") and not sw.ENV.get("ANTHROPIC_API_KEY"):
+            return "`api_key` is true, and ANTHROPIC_API_KEY is not set"
+        return ""
+
+    @staticmethod
     def unsafe(sw, p):
         """Why a bot with a sandbox cannot work on this project's repo, or nothing."""
         return unlockable(sw, p)
@@ -483,6 +490,9 @@ def missing(sw, program, chosen):
     if CHECKED[key] < program.oldest:
         said, need = (".".join(map(str, v)) for v in (CHECKED[key], program.oldest))
         return f"{program.title} {said} is installed, and {need} or newer is needed"
+    why = program.lacking(sw, chosen)
+    if why:
+        return why
     lacks = [x for x in program.needs(sw, chosen) if not shutil.which(x, path=sw.ENV["PATH"])]
     return f"{program.title} needs {' and '.join(lacks)} here, which was not found" if lacks else ""
 
@@ -890,6 +900,7 @@ def card(sw, card):
         "status": c["status"],
         "result": c["result"],
         "error": c["error"],
+        **({"infra": True} if c.get("infra") else {}),  # blocked, and nobody's fault
         "runs": [{k: r.get(k) for k in keys} for r in c["runs"]],
     }
 
@@ -1080,6 +1091,7 @@ def step(sw, st, now):
     with never stops the others."""
     if not st["enabled"] or not (sw.ROOT / "cards").is_dir():
         unpin(sw)
+        sweep(sw)
         return []
     said = []
 
@@ -1139,6 +1151,15 @@ def one(sw, st, key, p, cid, said):
         st["items"][key]["why"] = ""
 
 
+def sweep(sw):
+    """While the swarm is off, no card is put back. The folder of a run whose watcher is gone, which may hold a key,
+    is removed all the same."""
+    for c in every(sw):
+        pid = c["runs"][-1].get("pid") if c["status"] == "running" and c["runs"] else 0
+        if not pid or not sw.still(pid, path(sw, c["id"], "pid")):
+            drop_homes(sw, c["id"])
+
+
 def lost_folder(sw, card):
     """The folder of a card that waits to be started is gone, so it never can be."""
     c = read(sw, card) if ours(card) else None
@@ -1165,14 +1186,14 @@ def start(sw, cid):
     log = open(sw.ROOT / "jobs" / f"{cid}.log", "a")
     with log, held(sw, cid) as c:
         if c["bot"] in WRITERS:  # what was said about the last builder here is over
-            codex.uncommitted(sw, c["workdir"])
+            codex.forget(sw, c["workdir"], ("uncommitted",))
         if c["settings"].get("sandbox", True):
             note = seen_by_a_bot(sw, c["workdir"])
             note.parent.mkdir(exist_ok=True)
             note.touch()
         run = {"outcome": None, "summary": "", "error": "", "started": int(time.time()), "ended": None}
         c["runs"].append({**run, "claimed": False, "usage": None, "model": ""})
-        c.update(status="running", error="", result="")
+        c.update(status="running", error="", result="", infra=False)
         path(sw, cid, "pid").write_text("")
         watcher = subprocess.Popen(
             [sys.executable, "-I", str(sw.ROOT / "swarm.py"), "_bot", cid],
@@ -1218,9 +1239,13 @@ def follow(sw, c, program, reader, stop, errors):
     """Start the bot and read what it says until it ends, its time is up or we are told to stop."""
     system = path(sw, c["id"], "system.md")
     said = program.instructions(sw, c, profile(sw, c["bot"], "SOUL.md"))
-    system.write_text(said + program.before(sw, c), encoding="utf-8")
-    make_temporary(c["id"])
-    cmd = program.command(sw, c, find(sw, program), system)
+    try:
+        system.write_text(said + program.before(sw, c), encoding="utf-8", errors="replace")
+        make_temporary(c["id"])
+        cmd = program.command(sw, c, find(sw, program), system)
+    except codex.Stuck as x:
+        reader.stuck = str(x)
+        return None, False
     end = time.time() + c["runtime"]
     with open(path(sw, c["id"], "md"), "rb") as card, open(errors, "w") as err:
         bot = subprocess.Popen(
@@ -1301,12 +1326,17 @@ def finish(sw, cid, reader, code, late, errors, stopped=False):
     program, who = PROGRAMS[c["settings"]["use"]], c["settings"]["use"]
     end = None
     if not c["runs"][-1]["outcome"]:  # else the scheduler stopped it, and has written that down
-        if late and not reader.result:
+        stuck = getattr(reader, "stuck", "")
+        if stuck:
+            end = "blocked", "blocked", f"{who}: nothing was started, because {stuck}", ""
+        elif late and not reader.result:
             end = "timed_out", "ready", "", f"{who}: it ran out of time"
         elif stopped and not reader.result and sum(r["outcome"] == "shut_down" for r in c["runs"]) < SHUTDOWNS:
             end = "shut_down", "ready", "", f"{who}: a shutdown stopped it while it worked"
         else:
             end = reader.end(code, errors)
+    if end and end[0] in ("crashed", "rate_limited") and getattr(reader, "failure", ""):
+        print(f"{who} said: {sw.security.redact(reader.failure)[:2000]}", flush=True)  # into the card's log
     program.after(sw, c, end)  # before the card says `done`, and not while it is held, because git can take a while
     with held(sw, cid) as c:
         if not c or not c["runs"]:
@@ -1318,4 +1348,4 @@ def finish(sw, cid, reader, code, late, errors, stopped=False):
         outcome, status, summary, error = end
         run.update(outcome=outcome, summary=summary, error=error, ended=int(time.time()))
         if c["status"] == "running":
-            c.update(status=status, result=summary, error=error)
+            c.update(status=status, result=summary, error=error, infra=bool(getattr(reader, "stuck", "")))

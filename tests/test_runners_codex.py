@@ -88,6 +88,7 @@ failures = {
     "renew": "Your access token could not be refreshed. Please log out and sign in again.",
     "forbidden": "unexpected status 403 Forbidden: usage limit, url: http://x",
     "server": "We\\u2019re currently experiencing high demand, which may cause temporary errors.",
+    "model": "The model is not supported. " + "ghp_" + "a1B2" * 9,
 }
 if kind in failures:
     say({"type": "error", "message": failures[kind]})
@@ -377,31 +378,30 @@ class Conflict(Base):
                 self.git("add", ".gitattributes", cwd=wt)
                 self.git("commit", "-qm", "attribute", cwd=wt)
                 self.git("config", key, f"sh -c 'touch {self.fake}/ran; cat'")
-                card = {"workdir": str(wt), "main": "main"}
-                self.assertEqual(self.s.runners.codex.start_merge(self.s, card), [])
+                card = {"workdir": str(wt), "main": "main", "bot": "builder", "title": "t"}
+                with self.assertRaisesRegex(self.s.runners.codex.Stuck, "may not merge"):
+                    self.s.runners.codex.prepare(self.s, card)
                 self.assertFalse((self.fake / "ran").exists())
                 self.git("config", "--unset", key)
-                self.assertEqual(self.s.runners.codex.start_merge(self.s, card), ["app/one"])
+                self.assertIn("app/one", self.s.runners.codex.prepare(self.s, card))
                 self.git("merge", "--abort", cwd=wt)
                 self.git("worktree", "remove", "--force", str(wt))
                 self.git("branch", "-qD", "x-s1")
                 self.git("reset", "-q", "--hard", "HEAD~1")
                 self.git("push", "-qf", "origin", "main")
 
-    def test_uncommitted_work_is_not_mixed_into_a_merge(self):
+    def test_work_that_was_left_is_committed_by_itself_before_a_merge(self):
         wt = self.conflict()
         (wt / "app/left").write_text("left\n")
         self.plan({"do": "blocked"})
         card = self.s.make_card(self.s.projects()["p"], "x: g", "body", "builder", wt, "k")
         self.s.runners.start(self.s, card)
         self.settle()
-        self.assertNotIn("conflicts with", self.calls()[0]["system"])
-        self.assertNotEqual(
-            subprocess.run(
-                ["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=wt, capture_output=True
-            ).returncode,
-            0,
-        )
+        system = self.calls()[0]["system"]
+        self.assertIn("committed what an earlier run or a check had left in your folder: app/left", system)
+        self.assertIn("conflicts with `origin/main`", system)
+        self.assertEqual(self.git("show", "--name-only", "--format=%s", "HEAD", cwd=wt).split("\n")[-1], "app/left")
+        self.assertTrue(self.git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=wt))
 
 
 class Ends(Base):
@@ -679,6 +679,604 @@ class Repo(Base):
         with contextlib.redirect_stdout(io.StringIO()):
             with contextlib.suppress(SystemExit):
                 self.s.main(["validate", "p"])
+
+
+# a signing program: the calls named in `fail` fail, those in `kill` end the git that asked, the rest sign
+SIGNER = """#!@PYTHON@
+import os, signal, sys, time
+from pathlib import Path
+
+d = Path(__file__).resolve().parent
+n = int((d / "signed").read_text()) + 1 if (d / "signed").exists() else 1
+(d / "signed").write_text(str(n))
+sys.stdin.read()
+if n in @KILL@:
+    os.kill(os.getppid(), signal.SIGTERM)
+    time.sleep(5)
+if n in @FAIL@ or n in @KILL@:
+    sys.exit(1)
+if @SLEEP@:
+    (d / "signing").write_text("")
+    os.execv("/bin/sh", ["sh", "-c", "exec sleep @SLEEP@ >/dev/null 2>&1"])
+print("-----BEGIN PGP SIGNATURE-----\\nx\\n-----END PGP SIGNATURE-----")
+print("\\n[GNUPG:] SIG_CREATED D 1 8 00 1 A", file=sys.stderr)
+"""
+
+
+class After(Base):
+    """A commit that failed, a conflict with `main`, and what is left in a folder."""
+
+    def signer(self, fail=(), kill=(), sleep=0):
+        f = self.fake / "signer"
+        text = SIGNER.replace("@PYTHON@", sys.executable).replace("@SLEEP@", str(sleep))
+        f.write_text(text.replace("@FAIL@", repr(tuple(fail))).replace("@KILL@", repr(tuple(kill))))
+        f.chmod(0o755)
+        self.git("config", "commit.gpgsign", "true")
+        self.git("config", "gpg.program", str(f))  # by its whole path
+
+    def main_gets(self, name, data):
+        f = self.repo / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(data)
+        self.git("-c", "commit.gpgsign=false", "add", name)
+        self.git("-c", "commit.gpgsign=false", "commit", "-qm", f"main: {name}")
+        self.git("push", "-q", "origin", "main")
+
+    def branch_gets(self, name, data):
+        wt, _ = self.s.worktree(self.s.projects()["p"], "x")
+        f = wt / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        if data is None:
+            f.unlink()
+        else:
+            f.write_bytes(data)
+        self.git("-c", "commit.gpgsign=false", "add", "-A", cwd=wt)
+        self.git("-c", "commit.gpgsign=false", "commit", "-qm", "mine", cwd=wt)
+        return wt
+
+    def conflicting(self, name="app/x/f", mine=b"mine\n", theirs=b"theirs\n", base=None):
+        if base is not None:
+            self.main_gets(name, base)
+        wt = self.branch_gets(name, mine)
+        self.main_gets(name, theirs)
+        return wt
+
+    def run_until(self, done, passes=14):
+        for _ in range(passes):
+            self.now = getattr(self, "now", time.time()) + 4000
+            self.go(now=self.now)
+            if done():
+                return
+        self.fail(f"{self.e()}\n{self.logs()}")
+
+    def on_branch(self, name):
+        return self.git("show", f"x-s1:{name}")
+
+    def through(self, **signer):
+        """A conflict that the builder resolves, with new work beside it, in a project that tries again by itself."""
+        self.set(auto=True)
+        self.conflicting()
+        self.signer(**signer)
+        self.plan({"files": {"app/x/f": "both\n", "app/x/work.txt": "work\n"}}, PASS)
+        self.item("x", proof="true")
+
+    def done_well(self):
+        self.assertEqual((self.on_branch("app/x/f"), self.on_branch("app/x/work.txt")), ("both", "work"), self.logs())
+        builders = [c for c in self.calls() if "You cannot commit" in c["system"]]
+        self.assertEqual((len(builders), self.e()["attempt"]), (1, 1), self.logs())
+
+    def test_a_commit_that_failed_is_made_by_code_on_the_retry_and_the_merge_is_kept(self):
+        self.through(fail=(1, 2))
+        self.run_until(lambda: self.state("x") == "parked")
+        wt = self.wt()
+        self.assertEqual((wt / "app/x/work.txt").read_text(), "work\n")
+        self.main_gets("app/x/repaired", b"r\n")  # as when `main` was mended meanwhile
+        self.run_until(lambda: self.state("x") not in ("parked", "verifying", "building"))
+        self.done_well()
+        self.assertEqual(self.on_branch("app/x/repaired"), "r", self.logs())
+
+    def test_a_commit_that_fails_again_leaves_the_work_and_counts_no_attempt(self):
+        self.through(fail=range(1, 40))
+        self.run_until(lambda: self.state("x") == "parked")
+        seen = self.e().get("glitches", 0)
+        self.run_until(lambda: self.e().get("glitches", 0) > seen and self.state("x") == "parked")
+        self.assertEqual((self.wt() / "app/x/work.txt").read_text(), "work\n")
+        self.assertEqual((self.wt() / "app/x/f").read_text(), "both\n")
+        self.assertEqual((len(self.calls()), self.e()["attempt"]), (1, 1), self.logs())
+
+    def test_a_git_that_is_ended_while_it_commits_is_followed_by_a_commit_at_verify(self):
+        self.through(kill=(1,))
+        self.run_until(lambda: self.state("x") not in ("building", "verifying"))
+        self.done_well()
+        self.assertNotEqual(self.state("x"), "parked", self.logs())
+
+    def test_the_second_attempt_is_not_lost_to_a_commit_that_fails(self):
+        self.set(auto=True)
+        self.signer(fail=(2, 3))
+        self.plan({"files": {"app/x/other": "o\n"}}, BUILD, PASS)
+        self.item("x", proof="test -f app/x/new.txt")
+        self.run_until(lambda: self.state("x") == "parked")
+        self.run_until(lambda: self.state("x") not in ("parked", "building", "verifying"))
+        self.assertEqual((self.on_branch("app/x/new.txt"), self.e()["attempt"]), ("n", 2), self.logs())
+
+    def test_the_note_of_a_failed_commit_stays_until_the_commit_is_made(self):
+        codex = self.s.runners.codex
+        wt, _ = self.s.worktree(self.s.projects()["p"], "x")
+        (wt / "app").mkdir(exist_ok=True)
+        (wt / "app/new").write_text("n\n")
+        codex.note(self.s, wt, "w", True, title="t", main="main", summary="Add it")
+        real, codex.commit = codex.commit, lambda *a: sys.exit("killed")
+        try:
+            with self.assertRaises(SystemExit):
+                codex.settle(self.s, wt)
+        finally:
+            codex.commit = real
+        self.assertEqual(codex.uncommitted(self.s, wt), ("w", True))
+        self.assertEqual(codex.settle(self.s, wt), ("", False))
+        self.assertEqual(self.git("log", "-1", "--format=%s", cwd=wt), "Add it")
+        self.assertEqual(codex.uncommitted(self.s, wt), ("", False))
+
+    def open_merge(self):
+        """A merge that someone else began, which leaves nothing to see in `git status`."""
+        self.item("x", proof="true")
+        wt = self.branch_gets("app/x/f", b"mine\n")
+        self.main_gets("app/other", b"o\n")
+        self.git("fetch", "-q", "origin", cwd=wt)
+        self.git("merge", "-q", "--no-commit", "--no-ff", "-s", "ours", "origin/main", cwd=wt)
+        return wt
+
+    def test_publishing_does_not_end_a_merge_that_it_did_not_begin(self):
+        wt = self.open_merge()
+        head = self.git("rev-parse", "HEAD", cwd=wt)
+        self.s.save(self.s.ROOT / "jobs/p-x-verify.json", {"sha": head})
+        self.s.steps.do_publish(self.s, "p", "x")
+        said = self.s.load(self.s.ROOT / "jobs/p-x-publish.json", {})
+        self.assertIn("a merge is open", said.get("why", ""), said)
+        self.assertTrue(self.git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=wt))
+
+    def test_nor_does_checking_again_once_main_is_repaired(self):
+        self.set(auto=True)
+        wt = self.open_merge()
+        self.e().update(state="parked", recheck=True, retry_at=1, attempt=1, why="w")
+        self.tick()
+        self.assertEqual(self.state("x"), "verifying", self.e())
+        self.assertTrue(self.git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=wt))
+
+    def test_without_a_sandbox_code_begins_the_merge_too(self):
+        self.set(runners={"builder": {"use": "codex", "sandbox": False}})
+        wt = self.conflicting()
+        self.plan({"files": {"app/x/f": "both\n"}})
+        self.item("x")
+        self.go()
+        self.assertIn("conflicts with `origin/main`", self.calls()[0]["system"], self.logs())
+        self.assertEqual(len(self.git("log", "-1", "--format=%p", cwd=wt).split()), 2, self.logs())
+
+    def test_a_conflict_that_code_may_not_merge_parks_the_item_and_pays_no_model(self):
+        self.set(auto=True)  # it is tried again later, and does not go back to the planner as a failure
+        wt = self.conflicting()
+        self.git("config", "merge.mine.driver", "false")
+        (self.repo / ".git/info/attributes").write_text("app/x/f merge=mine\n")
+        before = self.git("rev-parse", "HEAD", cwd=wt)
+        self.item("x")
+        said = self.go(3)
+        self.assertEqual((self.calls(), self.state("x"), self.e()["attempt"]), ([], "parked", 1), self.logs())
+        self.assertIn("may not merge", self.e()["why"])
+        self.assertTrue(self.e().get("retry_at"), self.e())
+        self.assertIn("merge `mine`", self.e()["why"], said)
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=wt), before)
+
+    def test_your_merge_driver_stops_nothing_where_git_itself_finds_no_conflict(self):
+        self.git("config", "merge.mine.driver", "false")
+        (self.repo / ".git/info/attributes").write_text("app/x/f merge=mine\n")
+        lines = [f"line {n}\n" for n in range(20)]
+        self.main_gets("app/x/f", "".join(lines).encode())
+        self.branch_gets("app/x/f", "".join(["mine\n", *lines[1:]]).encode())
+        self.main_gets("app/x/f", "".join([*lines[:-1], "theirs\n"]).encode())
+        self.item("x")
+        self.go()
+        self.assertEqual(len(self.calls()), 1, self.logs())
+
+    def test_a_folder_that_cannot_be_opened_counts_only_if_git_does_not_ignore_it(self):
+        codex = self.s.runners.codex
+        wt, _ = self.s.worktree(self.s.projects()["p"], "x")
+        (wt / "pgdata").mkdir()
+        real = os.scandir
+
+        def scandir(path="."):
+            if str(path).endswith("pgdata"):
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path)
+
+        os.scandir = scandir
+        try:
+            with self.assertRaisesRegex(OSError, "pgdata cannot be opened, and git does not ignore it"):
+                codex.repos(self.s, str(wt))
+            (self.repo / ".git/info/exclude").write_text("pgdata/\n")
+            self.assertEqual(codex.repos(self.s, str(wt)), [])
+        finally:
+            os.scandir = real
+
+    def attributes_on_main(self):
+        self.main_gets(".gitattributes", b"*.txt filter=mine\n")
+        self.git("config", "filter.mine.clean", "cat")
+
+    def test_the_filter_check_reads_main_whatever_you_have_checked_out(self):
+        self.git("checkout", "-qb", "mine")
+        self.git("checkout", "-q", "main")
+        self.main_gets("app/z.txt", b"a\n")
+        self.attributes_on_main()
+        self.git("checkout", "-q", "mine")
+        self.item("x")
+        said = self.go(3)
+        self.assertEqual((self.state("x"), self.calls()), ("approved", []), self.logs())
+        self.assertIn("filter `mine`", "".join(said))
+
+    def test_its_answer_is_kept_for_the_commit_of_main(self):
+        codex = self.s.runners.codex
+        self.main_gets("app/z.txt", b"a\n")
+        self.attributes_on_main()
+        first = codex.main_filtered(self.s, str(self.repo), "main")
+        self.assertIn("filter `mine`", first)
+        real, codex.index_of = codex.index_of, None
+        try:
+            self.assertEqual(codex.main_filtered(self.s, str(self.repo), "main"), first)
+        finally:
+            codex.index_of = real
+
+    def test_what_main_itself_says_is_never_the_bots_fault(self):
+        self.attributes_on_main()
+        self.plan(BUILD)
+        wt, _ = self.s.worktree(self.s.projects()["p"], "x")
+        card = self.s.make_card(self.s.projects()["p"], "x: g", "body", "builder", wt, "k")
+        self.s.runners.start(self.s, card)
+        self.settle()
+        why, nobody = self.s.runners.codex.uncommitted(self.s, wt)
+        self.assertTrue(nobody, why)
+        self.assertIn("`main` itself gives them to it", why)
+
+    def test_the_lock_of_a_git_is_named_whole_and_only_our_own_is_removed(self):
+        codex = self.s.runners.codex
+        wt, _ = self.s.worktree(self.s.projects()["p"], "x")
+        lock = Path(codex.index_lock(self.s, str(wt)))
+        (wt / "f").write_text("f")
+        lock.write_text("")
+        with self.assertRaises(RuntimeError) as x:
+            codex.git(self.s, str(wt), "add", "-A")
+        self.assertIn(f"the lock {lock} is there", str(x.exception))
+        self.assertTrue(lock.exists())
+        lock.unlink()
+        codex.git(self.s, str(wt), "add", "-A")
+        self.signer(sleep=20)
+        was, codex.GIT_SECONDS = codex.GIT_SECONDS, 3
+        try:
+            with self.assertRaisesRegex(RuntimeError, "did not end in 3 seconds"):
+                codex.git(self.s, str(wt), "commit", "-qm", "c")
+        finally:
+            codex.GIT_SECONDS = was
+        self.assertFalse(lock.exists())
+
+    def slow_filter(self, wt):
+        f = self.fake / "slow"
+        f.write_text("#!/bin/sh\nexec sleep 20 >/dev/null 2>&1\n")
+        f.chmod(0o755)
+        self.git("config", "filter.slow.clean", str(f))
+        (wt / ".gitattributes").write_text("*.slow filter=slow\n")
+
+    def test_after_our_own_time_limit_only_our_own_lock_is_removed(self):
+        codex = self.s.runners.codex
+        wt, _ = self.s.worktree(self.s.projects()["p"], "x")
+        (wt / "a.slow").write_text("a\n")
+        self.git("add", "a.slow", cwd=wt)
+        self.git("commit", "-qm", "a", cwd=wt)
+        lock = Path(codex.index_lock(self.s, str(wt)))
+        self.slow_filter(wt)
+        (wt / "a.slow").write_text("b\n")  # of the same length, so git has to run the filter to compare
+        was, codex.GIT_SECONDS = codex.GIT_SECONDS, 2
+        try:
+            with self.assertRaisesRegex(RuntimeError, "did not end in 2 seconds"):
+                codex.git(self.s, str(wt), "add", "-A")
+            self.assertFalse(lock.exists(), "the lock of the git that was stopped is left")
+            lock.write_text("")
+            with self.assertRaisesRegex(RuntimeError, "did not end in 2 seconds"):
+                codex.git(self.s, str(wt), "status")
+            self.assertTrue(lock.exists(), "a lock that was there before was removed")
+        finally:
+            codex.GIT_SECONDS = was
+
+    def test_a_git_that_a_signal_ends_is_named(self):
+        codex = self.s.runners.codex
+        wt, _ = self.s.worktree(self.s.projects()["p"], "x")
+        (wt / "f").write_text("f")
+        codex.git(self.s, str(wt), "add", "-A")
+        self.signer(kill=(1,))
+        with self.assertRaisesRegex(RuntimeError, "ended by signal 15"):
+            codex.git(self.s, str(wt), "commit", "-qm", "c")
+
+    def test_a_merge_of_main_that_was_cut_off_is_ended_and_made_again(self):
+        codex = self.s.runners.codex
+        wt = self.conflicting()
+        self.git("fetch", "-q", "origin", cwd=wt)
+        subprocess.run(["git", "merge", "origin/main"], cwd=wt, capture_output=True)
+        codex.note(self.s, wt, "w", True, title="t", main="main", summary="s", newest=True, committed=True)
+        self.assertEqual(codex.settle(self.s, wt), ("", False))
+        self.assertEqual(self.git("show", "HEAD:app/x/f", cwd=wt), "mine")
+        self.assertEqual(self.git("status", "--porcelain", cwd=wt), "")
+
+    def test_an_open_merge_without_a_note_is_still_checked_for_marks(self):
+        codex = self.s.runners.codex
+        wt = self.conflicting()
+        self.git("fetch", "-q", "origin", cwd=wt)
+        subprocess.run(["git", "merge", "origin/main"], cwd=wt, capture_output=True)
+        card = {"workdir": str(wt), "main": "main", "bot": "builder", "title": "t"}
+        self.assertIn("app/x/f", codex.prepare(self.s, card))
+        with self.assertRaisesRegex(codex.Spoilt, "conflict marks are left in app/x/f"):
+            codex.commit(self.s, card, "s")
+
+    def test_a_merge_that_git_cannot_begin_starts_no_run(self):
+        codex = self.s.runners.codex
+        wt = self.conflicting()
+        Path(codex.index_lock(self.s, str(wt))).write_text("")
+        card = {"workdir": str(wt), "main": "main", "bot": "builder", "title": "t"}
+        with self.assertRaisesRegex(codex.Stuck, "index.lock is there"):
+            codex.prepare(self.s, card)
+        self.assertFalse(codex.merge_open(self.s, str(wt)))
+
+    def test_a_merge_that_fails_without_a_conflict_leaves_none_open(self):
+        codex = self.s.runners.codex
+        wt = self.conflicting()
+        real, codex.index_lock = codex.index_lock, lambda *a: str(self.fake / "no-lock")
+        Path(real(self.s, str(wt))).write_text("")  # as one that appears just after the look for it
+        try:
+            card = {"workdir": str(wt), "main": "main", "bot": "builder", "title": "t"}
+            with self.assertRaisesRegex(codex.Stuck, "could not merge"):
+                codex.prepare(self.s, card)
+        finally:
+            codex.index_lock = real
+        self.assertFalse(codex.merge_open(self.s, str(wt)))
+
+    def test_an_old_git_takes_any_file_that_both_changed_for_a_conflict(self):
+        codex = self.s.runners.codex
+        wt = self.branch_gets("app/x/f", b"mine\n")
+        self.main_gets("app/other", b"o\n")
+        real = codex.git
+
+        def old(sw, cwd, *args, **k):
+            if args[0] == "merge-tree":
+                return subprocess.CompletedProcess(args, 129, "", "usage")
+            return real(sw, cwd, *args, **k)
+
+        codex.git = old
+        try:
+            self.assertFalse(codex.conflicts(self.s, str(wt), "origin/main"))
+            self.main_gets("app/x/f", b"theirs\n")
+            self.git("fetch", "-q", "origin", cwd=wt)
+            self.assertTrue(codex.conflicts(self.s, str(wt), "origin/main"))
+        finally:
+            codex.git = real
+
+    def test_a_writer_is_told_which_files_are_in_no_commit(self):
+        wt, _ = self.s.worktree(self.s.projects()["p"], "x")
+        (wt / "app/x").mkdir(parents=True)
+        for n in range(23):
+            (wt / f"app/x/scratch{n:02}").write_text("s")
+        self.item("x")
+        self.go()
+        system = self.calls()[0]["system"]
+        self.assertIn("are in no commit", system, self.logs())
+        self.assertIn("app/x/scratch00", system)
+        self.assertIn("app/x/scratch19 and 3 more. The swarm commits them", system)
+
+    def test_a_long_list_of_conflicts_says_how_many_more_and_how_to_see_them(self):
+        codex = self.s.runners.codex
+        wt = self.conflicting()
+        subprocess.run(["git", "merge", "origin/main"], cwd=wt, capture_output=True)
+        files = {f"f{n:02}": None for n in range(25)}
+        said = codex.merge_words(self.s, str(wt), "origin/main", files)
+        self.assertIn("f19 and 5 more. `git diff --name-only --diff-filter=U` lists them all", said)
+        self.assertNotIn("moved on", said)
+        self.main_gets("app/later", b"l\n")
+        self.git("fetch", "-q", "origin", cwd=wt)
+        self.assertIn("has moved on", codex.merge_words(self.s, str(wt), "origin/main", files))
+
+    def test_a_merge_that_was_left_open_says_when_main_has_moved(self):
+        self.conflicting()
+        self.plan({"do": "blocked"})
+        wt = self.wt()
+        for key in ("k", "k2"):
+            card = self.s.make_card(self.s.projects()["p"], "x: g", "body", "builder", wt, key)
+            self.s.runners.start(self.s, card)
+            self.settle()
+            self.main_gets(f"app/{key}", b"l\n")
+        self.assertNotIn("moved on", self.calls()[0]["system"])
+        self.assertIn("`origin/main` has moved on since this merge began", self.calls()[1]["system"], self.logs())
+
+    def no_marks(self, mine, **do):
+        wt = self.conflicting(name="app/x/pic", base=b"\0base", mine=mine, theirs=b"\0theirs")
+        self.plan(do)
+        card = self.s.make_card(self.s.projects()["p"], "x: g", "body", "builder", wt, "k")
+        self.s.runners.start(self.s, card)
+        self.settle()
+        self.assertIn("No marks are in these", self.calls()[0]["system"], self.logs())
+        return wt, self.s.runners.codex.uncommitted(self.s, wt)
+
+    def test_a_conflict_without_marks_that_was_not_touched_is_not_committed(self):
+        wt, (why, nobody) = self.no_marks(b"\0mine")
+        self.assertIn("app/x/pic conflicts and has no marks", why, self.logs())
+        self.assertFalse(nobody)
+        self.assertEqual(self.subject(wt), "mine")
+
+    def subject(self, wt):
+        return self.git("log", "-1", "--format=%s", cwd=wt)
+
+    def test_it_is_committed_when_the_summary_names_it(self):
+        wt, said = self.no_marks(b"\0mine", summary="Keep ours: app/x/pic")
+        self.assertEqual((said, self.subject(wt)), (("", False), "Keep ours: app/x/pic"), self.logs())
+
+    def test_a_longer_path_in_the_summary_does_not_name_it(self):
+        _, (why, _) = self.no_marks(b"\0mine", summary="Keep app/x/pic.old and app/x/picture")
+        self.assertIn("has no marks", why, self.logs())
+
+    def test_it_is_committed_when_the_bot_changed_it(self):
+        wt, said = self.no_marks(b"\0mine", files={"app/x/pic": "new"})
+        self.assertEqual((said, self.subject(wt)), (("", False), "Add the new file"), self.logs())
+
+    def test_a_file_that_one_side_removed_has_no_marks_either(self):
+        wt, (why, _) = self.no_marks(None)
+        self.assertIn("app/x/pic conflicts and has no marks", why, self.logs())
+
+    def test_what_the_service_said_of_a_failed_run_is_in_the_cards_log_without_secrets(self):
+        self.plan({"do": "model"})
+        self.item("x")
+        self.go()
+        run = self.cards_of_ours()[0]["runs"][-1]
+        self.assertIn(f"jobs/{self.cards_of_ours()[0]['id']}.log says more", run["error"])
+        self.assertIn("The model is not supported", self.logs())
+        self.assertNotIn("ghp_" + "a1B2" * 9, self.logs())
+
+    def test_no_stop_is_promised_for_a_program_that_cannot_be_stopped(self):
+        self.set(stop_at=3)
+        row = {"repo": "", "model": "", "size": "S", "cost": 1, "first": True}
+        rows = [{**row, "bot": b} for b in ("builder", "senior") for _ in range(10)]
+        (self.s.home("p") / "costs.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        said = self.s.budget.lines(self.s, "p")
+        self.assertEqual(
+            [("stopped above" in x) for x in said if "builder," in x or "senior," in x], [False, True], said
+        )
+
+    def waits(self, why):
+        self.item("x")
+        said = self.go(3)
+        self.assertEqual((self.state("x"), self.calls()), ("approved", []), self.logs())
+        self.assertIn(why, "".join(said))
+        self.assertIn(why, self.s.reports.status(self.s, self.st, []))
+
+    def test_a_card_waits_while_nobody_is_signed_in(self):
+        self.login.unlink()
+        self.waits("there is no " + str(self.login) + ". Run `codex login`")
+
+    def test_a_card_waits_for_a_key_that_is_asked_for_and_not_set(self):
+        self.set(runners={"builder": {"use": "codex", "api_key": True}})
+        self.waits("`api_key` is true, and neither CODEX_API_KEY nor OPENAI_API_KEY is set")
+
+    def test_a_card_for_claude_waits_for_its_key_too(self):
+        self.s.ENV.pop("ANTHROPIC_API_KEY", None)
+        (self.fake / "version").write_text("2.1.358")  # the pretend Claude Code reads the same file
+        why = self.s.runners.not_ready(self.s, {"runners": {"builder": {"use": "claude", "api_key": True}}})
+        self.assertIn("ANTHROPIC_API_KEY is not set", why)
+
+    def test_instructions_that_are_too_long_are_said_before_the_run_and_cost_no_attempt(self):
+        (self.d / "profiles/builder/SOUL.md").write_text("R" * 140000)
+        self.st["seal"] = self.s.seal()
+        self.item("x")
+        self.go(3)
+        self.assertEqual((self.calls(), self.state("x"), self.e()["attempt"]), ([], "parked", 1), self.logs())
+        self.assertIn("Linux limits to 128 KB", self.e()["why"])
+
+    def test_the_notes_go_with_the_folder(self):
+        codex = self.s.runners.codex
+        wt, _ = self.s.worktree(self.s.projects()["p"], "x")
+        codex.note(self.s, wt, "w", True)
+        codex.merging(self.s, wt).parent.mkdir(exist_ok=True)
+        codex.merging(self.s, wt).write_text("{}")
+        self.s.cleanup.unsee(self.s, self.s.projects()["p"], "x")
+        self.assertTrue(codex.merging(self.s, wt).exists())
+        self.git("worktree", "remove", "--force", str(wt))
+        self.s.cleanup.unsee(self.s, self.s.projects()["p"], "x")
+        self.assertFalse(codex.merging(self.s, wt).exists() or codex.kept(self.s, "uncommitted", wt).exists())
+
+    def test_a_builder_on_hermes_clears_what_was_said_of_the_last_one(self):
+        self.set(runners={})
+        codex = self.s.runners.codex
+        wt, _ = self.s.worktree(self.s.projects()["p"], "x")
+        codex.note(self.s, wt, "old", True)
+        self.item("x")
+        self.tick()
+        self.assertEqual(codex.uncommitted(self.s, wt), ("", False), self.st["items"])
+
+    def test_a_home_with_a_key_goes_also_while_the_swarm_is_off(self):
+        self.s.ENV["OPENAI_API_KEY"] = "y"
+        self.set(runners={"builder": {"use": "codex", "api_key": True}})
+        c = self.started()
+        home = self.s.ROOT / "codex" / c["id"]
+        self.until(lambda: (home / "auth.json").exists())
+        self.s.runners.step(self.s, {**self.st, "enabled": False}, time.time())
+        self.assertTrue(home.exists(), "it was removed under a bot at work")
+        os.kill(c["runs"][-1]["pid"], signal.SIGKILL)
+        self.settle()
+        self.s.runners.step(self.s, {**self.st, "enabled": False}, time.time())
+        self.assertFalse(home.exists())
+
+    def test_upgrade_does_not_go_back_while_an_item_waits_for_codex(self):
+        keep = self.s.ROOT / "previous"
+        keep.mkdir()
+        (keep / "runners.py").write_text("import re\n")
+        self.item("x")
+        wt, _ = self.s.worktree(self.s.projects()["p"], "x")
+        card = self.s.make_card(self.s.projects()["p"], "t", "body", "builder", wt, "k")
+        self.st["items"]["p/x"].update(state="building", card=card)
+        with self.assertRaises(SystemExit) as x:
+            self.s.upgrade.upgrade(self.s, self.st, back=True)
+        self.assertIn("does not know Codex CLI", str(x.exception))
+        self.assertIn("p/x", str(x.exception))
+        self.assertEqual(self.s.upgrade.unknown_cards(self.s, {"items": {}}, keep), [])
+        (keep / "runners.py").write_text("import codex\n")
+        self.assertEqual(self.s.upgrade.unknown_cards(self.s, self.st, keep), [])
+
+
+class Unnoticed(Base):
+    """A fault in each of these once passed all tests."""
+
+    def folder(self):
+        wt, _ = self.s.worktree(self.s.projects()["p"], "x")
+        return wt
+
+    def test_a_link_in_place_of_the_folder_is_not_committed(self):
+        wt = self.folder()
+        wt.rename(wt.with_name("moved"))
+        wt.symlink_to(wt.with_name("moved"))
+        card = {"workdir": str(wt), "main": "main", "title": "t"}
+        with self.assertRaisesRegex(self.s.runners.codex.Spoilt, "changed the folder or its .git"):
+            self.s.runners.codex.commit(self.s, card, "s")
+
+    def test_a_repo_whose_git_is_in_capitals_is_seen(self):
+        wt = self.folder()
+        (wt / "sub/.GIT").mkdir(parents=True)
+        self.assertEqual(self.s.runners.codex.repos(self.s, str(wt)), ["sub"])
+
+    def test_a_filter_program_of_the_repo_is_not_trusted_by_its_name(self):
+        self.git("config", "filter.big.clean", "./git-lfs clean")
+        self.assertIn(("filter", "big"), self.s.runners.codex.programs(self.s, str(self.repo)))
+
+    def test_the_message_holds_no_secret(self):
+        token = "ghp_" + "a1B2" * 9
+        said = self.s.runners.codex.message(self.s, {"title": "t"}, f"Use {token} here")
+        self.assertNotIn(token, said)
+
+    def test_the_end_of_a_conflict_alone_is_a_mark(self):
+        f = self.fake / "f"
+        f.write_text("a\n>>>>>>> theirs\n")
+        self.assertTrue(self.s.runners.codex.marked(f))
+
+    def test_status_402_is_a_limit(self):
+        reader = self.s.runners.codex.Reader()
+        reader.feed(json.dumps({"type": "turn.failed", "error": {"message": "unexpected status 402 Payment Required"}}))
+        self.assertEqual(reader.end(1, "")[0], "rate_limited")
+
+    def test_codex_api_key_goes_along(self):
+        self.s.ENV.pop("OPENAI_API_KEY", None)
+        self.s.ENV["CODEX_API_KEY"] = "z"
+        given = self.s.runners.codex.Codex.given(self.s, {"settings": {"api_key": True}})
+        self.assertEqual(given, {"CODEX_API_KEY": "z"})
+
+    @unittest.skipIf(os.geteuid() == 0, "root writes a folder whatever its mode says")
+    def test_a_nested_repo_in_a_folder_without_write_permission_is_removed(self):
+        wt = self.folder()
+        (wt / "sub/.git").mkdir(parents=True)
+        (wt / "sub").chmod(0o500)
+        card = {"workdir": str(wt), "main": "main", "title": "t"}
+        with self.assertRaisesRegex(self.s.runners.codex.Spoilt, "another git repository"):
+            self.s.runners.codex.commit(self.s, card, "s")
+        self.assertFalse((wt / "sub/.git").exists())
 
 
 if __name__ == "__main__":

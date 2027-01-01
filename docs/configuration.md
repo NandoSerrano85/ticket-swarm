@@ -240,7 +240,7 @@ Each bot is given only the tools it needs, in `platform_toolsets` in its `config
 
 ## Bots on Claude Code or Codex CLI
 
-The builder, the senior builder, the checker and the code reviewer can run on Claude Code or on Codex CLI and not on Hermes. The swarm starts either one without a terminal: Claude Code in its [non-interactive mode](https://code.claude.com/docs/en/headless) [39] [40], Codex CLI as `codex exec`. It is off until you say so, and **no real model has run through either**. Both were tried with the real program against a pretend model on Linux. Claude Code was tried on macOS too, by a job on GitHub. A job for Codex CLI is there, and it has not run yet.
+The builder, the senior builder, the checker and the code reviewer can run on Claude Code or on Codex CLI and not on Hermes. The swarm starts either one without a terminal: Claude Code in its [non-interactive mode](https://code.claude.com/docs/en/headless) [39] [40], Codex CLI as `codex exec`. It is off until you say so, and **no real model has run through either**. Both real programs passed their tests on macOS and Linux, by a job on GitHub, against a pretend model.
 
 ```json
 "runners": {
@@ -258,7 +258,7 @@ The names are `builder`, `senior`, `checker` and `swarm-reviewer`. A bot that is
 | `effort` | `low`, `medium`, `high`, `xhigh` or `max`. The model has to know the level |
 | `api_key` | `true`: pay with your key, `ANTHROPIC_API_KEY` for Claude Code, `CODEX_API_KEY` or `OPENAI_API_KEY` for Codex CLI. Off if not set, so that a key in your environment does not take the place of your subscription [41] |
 | `sandbox` | `false` switches the program's sandbox off. On if not set |
-| `network` | Codex CLI only. `true` lets its commands use the network. Off if not set |
+| `network` | Codex CLI only. `true` lets its commands use the network. Off if not set. Its commands can read most of your files, such as `~/.config/gh/hosts.yml` with your GitHub token, and with the network on they can send them away |
 
 A senior without a model of its own runs like any other builder, so name a stronger one. The `senior` is used only if Hermes has a profile of that name, as before.
 
@@ -273,14 +273,14 @@ A senior without a model of its own runs like any other builder, so name a stron
    These are the only versions that were tried. `SWARM_CLAUDE` or `SWARM_CODEX` can name another file to run.
 2. Sign in.
    - `claude auth login`. The schedule may not reach your login, for example through the macOS Keychain. Then make a token with `claude setup-token` and set `CLAUDE_CODE_OAUTH_TOKEN` where the schedule runs [41].
-   - `codex login`. The swarm needs the login to be in the file `auth.json` in `~/.codex`, or in `CODEX_HOME`. A login that is only in the system's keyring is not found [45].
+   - `codex login`. The swarm needs the login to be in the file `auth.json` in `~/.codex`, or in `CODEX_HOME`. A login that is only in the system's keyring is not found [45]. If your `auth.json` holds an API key, it is used, and costs money, also without `api_key`.
 
    Neither has been tried from the schedule, and no real login has been used.
 3. Add `runners` to `harness.json` and run `swarm resume <project>`.
 
-`swarm status` says when a program is missing or too old, and when a repo cannot have a bot with a sandbox: one with [submodules or hooks of its own](#what-a-bot-on-claude-code-can-do). Cards then wait, and no attempt is lost. If the login fails, everything pauses and you are told.
+`swarm status` says when a program is missing or too old, when `api_key` is true and no key is set, when Codex CLI has neither a key nor an `auth.json`, and when a repo cannot have a bot with a sandbox: one with [submodules or hooks of its own](#what-a-bot-on-claude-code-can-do). Cards then wait, and no attempt is lost. A key must be set where the schedule runs, not only in your shell. If the login fails, everything pauses and you are told.
 
-`swarm upgrade --back` is refused while such a bot works, because the earlier version may not know of it. A card of such a bot that still waits is unknown to a version from before this feature, which parks its item. A normal upgrade can run at any time: a bot that works goes on with the code it started with.
+`swarm upgrade --back` is refused while such a bot works, because the earlier version may not know of it. It is also refused while an item waits for a bot on Codex CLI and the earlier version does not know that program: let the item end, or drop it. A card of such a bot that still waits is unknown to a version from before `runners`, which parks its item. A normal upgrade can run at any time: a bot that works goes on with the code it started with.
 
 On Ubuntu a system setting can stop either sandbox from starting. Claude Code's page on [sandbox problems](https://code.claude.com/docs/en/sandbox-troubleshooting) says how to allow it [42].
 
@@ -291,7 +291,7 @@ On Ubuntu a system setting can stop either sandbox from starting. Claude Code's 
 | Who commits | the bot | the swarm, after the bot ends |
 | Your `.git` | open for a commit, with some files closed | read-only for the bot's commands |
 | Network of its commands | through a proxy | none, unless `network` is `true` |
-| What is used, and a [runaway run](#stop-a-runaway-run) | counted while it works, so a run can be stopped half way | known only at the end, so a run is **not** stopped for its cost |
+| What is used, and a [runaway run](#stop-a-runaway-run) | counted while it works, so a run can be stopped half way | known only when a run finishes, so a run is **not** stopped for its cost, and one that fails or is stopped is not counted |
 | Turns | limited | not limited. The card's time limit ends a run |
 | Your own settings of the program | not loaded | not loaded, also not your own model provider or default model |
 | `AGENTS.md` | the bot is told to read it | the same |
@@ -335,19 +335,25 @@ What follows was measured with Codex CLI 0.180.0 on Linux, unless it says otherw
 
 - Its commands write only in the item's folder and in a temporary folder of the card alone (`$TMPDIR`). `/tmp` is read-only. It is never asked to approve more, and the option that skips the sandbox is never used.
 - **It cannot commit.** The sandbox keeps your `.git` read-only, also the hooks, the settings and `main`. When the bot ends with `done`, the swarm commits all that git does not ignore, as your git is set up, with the first line of the bot's summary as the message. It runs **no git hook** for this commit. The proof and the checks still run on it, and your pre-push hook still runs.
-- If its branch conflicts with `main`, the swarm begins the merge before the bot starts, and the bot resolves the files. It does not begin one where git would run a filter or a merge driver of your settings on the branch's files. `git-lfs` and `git-crypt` are allowed there too.
+- If its branch conflicts with `main`, the swarm begins the merge before the bot starts, also with `"sandbox": false`, and the bot resolves the files. A file that is binary, or that one side removed, has no conflict marks. The bot is told which, and must change it or name it in its summary. Else nothing is committed and the attempt fails.
+- Work that an earlier run left in no commit is committed by itself before such a merge. Where there is no merge, the bot is told which files are there, and they go in with its commit unless it removes them. That includes what a checker left.
+- The swarm does not begin a merge where git would run a filter or a merge driver of your settings on the branch's files (`git-lfs` and `git-crypt` are allowed), or where it cannot make the folder ready. Then no bot is started, the item is parked with the reason, and no attempt is counted. Merge `main` into the branch yourself. A merge driver of yours stops nothing where git's own text merge finds no conflict. With a git older than 2.38, a file that both sides changed counts as a conflict here.
+- A merge that a blocked run left open is gone on with by the next. If `main` has moved, the bot is told, and it is merged again when the work is published.
 - A run that is blocked, fails, or is stopped commits nothing. Its work stays in the folder for the next run.
-- If the commit fails, for example because git cannot sign it, the item is parked and you are told why. No attempt is lost.
+- If the commit fails through nobody's fault, for example because git cannot sign it, the swarm tries again by code before it checks the work, with all its guards and no new run of a bot. If it fails again, the item is parked and you are told why. The work stays as it is and no attempt is counted. A project with `auto` tries again later. If a lock of git is in the way, the message gives its whole path. If one git command does not end in 10 minutes, it is stopped and its `index.lock` is removed.
 - Before the commit, the swarm looks for git repositories that the bot made in its folder, with no git command. One that git does not ignore loses its `.git`, and the attempt fails.
 - A repo with **submodules**, or with **git hooks where a bot could change them**, gets no bot with a sandbox, for the [reasons above](#what-a-bot-on-claude-code-can-do). A bot cannot write your git folder, but it can write the file in a submodule that says where git finds the submodule's settings.
-- A repo whose files go through a **git filter** of your settings gets no bot on Codex CLI, because the commit would run that program on what the bot wrote. `git-lfs` and `git-crypt` are allowed.
+- A repo where a file on `main` goes through a **git filter** of your settings gets no bot on Codex CLI, because the commit would run that program on what the bot wrote. `git-lfs` and `git-crypt` are allowed. A bot that itself gives a file such an attribute fails its attempt.
 - **Network is off.** A command cannot download anything, reach another computer, or start or reach a server, also on `127.0.0.1`. Unix sockets are refused. So `npm install`, a test database, a dev server and `swarm ui` by the bot do not work. With `"network": true` a server on this computer could be reached. Reaching another computer was not tried.
 - Its commands can read most files that you can read. The logins of Codex CLI and Claude Code, Hermes's keys and profiles, the exams and the state are closed to its commands and to its tool that shows pictures. [A single file can open again](#a-closed-file-that-is-replaced).
 - Each run gets a folder of its own as `CODEX_HOME`, so your own settings, rules, hooks, skills and `.env` file are not read. It holds a link to your `auth.json`, so a login that the run renews is renewed in your file, under the same lock that your own Codex CLI takes [45]. With `api_key: true` the key is written into that folder and not put in the environment. The folder is removed after the run.
-- Settings in the repo, such as `.codex/config.toml`, are not loaded, and neither is `AGENTS.md` by itself. Plugins, connectors of your account, MCP servers, subagents and memories are off. It has the web only if its Hermes profile has it.
+- Settings in the repo, such as `.codex/config.toml`, are not loaded, and neither is `AGENTS.md` by itself. Plugins, connectors of your account, subagents and memories are off. It has the web only if its Hermes profile has it.
+- The settings of the whole computer, in `/etc/codex/config.toml`, are still loaded, also the MCP servers named there. An administrator writes that file. No other MCP server is started.
+- The bot's instructions go to the program as one argument, which Linux limits to 128 KB. If its `SOUL.md` makes them longer, no bot is started, the item is parked with that reason, and no attempt is counted.
+- What the service said of a failed run is in the card's log, `jobs/<card>.log`, with secrets taken out.
 - The sandbox is **not a guarantee**. For anything sensitive, use a separate user or machine.
 - With `"sandbox": false`, commands can write and read whatever you can, use the network, and move `main`.
-- On macOS the sandbox works another way, and none of this has been seen there yet.
+- On macOS the sandbox works another way. The tests of the real program passed there by a job on GitHub. Nobody has tried it there by hand.
 
 ### A closed file that is replaced
 
@@ -357,7 +363,7 @@ A project whose [bots work in a container](#let-the-bots-work-in-the-container) 
 
 ### Cost and limits
 
-- Tokens are counted as for Hermes, and show up in `swarm score`. Each token counts once. [`stop_at`](#stop-a-runaway-run) works for Claude Code and compares runs on the same model name. For Codex CLI it cannot stop a run, because the program says what it used only at the end.
+- Tokens are counted as for Hermes, and show up in `swarm score`. Each token counts once. Codex CLI says what it used only when a run finishes, so a run of it that fails, times out or is stopped is not counted. [`stop_at`](#stop-a-runaway-run) works for Claude Code and compares runs on the same model name. For Codex CLI it cannot stop a run, because the program says what it used only at the end.
 - A usage limit on one program pauses all work, also the bots on Hermes. So does a message about missing money or credit.
 - A run that a shutdown stops does not count, up to five times for a card.
 - A run that ends without a clear answer is tried once more, then the item goes on as after any failed attempt. A run also ends after the card's time limit.

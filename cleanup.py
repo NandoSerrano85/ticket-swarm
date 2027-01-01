@@ -226,6 +226,8 @@ def unmark_dropped(sw):
 def unsee(sw, q, i):
     """With the folder and the branch of an item, what a bot did there is gone, and so the note that one worked there."""
     wt = folder(q, i)
+    if not wt.exists():
+        sw.runners.codex.forget(sw, wt)
     if not wt.exists() and not tip_of(sw, q, branch_of(q, i)):
         sw.runners.seen_by_a_bot(sw, wt).unlink(missing_ok=True)
 

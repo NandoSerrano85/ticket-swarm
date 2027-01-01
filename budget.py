@@ -150,7 +150,9 @@ def lines(sw, project):
     out, stops = ["  A normal run, weighted by price:"], False
     for _, r in sorted(last.items()):
         usual, runs = normal(all_rows, r)
-        most = limit({**p, **(p.get("repos") or {}).get(r["repo"], {})})
+        q = {**p, **(p.get("repos") or {}).get(r["repo"], {})}
+        chosen = runners.settings(q, r["bot"])  # some programs say what they used only at the end: nothing stops them
+        most = limit(q) if not chosen or runners.PROGRAMS[chosen["use"]].live else None
         stops = stops or bool(most)
         few = ", too few to tell" if runs < FEW else ""
         out.append(

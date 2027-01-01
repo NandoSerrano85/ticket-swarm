@@ -4,12 +4,14 @@ the bot does not commit. Code commits what the bot leaves, once the bot has ende
 It uses the common part through `sw.runners`, so that it imports nothing of it."""
 
 import contextlib
+import hashlib
 import json
 import os
 import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 KINDS = ("input_tokens", "cache_write_tokens", "cache_read_tokens", "output_tokens")  # as in `runners`
@@ -43,6 +45,9 @@ FILTERS = ("git-lfs", "git-crypt")  # programs that git may run on a file, which
 # a commit or a merge by code runs no hook and no file monitor, and starts nothing that stays
 PLAIN = ["-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false"]
 PLAIN += ["-c", "gc.auto=0", "-c", "maintenance.auto=false"]
+GIT_SECONDS = 600  # one git command by code
+ARGUMENT = 128 * 1024  # Linux takes no longer argument, and the instructions go along as one
+SHOWN = 20  # names in a list that a bot is told
 
 
 def toml(x):
@@ -104,7 +109,7 @@ class Codex:
         if why:
             return f"{why}, so no bot with a sandbox works on this repo. {run.REMEDY}"
         try:
-            why = filtered(sw, repo, new=False)
+            why = main_filtered(sw, repo, p.get("main", "main"))
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as x:
             why = str(x)
         return (
@@ -134,6 +139,17 @@ class Codex:
         if not card["settings"].get("api_key"):
             return {}
         return next(({k: sw.ENV[k]} for k in ("CODEX_API_KEY", "OPENAI_API_KEY") if sw.ENV.get(k)), {})
+
+    @classmethod
+    def lacking(cls, sw, settings):
+        """Why a run with these settings could not sign in, or nothing."""
+        if settings.get("api_key"):
+            if cls.given(sw, {"settings": settings}):
+                return ""
+            return "`api_key` is true, and neither CODEX_API_KEY nor OPENAI_API_KEY is set"
+        if (cls.owner(sw) / "auth.json").is_file():
+            return ""
+        return f"nobody is signed in to Codex CLI: there is no {cls.owner(sw)}/auth.json. Run `codex login`"
 
     @classmethod
     def sign_in(cls, sw, card):
@@ -181,8 +197,9 @@ class Codex:
 
     @classmethod
     def command(cls, sw, card, program, system):
-        """The whole command. The card goes in on stdin, and `system` is the file with the bot's instructions. Every
-        setting is given here: the owner's and the repo's own are not read."""
+        """The whole command. The card goes in on stdin, and `system` is the file with the bot's instructions. The
+        settings are given here. The owner's and the repo's own are not read. Those of the whole computer, in
+        `/etc/codex`, are."""
         bot, settings = card["bot"], card["settings"]
         cls.sign_in(sw, card)
         config = sw.runners.profile(sw, bot, "config.yaml")
@@ -222,6 +239,12 @@ class Codex:
             cmd += ["--sandbox", "danger-full-access"]
         for k, v in given.items():
             cmd += ["-c", f"{k}={toml(v)}"]
+            size = len(cmd[-1].encode("utf-8", "replace"))
+            if size >= ARGUMENT:
+                raise Stuck(
+                    f"the instructions of the {bot} are {size:,} bytes, and Codex CLI takes them as one argument, which "
+                    "Linux limits to 128 KB. Make its SOUL.md shorter"
+                )
         if settings.get("model"):
             cmd += ["--model", settings["model"]]
         return [*cmd, "-"]
@@ -264,49 +287,48 @@ class Codex:
 
     @staticmethod
     def reader(card):
-        return Reader(card["settings"].get("model", ""))
+        return Reader(card["settings"].get("model", ""), card["id"])
 
     # ---------- before and after ----------
     @staticmethod
     def before(sw, card):
         """More for the bot's instructions. A bot here cannot merge, so if its branch conflicts with main, code starts
-        the merge and the bot resolves the files."""
-        if card["bot"] not in sw.runners.WRITERS or not card["settings"].get("sandbox", True):
+        the merge and the bot resolves the files. Raises Stuck if that must be done and cannot be: then no model is
+        paid for a run that could not end well."""
+        if card["bot"] not in sw.runners.WRITERS:
             return ""
         try:
-            files = start_merge(sw, card)
+            return prepare(sw, card)
+        except Spoilt as x:
+            raise Stuck(f"what an earlier run left in the folder cannot be committed: {x}") from None
         except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as x:
-            print(f"main could not be merged into the folder: {x}", flush=True)
-            return ""
-        if not files:
-            return ""
-        return (
-            f"\n\nYour branch conflicts with `origin/{card['main']}`, so the swarm has begun to merge it into your "
-            f"folder. These files have conflicts, marked in them: {', '.join(files)[:1000]}. Keep what both sides "
-            "meant and take the marks out. The swarm commits the merge with your work."
-        )
+            raise Stuck(f"the folder could not be made ready: {x}") from None
 
     @staticmethod
     def after(sw, card, end):
         """Called once the bot and all that it started have ended. `end` is how its run ended, or None if the scheduler
-        stopped it. Commits what a writer left when it says `done`."""
+        stopped it. Commits what a writer left when it says `done`. A commit that fails through nobody's fault is noted,
+        with all that is needed to try it again."""
         if card["bot"] not in sw.runners.WRITERS or not end or end[0] != "completed":
             return  # also a merge that code began stays, for the next run to go on with
+        again = {"title": card["title"], "main": card["main"], "summary": end[2]}
         try:
             commit(sw, card, end[2])
         except Spoilt as x:
             note(sw, card["workdir"], str(x), False)
         except Exception as x:  # such as a git with no name set, or a signing program that fails
-            print(f"the swarm could not commit: {x}", flush=True)
-            note(sw, card["workdir"], f"the swarm could not commit the bot's work: {x}"[:600], True)
+            why = f"the swarm could not commit the bot's work: {x}"[:900]
+            print(why, flush=True)
+            note(sw, card["workdir"], why, True, **again)
 
 
 class Reader:
     """Reads the JSON lines of one run: what it has used and how it ended. Only the program's own events decide that.
     What a command printed and what the bot said are never looked at for a limit or a failed login."""
 
-    def __init__(self, model=""):
+    def __init__(self, model="", card=""):
         self.model, self.result, self.said, self.last, self.failure, self.started = model, None, [], "", "", False
+        self.card = card
 
     def feed(self, line):
         try:
@@ -373,7 +395,9 @@ class Reader:
             if self.result
             else f"it ended without a result (exit {code})"
         )
-        return "crashed", "ready", "", f"codex: {why}"
+        # what the service said is in the card's log. It is not in this line, which the scheduler searches for a login
+        more = f". jobs/{self.card}.log says more" if self.failure else ""
+        return "crashed", "ready", "", f"codex: {why}{more}"
 
 
 # ---------- the commit ----------
@@ -381,29 +405,59 @@ class Spoilt(Exception):
     """What the bot left may not be committed, and that is its fault."""
 
 
-def git(sw, cwd, *a, text=None, check=True):
-    r = subprocess.run(
-        ["git", *PLAIN, *a],
-        cwd=cwd,
-        env=sw.ENV,
-        input=text or "",  # and never what the swarm itself was started from
-        capture_output=True,
-        encoding="utf-8",
-        errors="surrogateescape",
-        timeout=600,
-    )
+class Stuck(Exception):
+    """A run that is not started, and why. Nobody's fault, so no attempt is counted."""
+
+
+def git(sw, cwd, *a, text=None, check=True, more=(), env=None):
+    asked = ["git", *PLAIN, *more, *a]
+    given = {"cwd": cwd, "env": {**sw.ENV, **(env or {})}, "capture_output": True}
+    given.update(encoding="utf-8", errors="surrogateescape", timeout=GIT_SECONDS)
+    lock = index_lock(sw, cwd) if a[0] in ("add", "commit", "merge", "status") else ""
+    there = lock and os.path.lexists(lock)
+    try:
+        r = subprocess.run(asked, input=text or "", **given)  # and never what the swarm itself was started from
+    except subprocess.TimeoutExpired:  # it was killed, so its lock is left, and would stop every git after it
+        if lock and not there:
+            with contextlib.suppress(OSError):
+                os.unlink(lock)
+        raise RuntimeError(f"`git {a[0]}` did not end in {GIT_SECONDS} seconds") from None
     if check and r.returncode:
         said = (r.stderr.strip() or r.stdout.strip())[-300:].encode("utf-8", "replace").decode()
+        if r.returncode < 0:
+            said = f"it was ended by signal {-r.returncode}. {said}"
+        if lock and "index.lock" in r.stderr:  # the whole path, which the end of git's words may not hold
+            said = f"the lock {lock} is there. If no git is at work on this folder, delete it"
         raise RuntimeError(f"`git {a[0]}` failed: {said}")
     return r
 
 
-def repos(wt):
+def index_lock(sw, cwd):
+    said = subprocess.run(
+        ["git", "rev-parse", "--git-path", "index.lock"],
+        cwd=cwd,
+        env=sw.ENV,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    return "" if said.returncode else os.path.normpath(os.path.join(cwd, said.stdout.rstrip("\n")))
+
+
+def merge_open(sw, wt):
+    return not git(sw, wt, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode
+
+
+def repos(sw, wt):
     """The folders below `wt` that have a `.git` of their own, found with no git command and without following a link."""
     found = []
 
     def failed(x):
-        raise x
+        # what git ignores it does not open either, such as the data folder of a database that another user owns
+        name = os.path.relpath(x.filename, wt)
+        if name != "." and not git(sw, wt, "check-ignore", "-q", "--", name + "/", check=False).returncode:
+            return
+        raise OSError(f"the folder {x.filename} cannot be opened, and git does not ignore it ({x.strerror})")
 
     for top, folders, files in os.walk(wt, onerror=failed):
         if top != str(wt) and any(n.lower() == ".git" for n in [*folders, *files]):
@@ -416,7 +470,7 @@ def planted(sw, card):
     """The repos in the folder that git would look into, and that `main` does not have. git runs the programs that the
     settings of such a repo name."""
     wt = card["workdir"]
-    found = repos(wt)
+    found = repos(sw, wt)
     if not found:
         return []
     tree = git(sw, wt, "ls-tree", "-r", "-z", "--full-tree", f"origin/{card['main']}", check=False).stdout
@@ -436,13 +490,12 @@ def planted(sw, card):
     return out
 
 
-def filtered(sw, folder, new=True, merge=False):
-    """Why `git add`, or with `merge` a merge too, would run a program of this computer's git settings that could read
-    what a bot wrote, or nothing. With `new` false only files that git tracks count. Reading settings, names and
-    attributes runs nothing."""
+def programs(sw, folder, merge=False):
+    """The filters, and with `merge` the merge drivers too, of this computer's git settings that run a program that may
+    read what a bot wrote: {(kind, name): the setting}."""
     keys = r"^(filter\..*\.(clean|smudge|process)|merge\..*\.driver)$" if merge else r"^filter\..*\.(clean|process)$"
     said = git(sw, folder, "config", "-z", "--get-regexp", keys, check=False).stdout
-    unsafe = set()
+    unsafe = {}
     for key, _, cmd in (x.partition("\n") for x in said.split("\0") if x):
         try:
             program = shlex.split(cmd)[0] if cmd.strip() else ""
@@ -450,17 +503,69 @@ def filtered(sw, folder, new=True, merge=False):
             program = cmd
         trusted = os.path.basename(program) in FILTERS and (os.sep not in program or os.path.isabs(program))
         if program and not trusted:
-            unsafe.add((key.split(".")[0], key[key.index(".") + 1 : key.rindex(".")]))
+            unsafe[(key.split(".")[0], key[key.index(".") + 1 : key.rindex(".")])] = key
+    return unsafe
+
+
+def applied(sw, folder, unsafe, files, env=None):
+    """[(file, kind, name)] of these files that one of these programs is for. With `env` naming an index, the attributes
+    are those of that index, and not those of the folder."""
+    asked = ["check-attr", *(["--cached"] if env else []), "-z", "--stdin", "filter", "merge"]
+    said = git(sw, folder, *asked, text=files, env=env).stdout.split("\0")
+    return [(f, kind, name) for f, kind, name in zip(said[::3], said[1::3], said[2::3]) if (kind, name) in unsafe]
+
+
+@contextlib.contextmanager
+def index_of(sw, folder, commit):
+    """An index of our own that holds this commit, which also an old git can take attributes from."""
+    with tempfile.TemporaryDirectory() as d:
+        env = {"GIT_INDEX_FILE": os.path.join(d, "index")}
+        git(sw, folder, "read-tree", commit, env=env)
+        yield env
+
+
+def named(hits):
+    _, kind, name = hits[0]
+    return f"git would run the {kind} `{name[:40]}` of your git settings on files of the repo"
+
+
+def filtered(sw, folder, merge=False):
+    """Why `git add`, or with `merge` a merge too, would run a program of this computer's git settings that could read
+    what a bot wrote, or nothing. Reading settings, names and attributes runs nothing."""
+    unsafe = programs(sw, folder, merge)
     if not unsafe:  # and so no file has to be looked at, which takes a while in a large repo
         return ""
-    names = ["ls-files", "-z", "--cached", *(["--others", "--exclude-standard"] if new else [])]
-    files = git(sw, folder, *names).stdout
-    said = git(sw, folder, "check-attr", "-z", "--stdin", "filter", "merge", text=files).stdout.split("\0")
-    found = sorted(unsafe & set(zip(said[1::3], said[2::3])))
-    if not found:
+    files = git(sw, folder, "ls-files", "-z", "--cached", "--others", "--exclude-standard").stdout
+    hits = applied(sw, folder, unsafe, files)
+    return named(hits) if hits else ""
+
+
+def main_commit(sw, folder, main):
+    for base in (f"origin/{main}", "HEAD"):
+        r = git(sw, folder, "rev-parse", "--verify", "-q", f"{base}^{{commit}}", check=False)
+        if not r.returncode:
+            return r.stdout.strip()
+    raise RuntimeError(f"git cannot find `{main}` in {folder}")
+
+
+def main_filtered(sw, repo, main):
+    """`filtered` for the files and attributes of `main` at the remote, whatever the owner has checked out. The answer
+    is kept, because this is asked on every pass and a large tree takes a while."""
+    unsafe = programs(sw, repo)
+    if not unsafe:
         return ""
-    kind, name = found[0]
-    return f"git would run the {kind} `{name[:40]}` of your git settings on files of the repo"
+    commit = main_commit(sw, repo, main)
+    mine = Path(repo, git(sw, repo, "rev-parse", "--git-common-dir").stdout.strip(), "info", "attributes")
+    asked = f"{sorted(unsafe)}\n{mine.read_text(errors='replace') if mine.is_file() else ''}"
+    kept = sw.ROOT / "filtered" / f"{commit}-{hashlib.sha256(asked.encode()).hexdigest()[:16]}"
+    if kept.is_file():
+        return kept.read_text()
+    with index_of(sw, repo, commit) as env:
+        files = git(sw, repo, "ls-files", "-z", env=env).stdout
+        hits = applied(sw, repo, unsafe, files, env=env)
+    why = named(hits) if hits else ""
+    sw.runners.create(kept, why)
+    return why
 
 
 def message(sw, card, summary):
@@ -491,20 +596,47 @@ def commit(sw, card, summary):
             "programs that the settings of such a repository name, so I removed its `.git` and committed nothing. "
             "Commit plain files"
         )
-    why = filtered(sw, wt)
-    if why:
-        raise Spoilt(f"{why}. Do not give files that attribute")
+    unsafe = programs(sw, wt)
+    if unsafe:
+        files = git(sw, wt, "ls-files", "-z", "--cached", "--others", "--exclude-standard").stdout
+        hits = applied(sw, wt, unsafe, files)
+        if hits:
+            with index_of(sw, wt, main_commit(sw, wt, card["main"])) as env:
+                theirs = applied(sw, wt, unsafe, "".join(f"{f}\0" for f, _, _ in hits), env=env)
+            if theirs:  # `main` says so, and not the bot
+                raise RuntimeError(f"{named(theirs)}, and `{card['main']}` itself gives them to it")
+            raise Spoilt(f"{named(hits)}. Do not give files that attribute")
     merge = merging(sw, wt)
-    if merge.is_file():
-        for name in json.loads(merge.read_text()):
-            f = Path(wt, name)
-            if not f.is_symlink() and f.is_file() and re.search(rb"^(<{7}|>{7}) ", f.read_bytes(), re.M):
-                raise Spoilt(f"conflict marks are left in {name}")
+    if merge.is_file() and merge_open(sw, wt):
+        for name, was in json.loads(merge.read_text()).items():
+            if was is None:
+                if marked(Path(wt, name)):
+                    raise Spoilt(f"conflict marks are left in {name}")
+            elif content(Path(wt, name)) == was and not says(summary, name):
+                raise Spoilt(
+                    f"{name} conflicts and has no marks. You did not change it and your summary does not name it, so "
+                    "what `main` did to it would be lost"
+                )
     git(sw, wt, "add", "-A")
-    unfinished = not git(sw, wt, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode
-    if unfinished or git(sw, wt, "diff", "--cached", "--quiet", check=False).returncode:
+    if merge_open(sw, wt) or git(sw, wt, "diff", "--cached", "--quiet", check=False).returncode:
         git(sw, wt, "commit", "-q", "-m", message(sw, card, summary))
     merge.unlink(missing_ok=True)
+
+
+def says(summary, name):
+    """Whether the summary names this path, and not a longer one that holds it."""
+    return bool(re.search(rf"(?<![\w./-]){re.escape(name)}(?![\w/-]|\.\w)", summary))
+
+
+def marked(f):
+    return not f.is_symlink() and f.is_file() and bool(re.search(rb"^(<{7}|>{7}) ", f.read_bytes(), re.M))
+
+
+def content(f):
+    """What is there, short enough to compare later."""
+    if f.is_symlink():
+        return f"link to {os.readlink(f)}"
+    return hashlib.sha256(f.read_bytes()).hexdigest() if f.is_file() else "nothing"
 
 
 def kept(sw, what, wt):
@@ -513,44 +645,187 @@ def kept(sw, what, wt):
 
 
 def merging(sw, wt):
-    """The note that the swarm has begun a merge in this folder, with the files that had conflicts."""
+    """The note that the swarm has begun a merge in this folder: {file with a conflict: what it held then, or null if it
+    has conflict marks}."""
     return kept(sw, "merging", wt)
 
 
-def start_merge(sw, card):
-    """The files with conflicts of a merge of main that the bot has to resolve, or none."""
-    wt, merge, main = card["workdir"], merging(sw, card["workdir"]), f"origin/{card['main']}"
-    # before any git command that looks at files
-    if not sw.runners.as_git_made_it(sw, wt) or planted(sw, card) or filtered(sw, wt, merge=True):
-        return []
-    if not git(sw, wt, "rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode:
-        return json.loads(merge.read_text()) if merge.is_file() else []  # left by an earlier run
-    merge.unlink(missing_ok=True)
-    git(sw, wt, "fetch", "-q", "origin", check=False)  # the card may be about a main that is newer than the last look
-    if git(sw, wt, "status", "--porcelain").stdout.strip():
-        return []  # work that was never committed must not be mixed into a merge
-    if not git(sw, wt, "merge-base", "--is-ancestor", main, "HEAD", check=False).returncode:
-        return []
-    git(sw, wt, "merge", "--no-commit", "--no-ff", main, check=False)
-    files = [x for x in git(sw, wt, "diff", "--name-only", "-z", "--diff-filter=U").stdout.split("\0") if x]
-    if not files:
-        git(sw, wt, "merge", "--abort", check=False)  # nothing to resolve: code merges it when the time comes
-        return []
-    merge.parent.mkdir(exist_ok=True)
-    merge.write_text(json.dumps(files))
+def shown(names):
+    more = len(names) - SHOWN
+    return ", ".join(names[:SHOWN]) + (f" and {more} more" if more > 0 else "")
+
+
+def uncommitted_files(sw, wt):
+    """(state, name) of what git does not ignore and no commit holds."""
+    said = git(sw, wt, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all").stdout
+    return [(x[:2], x[3:]) for x in said.split("\0") if x]
+
+
+def left_there(names):
+    if not names:
+        return ""
+    return (
+        "\n\nThese files in your folder are in no commit. An earlier run or a check left them there, and git does not "
+        f"ignore them: {shown(names)}. The swarm commits them with your work unless you remove them."
+    )
+
+
+def merge_words(sw, wt, main, files):
+    text = (
+        f"\n\nYour branch conflicts with `{main}`, so the swarm has begun to merge it into your folder. These files "
+        f"have conflicts: {shown(list(files))}. "
+    )
+    if len(files) > SHOWN:
+        text += "`git diff --name-only --diff-filter=U` lists them all. "
+    text += "Keep what both sides meant and take the conflict marks out. The swarm commits the merge with your work."
+    bare = [name for name, was in files.items() if was is not None]
+    if bare:
+        text += (
+            f" No marks are in these, because they are binary or one side removed them: {shown(bare)}. Each holds one "
+            "side only. Change it, or write its path in your summary to say that it is right as it is. Else nothing is "
+            "committed."
+        )
+    if git(sw, wt, "rev-parse", "MERGE_HEAD").stdout != git(sw, wt, "rev-parse", main).stdout:
+        text += f" `{main}` has moved on since this merge began. It is merged again when the work is published."
+    return text
+
+
+def end_merge(sw, wt):
+    """End a merge that the same step began. Where git cannot undo it, its note that a merge is open goes, so that no
+    later commit takes `main` for merged."""
+    git(sw, wt, "merge", "--abort", check=False)
+    if merge_open(sw, wt):
+        git(sw, wt, "merge", "--quit")
+
+
+def record(sw, wt):
+    """Note the files that have conflicts now, as `merging` says."""
+    listed = git(sw, wt, "diff", "--name-only", "-z", "--diff-filter=U").stdout.split("\0")
+    files = {name: None if marked(Path(wt, name)) else content(Path(wt, name)) for name in listed if name}
+    if files:
+        merging(sw, wt).parent.mkdir(exist_ok=True)
+        merging(sw, wt).write_text(json.dumps(files))
     return files
 
 
-# ---------- what the check is told ----------
-def note(sw, wt, why, infra):
+def conflicts(sw, wt, main):
+    """Whether git's own merge of `main` into the folder would leave conflicts. It writes nothing into the folder. A
+    merge driver of the git settings is not run: git's own text merge stands in for it."""
+    off = ["-c", "merge.renormalize=false"]
+    for (kind, _), key in programs(sw, wt, merge=True).items():
+        if kind == "merge":
+            off += ["-c", f"{key}=git merge-file -q %A %O %B"]
+    r = git(sw, wt, "merge-tree", "--write-tree", "HEAD", main, check=False, more=off)
+    if r.returncode in (0, 1):
+        return r.returncode == 1
+    base = git(sw, wt, "merge-base", "HEAD", main).stdout.strip()  # a git older than 2.38: any file that both changed
+    ours, theirs = (
+        set(git(sw, wt, "diff", "--name-only", "--no-renames", "-z", base, x).stdout.split("\0")) - {""}
+        for x in ("HEAD", main)
+    )
+    return bool(ours & theirs)
+
+
+def prepare(sw, card):
+    """What a writer is told about its folder, after the merge of main has been begun if it is needed."""
+    wt, merge, main = card["workdir"], merging(sw, card["workdir"]), f"origin/{card['main']}"
+    # before any git command that looks at files
+    if not sw.runners.as_git_made_it(sw, wt):
+        raise Stuck(f"the folder's .git is not what git made. Delete {wt} by hand")
+    git(sw, wt, "fetch", "-q", "origin", check=False)  # the card may be about a main that is newer than the last look
+    names = planted(sw, card)
+    why = f"another git repository is inside the folder ({shown(names)})" if names else filtered(sw, wt)
+    if merge_open(sw, wt):  # left by an earlier run
+        if why and not names:
+            raise Stuck(f"a merge is open in the folder, and {why}")
+        # without a note, as when the computer stopped just after git began it, the conflicts are noted now
+        files = json.loads(merge.read_text()) if merge.is_file() else record(sw, wt)
+        left = [] if names else [name for state, name in uncommitted_files(sw, wt) if state == "??"]
+        return (merge_words(sw, wt, main, files) if files else "") + left_there(left)
+    merge.unlink(missing_ok=True)
+    behind = git(sw, wt, "merge-base", "--is-ancestor", main, "HEAD", check=False).returncode
+    if not behind or not conflicts(sw, wt, main):
+        return "" if why else left_there([name for _, name in uncommitted_files(sw, wt)])
+    why = why or filtered(sw, wt, merge=True)
+    if why:
+        raise Stuck(
+            f"the branch conflicts with `{main}`, and {why}, so the swarm may not merge. Merge `{main}` in {wt} yourself"
+        )
+    left = [name for _, name in uncommitted_files(sw, wt)]
+    said = ""
+    if left:  # a merge must not mix with work that is in no commit
+        commit(sw, card, "Keep the work that an earlier run left here")
+        said = (
+            f"\n\nBefore that, the swarm committed what an earlier run or a check had left in your folder: "
+            f"{shown(left)}. Remove from it what should not go in."
+        )
+    lock = index_lock(sw, wt)
+    if os.path.lexists(lock):  # git would say that a merge is open, with nothing of `main` in it
+        raise Stuck(f"the lock {lock} is there. If no git is at work on this folder, delete it")
+    r = git(sw, wt, "merge", "--no-commit", "--no-ff", main, check=False)
+    files = record(sw, wt)
+    if not files:
+        end_merge(sw, wt)  # this step began it. Code merges main when the time comes
+        if r.returncode:
+            raise Stuck(f"git could not merge `{main}`: {r.stderr.strip()[-300:]}")
+        return said
+    return (said + "\n\n" if said else "") + merge_words(sw, wt, main, files)
+
+
+# ---------- what the check is told, and the commit tried again ----------
+def note(sw, wt, why, infra, **more):
     out = kept(sw, "uncommitted", wt)
     out.parent.mkdir(exist_ok=True)
-    sw.save(out, {"why": why, "infra": infra})
+    sw.save(out, {"why": why, "infra": infra, **more})
 
 
 def uncommitted(sw, wt):
-    """(why the swarm did not commit what the last builder here left, whether that is nobody's fault), once."""
+    """(why the swarm did not commit what the last builder here left, whether that is nobody's fault)."""
+    said = sw.load(kept(sw, "uncommitted", wt), None)
+    return (said["why"], said["infra"]) if said else ("", False)
+
+
+def held_back(sw, wt):
+    """Whether the scheduler must leave `main` unmerged here: a commit is still to be made, or a merge is open. If a
+    commit is, `settle` merges `main` after it."""
+    said = sw.load(kept(sw, "uncommitted", wt), None)
+    if said and said["infra"]:
+        note(sw, wt, **{**said, "newest": True})
+        return True
+    return merge_open(sw, wt)
+
+
+def settle(sw, wt):
+    """Before the work is judged: try again, with every guard, a commit that failed through nobody's fault. Returns what
+    `uncommitted` does. The note goes only when the commit is made, so a step that is killed here finds it again."""
     out = kept(sw, "uncommitted", wt)
     said = sw.load(out, None)
+    if not said or not said["infra"]:
+        return uncommitted(sw, wt)
+    card = {"workdir": str(wt), "main": said["main"], "title": said["title"]}
+    try:
+        if said.get("committed") and merge_open(sw, wt):
+            git(sw, wt, "merge", "--abort")  # the merge of `main` below, which was cut off
+        commit(sw, card, said["summary"])
+        if said.get("newest"):  # `main` was repaired meanwhile, so the work is tested with it
+            sw.save(out, {**said, "committed": True})
+            git(sw, wt, "fetch", "-q", "origin", check=False)
+            if not filtered(sw, wt, merge=True):
+                git(sw, wt, "merge", "--no-edit", f"origin/{said['main']}", check=False)
+                if merge_open(sw, wt):
+                    end_merge(sw, wt)  # publishing finds the conflict, and sends a builder
+    except Spoilt as x:
+        note(sw, wt, str(x), False)
+        return str(x), False
+    except Exception as x:
+        why = f"the swarm could not commit the bot's work: {x}"[:900]
+        sw.save(out, {**sw.load(out, said), "why": why})
+        return why, True
     out.unlink(missing_ok=True)
-    return (said["why"], said["infra"]) if said else ("", False)
+    return "", False
+
+
+def forget(sw, wt, what=("uncommitted", "merging")):
+    """A new writer starts, or the folder is gone: what was noted about it is over."""
+    for name in what:
+        kept(sw, name, wt).unlink(missing_ok=True)

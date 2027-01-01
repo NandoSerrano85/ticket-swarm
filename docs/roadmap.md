@@ -140,7 +140,7 @@ The reasons for some of these are in [gaps.md](gaps.md).
   - [x] [Claude Code](configuration.md#bots-on-claude-code-or-codex-cli) for the builder, the senior, the checker and the reviewer
   - [ ] Tried with real models, and on a Mac
   - [x] [Codex CLI](configuration.md#bots-on-claude-code-or-codex-cli) for the same four bots. Code commits their work
-  - [ ] Codex CLI on a Mac, which its job on GitHub has yet to show
+  - [ ] Codex CLI by hand on a Mac. Its tests passed there by a job on GitHub, against a pretend model
   - [ ] Stop a run on Codex CLI for its cost, which needs usage while it works
   - [ ] Close a single file on Linux also after it is replaced
   - [ ] Open more to a bot in the sandbox, such as a server on this computer or a cache folder, without switching the sandbox off
