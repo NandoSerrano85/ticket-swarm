@@ -144,7 +144,12 @@ def uninstall():
     aside = HERMES / "archive" / f"ticket-swarm-{time.strftime('%Y%m%d-%H%M%S')}"
     aside.mkdir(parents=True)
     for f in [
-        *(HERMES / "profiles" / b for b in BOTS if (HERMES / "profiles" / b / ".ticket-swarm").exists()),
+        *(
+            HERMES / "profiles" / b  # a copy ending in -docker is made for a project whose bots work in a container
+            for x in BOTS
+            for b in (x, f"{x}-docker")
+            if (HERMES / "profiles" / b / ".ticket-swarm").exists()
+        ),
         ROOT,
         BIN,
     ]:

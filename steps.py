@@ -9,6 +9,7 @@ import cleanup
 import container
 import faults
 import frontend
+import inside
 import security
 
 
@@ -148,14 +149,6 @@ def setup(sw, p, wt):
     return "" if r.returncode == 0 else f"setup failed (exit {r.returncode}): " + shorten(r.stdout + r.stderr, 1000)
 
 
-def do_prepare(sw, project, i):
-    p = sw.at(sw.projects()[project], sw.items(project)[i])
-    why = setup(sw, p, sw.worktree(p, i)[0])
-    if not why and sw.git(sw.worktree(p, i)[0], "status", "--porcelain").stdout.strip():
-        why = "setup leaves files that git does not ignore. Add them to .gitignore, or use a command that does not change tracked files"
-    sw.save(sw.ROOT / "jobs" / f"{project}-{i}-prepare.json", {"ok": not why, "why": security.redact(why), "tail": ""})
-
-
 def contained(kind):
     """A step that a container could not do ends here. Nobody is blamed, and it is tried again."""
 
@@ -195,6 +188,33 @@ def box_setup(sw, p, wt, base, files):
     return ("", "", False) if fine and not container.install(sw, p, wt).returncode else (why, tail, not fine)
 
 
+@contained("prepare")
+def do_prepare(sw, project, i):
+    p = sw.at(sw.projects()[project], sw.items(project)[i])
+    wt, _ = sw.worktree(p, i)
+    out = sw.ROOT / "jobs" / f"{project}-{i}-prepare.json"
+    if inside.unread(wt):  # before anything else, because this can take long
+        d = inside.room(wt)
+        kept = inside.text(d / "take") == "ready"
+        inside.close(wt)
+        if inside.on(p):
+            container.begin(sw, p, wt)
+        (d / "lost").write_text(inside.take(sw, p, wt))
+        if kept:  # only the commits were missing, and the set-up is still there
+            return sw.save(out, {"ok": True, "why": "", "tail": ""})
+    why = setup(sw, p, wt) if p.get("setup") else ""
+    if p.get("setup") and not why and sw.git(wt, "status", "--porcelain").stdout.strip():
+        why = "setup leaves files that git does not ignore. Add them to .gitignore, or use a command that does not change tracked files"
+    if not why and inside.on(p):  # what the proofs get, the bots need too
+        inside.close(wt)
+        container.begin(sw, p, wt)
+        r = container.install(sw, p, wt)
+        if r and r.returncode:
+            why = f"the container's setup failed (exit {r.returncode}): " + shorten(r.stdout + r.stderr, 1000)
+        why = why or inside.check(sw, p, wt)
+    sw.save(out, {"ok": not why, "why": security.redact(why), "tail": ""})
+
+
 @contained("verify")
 def do_verify(sw, project, i):
     it, out = sw.items(project)[i], sw.ROOT / "jobs" / f"{project}-{i}-verify.json"
@@ -207,7 +227,9 @@ def do_verify(sw, project, i):
         raise
     except Exception:
         pass
+    inside.close(wt)
     container.begin(sw, p, wt)
+    spoilt = inside.take(sw, p, wt)
     sha, t0 = sw.git(wt, "rev-parse", "HEAD").stdout.strip(), time.time()
     ready = sw.ROOT / "jobs" / f"{project}-{i}-prepare.json"
     if p.get("setup") and not sw.load(ready, {"ok": True})["ok"]:  # main changed under finished work
@@ -215,7 +237,7 @@ def do_verify(sw, project, i):
         r = sw.load(ready, {})
         if not r["ok"]:
             return sw.save(out, {**r, "sha": sha, "infra": True})
-    why, files = check_change(sw, p, it, wt)
+    why, files = (spoilt, []) if spoilt else check_change(sw, p, it, wt)
     if not why and container.hidden(p, files):  # else no proof would ever see them
         why = "changed files in a folder that the container keeps for itself: " + ", ".join(
             container.hidden(p, files)[:5]
@@ -299,6 +321,7 @@ def do_verify(sw, project, i):
             "ui": security.redact(seen),
             "security": [security.redact(n) for n in notes],
             "hints": hints,
+            "spoilt": bool(spoilt),
             "faults": {k: tested[k] for k in ("tried", "noticed", "only_check", "slow", "why") if tested},
             "broken": broken,
             "waits": waits,
@@ -313,6 +336,7 @@ def do_publish(sw, project, i):
     it, out = sw.items(project)[i], sw.ROOT / "jobs" / f"{project}-{i}-publish.json"
     p = sw.at(sw.projects()[project], it)
     wt, branch = sw.worktree(p, i)
+    inside.take(sw, p, wt)  # the checker is over
     checked = sw.load(sw.ROOT / "jobs" / f"{project}-{i}-verify.json", {}).get("sha")
     # an earlier publish may have merged main into the checked code, and that commit is just as good
     ours = sw.ROOT / "jobs" / f"{project}-{i}-merged.json"
@@ -656,6 +680,7 @@ def do_merge(sw, project, i):
     if not same:  # something else landed at the same moment, so nobody has tested this combination
         sw.git(wt, "checkout", "-q", "--detach", main)
         try:
+            inside.close(wt)
             container.begin(sw, p, wt)
             r = container.install(sw, p, wt)
             untested = "the container's setup failed" if r and r.returncode else ""

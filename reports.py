@@ -1,5 +1,6 @@
 """What the owner reads: status, scores and scans. Nothing here changes anything."""
 
+import contextlib
 import json
 import re
 import sqlite3
@@ -7,6 +8,7 @@ import statistics
 import time
 from pathlib import Path
 
+import inside
 import review
 import security
 import steps
@@ -55,13 +57,39 @@ def folder(p, i):
     return f"cwd IN ({','.join('?' * len(places))})", places
 
 
+def of_item(sw, p, i, bot):
+    """What this bot has used for one item, outside a container and in one. Hermes writes down no folder for the latter, but
+    its first message names the card."""
+    got = [read_tokens(sw, bot, *folder(p, i))]
+    db = sw.HERMES / "kanban/boards" / p["board"] / "kanban.db"
+    if (sw.HERMES / "profiles" / (bot + inside.TWIN)).exists() and db.exists():
+        room = f"{inside.room(place(p, i))}/"
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)
+        try:
+            cards = [
+                c
+                for (c,) in con.execute("SELECT id FROM tasks WHERE substr(workspace_path,1,length(?))=?", (room, room))
+            ]
+        finally:
+            con.close()
+        said = [f"work kanban task {c}" for c in cards]
+        first = f"SELECT session_id FROM messages WHERE role='user' AND content IN ({','.join('?' * len(said))})"
+        # a long session goes on in another one
+        tree = f"WITH RECURSIVE t(id) AS ({first} UNION SELECT s.id FROM sessions s JOIN t ON s.parent_session_id=t.id)"
+        if said:
+            got.append(read_tokens(sw, bot + inside.TWIN, f"id IN ({tree} SELECT id FROM t)", said))
+    return {k: sum(t.get(k, 0) for t in got) for k in {k for t in got for k in t}}
+
+
 def used(sw, project, i):
     """What one item has cost so far, by bot."""
     try:
-        where, places = folder(sw.at(sw.projects()[project], sw.items(project)[i]), i)
-        got = {b: tokens(sw, b, where, places) for b in ("builder", "senior", review.BOT, "checker")}
+        p, got = sw.at(sw.projects()[project], sw.items(project)[i]), {}
+        for b in ("builder", "senior", review.BOT, "checker"):
+            with contextlib.suppress(sqlite3.Error):  # one that cannot be read does not hide the others
+                got[b] = of_item(sw, p, i, b)
         return {b: t for b, t in got.items() if t}
-    except (KeyError, OSError, sqlite3.Error):
+    except (KeyError, OSError):
         return {}
 
 

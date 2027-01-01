@@ -152,6 +152,7 @@ def upgrade(sw, st, back=False):
                 "budget.py",
                 "faults.py",
                 "container.py",
+                "inside.py",
                 "sources.json",
                 "checklist.md",
             )

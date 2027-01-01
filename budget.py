@@ -36,8 +36,7 @@ def limit(p):
 def spent(sw, p, i, bot):
     """What this bot has cost in the item's folder so far, or None if that cannot be read."""
     try:
-        where, places = reports.folder(p, i)
-        return reports.weigh(reports.read_tokens(sw, bot, where, places))
+        return reports.weigh(reports.of_item(sw, p, i, bot))
     except (OSError, sqlite3.Error):
         return None
 
