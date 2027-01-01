@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -256,10 +257,9 @@ class Path_(Base):
         tool.parent.mkdir()
         tool.write_text(f"#!/bin/sh\ntouch '{self.fake}/filtered'\ncat\n")
         tool.chmod(0o755)
-        self.s.ENV["PATH"] = f"{tool.parent}{os.pathsep}{self.s.ENV['PATH']}"
-        self.git("config", "filter.lfs.clean", "git-lfs")
-        self.s.ENV["GIT_CONFIG_NOSYSTEM"] = "1"  # a computer with git-lfs names its own for all repos
-        self.plan({"files": {**BUILD["files"], ".gitattributes": "*.txt filter=lfs\n"}})
+        # not the name `lfs`, and the whole path: a computer with a real git-lfs has its own settings, and finds its own
+        self.git("config", "filter.big.clean", shlex.quote(str(tool)))
+        self.plan({"files": {**BUILD["files"], ".gitattributes": "*.txt filter=big\n"}})
         self.item("x")
         self.go()
         self.assertEqual(self.s.runners.codex.uncommitted(self.s, self.wt()), ("", False), self.logs())
