@@ -10,6 +10,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -45,6 +46,7 @@ FILTERS = ("git-lfs", "git-crypt")  # programs that git may run on a file, which
 # a commit or a merge by code runs no hook and no file monitor, and starts nothing that stays
 PLAIN = ["-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false"]
 PLAIN += ["-c", "gc.auto=0", "-c", "maintenance.auto=false"]
+PLAIN += ["-c", "rerere.enabled=false"]  # a resolution from before would stage files that still have to be looked at
 GIT_SECONDS = 600  # one git command by code
 ARGUMENT = 128 * 1024  # Linux takes no longer argument, and the instructions go along as one
 SHOWN = 20  # names in a list that a bot is told
@@ -278,8 +280,10 @@ class Codex:
                 "\n\n"
                 + ("You cannot commit here." if sandbox else "Do not commit.")
                 + " Leave your work in the folder. When you are done the swarm commits all changes that git does not "
-                "ignore, with the first line of your summary as the message. Remove what should not go in. This "
-                "overrules whatever your instructions or your card say about committing, staging or merging: do not run "
+                "ignore, with the first line of your summary as the message. Remove what should not go in, with "
+                "`rm` or `rm -r`: Codex CLI refuses `rm -f` and `rm -rf`. "
+                + ("`.codex/` and `.agents/` in your folder are closed to you. " if sandbox else "")
+                + "This overrules whatever your instructions or your card say about committing, staging or merging: do not run "
                 "`git add`, `commit`, `merge`, `stash`, `checkout`, `restore` or `reset`. To see an earlier version of "
                 "a file, use `git show HEAD:<path>`. Write the first line of your summary as a short commit message."
             )
@@ -299,8 +303,6 @@ class Codex:
             return ""
         try:
             return prepare(sw, card)
-        except Spoilt as x:
-            raise Stuck(f"what an earlier run left in the folder cannot be committed: {x}") from None
         except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as x:
             raise Stuck(f"the folder could not be made ready: {x}") from None
 
@@ -309,7 +311,9 @@ class Codex:
         """Called once the bot and all that it started have ended. `end` is how its run ended, or None if the scheduler
         stopped it. Commits what a writer left when it says `done`. A commit that fails through nobody's fault is noted,
         with all that is needed to try it again."""
-        if card["bot"] not in sw.runners.WRITERS or not end or end[0] != "completed":
+        if card["bot"] not in sw.runners.WRITERS or not end:
+            return
+        if end[0] != "completed" and not (end[0] == "blocked" and sw.runners.handed_over(end[2])):
             return  # also a merge that code began stays, for the next run to go on with
         again = {"title": card["title"], "main": card["main"], "summary": end[2]}
         try:
@@ -409,9 +413,16 @@ class Stuck(Exception):
     """A run that is not started, and why. Nobody's fault, so no attempt is counted."""
 
 
+def readable(text):
+    """A name as it can be printed and saved, also one that is not UTF-8."""
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+
+
 def git(sw, cwd, *a, text=None, check=True, more=(), env=None):
     asked = ["git", *PLAIN, *more, *a]
-    given = {"cwd": cwd, "env": {**sw.ENV, **(env or {})}, "capture_output": True}
+    env = {**sw.ENV, **(env or {}), **({"LC_ALL": "C"} if a[0] == "add" else {})}  # `add` is read for its reason
+    env = sw.runners.switched_off(sw.runners.hook_settings(sw, cwd), env)
+    given = {"cwd": cwd, "env": env, "capture_output": True}
     given.update(encoding="utf-8", errors="surrogateescape", timeout=GIT_SECONDS)
     lock = index_lock(sw, cwd) if a[0] in ("add", "commit", "merge", "status") else ""
     there = lock and os.path.lexists(lock)
@@ -422,6 +433,11 @@ def git(sw, cwd, *a, text=None, check=True, more=(), env=None):
             with contextlib.suppress(OSError):
                 os.unlink(lock)
         raise RuntimeError(f"`git {a[0]}` did not end in {GIT_SECONDS} seconds") from None
+    refused = r.returncode and a[0] == "add"
+    refused = refused and re.search(r'^error: (invalid path .*|open\(".*"\): Permission denied)$', r.stderr, re.M)
+    if refused:  # what the bot left, so its fault
+        why = readable(refused[1])[:300]
+        raise Spoilt(f"git cannot add what is in the folder: {why}. Delete or rename it, or make it readable")
     if check and r.returncode:
         said = (r.stderr.strip() or r.stdout.strip())[-300:].encode("utf-8", "replace").decode()
         if r.returncode < 0:
@@ -459,10 +475,19 @@ def repos(sw, wt):
             return
         raise OSError(f"the folder {x.filename} cannot be opened, and git does not ignore it ({x.strerror})")
 
+    def opened(path):
+        """A folder of this user that its mode closes is opened, as for a repo inside it."""
+        s = os.lstat(path)
+        if stat.S_ISDIR(s.st_mode) and s.st_uid == os.geteuid() and s.st_mode & 0o700 != 0o700:
+            os.chmod(path, stat.S_IMODE(s.st_mode) | 0o700)
+
+    opened(wt)
     for top, folders, files in os.walk(wt, onerror=failed):
         if top != str(wt) and any(n.lower() == ".git" for n in [*folders, *files]):
             found.append(os.path.relpath(top, wt))
         folders[:] = [n for n in folders if n.lower() != ".git"]
+        for name in folders:  # before the walk goes down into it
+            opened(os.path.join(top, name))
     return found
 
 
@@ -548,6 +573,19 @@ def main_commit(sw, folder, main):
     raise RuntimeError(f"git cannot find `{main}` in {folder}")
 
 
+def attribute_files(sw, repo):
+    """The files of attributes that are in no commit: the repo's own, the system's and yours."""
+    yield Path(repo, git(sw, repo, "rev-parse", "--git-common-dir").stdout.strip(), "info", "attributes")
+    home = Path(sw.ENV.get("XDG_CONFIG_HOME") or Path(sw.ENV.get("HOME") or Path.home(), ".config"))
+    named = git(sw, repo, "config", "--type=path", "--get", "core.attributesFile", check=False).stdout.rstrip("\n")
+    for var, usual in (
+        ("GIT_ATTR_SYSTEM", "/etc/gitattributes"),
+        ("GIT_ATTR_GLOBAL", named or home / "git/attributes"),
+    ):
+        said = git(sw, repo, "var", var, check=False)  # a git older than 2.42 does not know these
+        yield Path(repo, usual if said.returncode else said.stdout.rstrip("\n"))
+
+
 def main_filtered(sw, repo, main):
     """`filtered` for the files and attributes of `main` at the remote, whatever the owner has checked out. The answer
     is kept, because this is asked on every pass and a large tree takes a while."""
@@ -555,8 +593,9 @@ def main_filtered(sw, repo, main):
     if not unsafe:
         return ""
     commit = main_commit(sw, repo, main)
-    mine = Path(repo, git(sw, repo, "rev-parse", "--git-common-dir").stdout.strip(), "info", "attributes")
-    asked = f"{sorted(unsafe)}\n{mine.read_text(errors='replace') if mine.is_file() else ''}"
+    asked = f"{sorted(unsafe)}\n" + "\0".join(
+        f.read_text(errors="replace") if f.is_file() else "" for f in attribute_files(sw, repo)
+    )
     kept = sw.ROOT / "filtered" / f"{commit}-{hashlib.sha256(asked.encode()).hexdigest()[:16]}"
     if kept.is_file():
         return kept.read_text()
@@ -575,6 +614,41 @@ def message(sw, card, summary):
     return first or f"Work on {card['title']}"[:100]
 
 
+def take_out(wt, names):
+    """The `.git` of each of these repos inside the folder."""
+    for name in names:
+        folder = os.path.join(wt, name)
+        os.chmod(folder, os.stat(folder).st_mode | 0o700)
+        for inner in [n for n in os.listdir(folder) if n.lower() == ".git"]:
+            inner = os.path.join(folder, inner)
+            if os.path.isdir(inner) and not os.path.islink(inner):
+                shutil.rmtree(inner)
+            else:
+                os.unlink(inner)
+
+
+def scanned(sw, wt):
+    """What is staged goes through the scan that `verify` has, so that nothing it stops at gets into the history, from
+    where a bot that cannot commit could not take it out. During a merge, what `main` brings is not looked at."""
+    merge = merge_open(sw, wt)
+    asked = ["diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"]
+    base = "MERGE_HEAD" if merge else "HEAD"
+    new = [*asked, "--name-only", "-z", "--diff-filter=ACR"]
+    added = set(git(sw, wt, *new, base).stdout.split("\0")) - {""}
+    if merge:
+        added &= set(git(sw, wt, *new, "HEAD").stdout.split("\0"))
+    for name in added:
+        if name.encode("utf-8", "replace") != name.encode("utf-8", "surrogateescape"):
+            shown_as = readable(name)
+            raise Spoilt(f"a new file has a name that is not UTF-8: {shown_as}. Rename it")
+    diff = git(sw, wt, *asked, base, more=["-c", "core.quotePath=false"]).stdout
+    names = git(sw, wt, *asked, "--name-only", "-z", "--diff-filter=d", base).stdout.split("\0")
+    stop = sw.security.scan(diff, diff, [x for x in names if x])[0]
+    if stop:
+        why = "security: " + "; ".join(stop[:5])
+        raise Spoilt(readable(why) + ". Nothing was committed")
+
+
 def commit(sw, card, summary):
     wt = card["workdir"]
     # plain file code first. Until it has passed, a git command in the folder could run what the bot left
@@ -582,15 +656,7 @@ def commit(sw, card, summary):
         raise Spoilt(f"the bot changed the folder or its .git. Delete {wt} by hand")
     names = planted(sw, card)
     if names:
-        for name in names:
-            folder = os.path.join(wt, name)
-            os.chmod(folder, os.stat(folder).st_mode | 0o700)
-            for inner in [n for n in os.listdir(folder) if n.lower() == ".git"]:
-                inner = os.path.join(folder, inner)
-                if os.path.isdir(inner) and not os.path.islink(inner):
-                    shutil.rmtree(inner)
-                else:
-                    os.unlink(inner)
+        take_out(wt, names)
         raise Spoilt(
             f"the bot put another git repository inside the folder ({', '.join(sorted(names))[:300]}). git runs the "
             "programs that the settings of such a repository name, so I removed its `.git` and committed nothing. "
@@ -610,26 +676,43 @@ def commit(sw, card, summary):
     if merge.is_file() and merge_open(sw, wt):
         for name, was in json.loads(merge.read_text()).items():
             if was is None:
-                if marked(Path(wt, name)):
+                if marked(sw, wt, name):
                     raise Spoilt(f"conflict marks are left in {name}")
-            elif content(Path(wt, name)) == was and not says(summary, name):
+            elif content(Path(wt, name)) == was and not says(wt, summary, name):
                 raise Spoilt(
                     f"{name} conflicts and has no marks. You did not change it and your summary does not name it, so "
                     "what `main` did to it would be lost"
                 )
     git(sw, wt, "add", "-A")
+    scanned(sw, wt)
     if merge_open(sw, wt) or git(sw, wt, "diff", "--cached", "--quiet", check=False).returncode:
         git(sw, wt, "commit", "-q", "-m", message(sw, card, summary))
     merge.unlink(missing_ok=True)
 
 
-def says(summary, name):
-    """Whether the summary names this path, and not a longer one that holds it."""
-    return bool(re.search(rf"(?<![\w./-]){re.escape(name)}(?![\w/-]|\.\w)", summary))
+def says(wt, summary, name):
+    """Whether the summary names this path, and not a longer one that holds it. A name with no `/` or `.` in it is also a
+    word, so it counts only in backticks or quotes, or as a path."""
+    n, top = re.escape(name), "|".join(re.escape(x) for x in (str(wt), os.path.realpath(wt)))
+    found = rf"(?<![\w./-])(?:\./|(?:{top})/){n}(?![\w/-]|\.\w)"
+    plain = rf"(?<![\w./-]){n}(?![\w/-]|\.\w)" if "/" in name or "." in name else rf"([`'\"]){n}\1"
+    return bool(re.search(found, summary) or re.search(plain, summary))
 
 
-def marked(f):
-    return not f.is_symlink() and f.is_file() and bool(re.search(rb"^(<{7}|>{7}) ", f.read_bytes(), re.M))
+def marked(sw, wt, name):
+    """Whether the file has conflict marks: more of them, in the length that its attributes give them, than both sides of
+    the merge have. So a document that shows marks can be committed."""
+    f = Path(wt, name)
+    if f.is_symlink() or not f.is_file():
+        return False
+    size = git(sw, wt, "check-attr", "-z", "conflict-marker-size", "--", name).stdout.split("\0")[2]
+    n = int(size) if size.isdigit() and int(size) else 7
+    marks = re.compile(rf"^(?:<{{{n}}}|>{{{n}}}) ", re.M)
+    here = len(marks.findall(f.read_bytes().decode("utf-8", "surrogateescape")))
+    return here > 0 and here > max(
+        len(marks.findall(git(sw, wt, "cat-file", "blob", f"{side}:{name}", check=False).stdout))
+        for side in ("HEAD", "MERGE_HEAD")
+    )
 
 
 def content(f):
@@ -664,9 +747,10 @@ def uncommitted_files(sw, wt):
 def left_there(names):
     if not names:
         return ""
+    more = " `git status --porcelain --untracked-files=all` lists them all." if len(names) > SHOWN else ""
     return (
         "\n\nThese files in your folder are in no commit. An earlier run or a check left them there, and git does not "
-        f"ignore them: {shown(names)}. The swarm commits them with your work unless you remove them."
+        f"ignore them: {shown(names)}. The swarm commits them with your work unless you remove them.{more}"
     )
 
 
@@ -682,8 +766,8 @@ def merge_words(sw, wt, main, files):
     if bare:
         text += (
             f" No marks are in these, because they are binary or one side removed them: {shown(bare)}. Each holds one "
-            "side only. Change it, or write its path in your summary to say that it is right as it is. Else nothing is "
-            "committed."
+            "side only. Change it, or write its path in backticks in your summary to say that it is right as it is. Else "
+            "nothing is committed."
         )
     if git(sw, wt, "rev-parse", "MERGE_HEAD").stdout != git(sw, wt, "rev-parse", main).stdout:
         text += f" `{main}` has moved on since this merge began. It is merged again when the work is published."
@@ -701,7 +785,7 @@ def end_merge(sw, wt):
 def record(sw, wt):
     """Note the files that have conflicts now, as `merging` says."""
     listed = git(sw, wt, "diff", "--name-only", "-z", "--diff-filter=U").stdout.split("\0")
-    files = {name: None if marked(Path(wt, name)) else content(Path(wt, name)) for name in listed if name}
+    files = {name: None if marked(sw, wt, name) else content(Path(wt, name)) for name in listed if name}
     if files:
         merging(sw, wt).parent.mkdir(exist_ok=True)
         merging(sw, wt).write_text(json.dumps(files))
@@ -726,50 +810,111 @@ def conflicts(sw, wt, main):
     return bool(ours & theirs)
 
 
+# ---------- a merge by code ----------
+def before_merge(sw, wt):
+    """Note the commit of `HEAD` before a merge by code. git writes the files first and notes the open merge last, so one
+    that is cut off leaves part of `main` with nothing to say so. The folder must hold no work that is in no commit: then
+    all that `recover` finds there is the merge's."""
+    if uncommitted_files(sw, wt):
+        raise RuntimeError("the folder holds changes that no commit has, so the swarm does not merge")
+    out = kept(sw, "premerge", wt)
+    out.parent.mkdir(exist_ok=True)
+    out.write_text(git(sw, wt, "rev-parse", "HEAD").stdout)
+
+
+def merged(sw, wt):
+    """A merge by code has come to its end, or is noted as open."""
+    kept(sw, "premerge", wt).unlink(missing_ok=True)
+
+
+def recover(sw, wt):
+    """Undo a merge by code that was cut off. It is called before any bot works in the folder again, so no work of a bot
+    is among what goes."""
+    out = kept(sw, "premerge", wt)
+    if not out.is_file() or not sw.runners.as_git_made_it(sw, wt):
+        return
+    if git(sw, wt, "rev-parse", "HEAD").stdout == out.read_text():  # else it was committed, or never begun
+        git(sw, wt, "reset", "-q", "--hard")
+        git(sw, wt, "clean", "-q", "-f", "-d")  # what git does not track and does not ignore
+    out.unlink()
+
+
+def abandon(sw, wt):
+    """A bot is about to work here whatever happens: undo what can be undone, and never later."""
+    with contextlib.suppress(OSError, RuntimeError, subprocess.TimeoutExpired):
+        recover(sw, wt)
+    merged(sw, wt)
+
+
+def cleared(sw, wt):
+    """`recover` before a run. Raises Stuck if it cannot be done."""
+    try:
+        recover(sw, wt)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as x:
+        raise Stuck(f"a merge that was cut off could not be undone: {x}") from None
+
+
 def prepare(sw, card):
     """What a writer is told about its folder, after the merge of main has been begun if it is needed."""
     wt, merge, main = card["workdir"], merging(sw, card["workdir"]), f"origin/{card['main']}"
     # before any git command that looks at files
     if not sw.runners.as_git_made_it(sw, wt):
         raise Stuck(f"the folder's .git is not what git made. Delete {wt} by hand")
+    cleared(sw, wt)
     git(sw, wt, "fetch", "-q", "origin", check=False)  # the card may be about a main that is newer than the last look
-    names = planted(sw, card)
-    why = f"another git repository is inside the folder ({shown(names)})" if names else filtered(sw, wt)
+    names, told = planted(sw, card), ""
+    if names:
+        take_out(wt, names)
+        told = (
+            f"\n\nAn earlier run put another git repository inside the folder ({shown(names)}). I removed its `.git`, and "
+            "its files are plain files now."
+        )
+    why = filtered(sw, wt)
+    if why:
+        told += f"\n\n{why}. Take that attribute away, or the swarm cannot commit your work."
     if merge_open(sw, wt):  # left by an earlier run
-        if why and not names:
+        if why:
             raise Stuck(f"a merge is open in the folder, and {why}")
-        # without a note, as when the computer stopped just after git began it, the conflicts are noted now
+        # without a note, as when a bot with git began it, the conflicts are noted now
         files = json.loads(merge.read_text()) if merge.is_file() else record(sw, wt)
-        left = [] if names else [name for state, name in uncommitted_files(sw, wt) if state == "??"]
-        return (merge_words(sw, wt, main, files) if files else "") + left_there(left)
+        left = [name for state, name in uncommitted_files(sw, wt) if state == "??"]
+        return told + (merge_words(sw, wt, main, files) if files else "") + left_there(left)
     merge.unlink(missing_ok=True)
     behind = git(sw, wt, "merge-base", "--is-ancestor", main, "HEAD", check=False).returncode
     if not behind or not conflicts(sw, wt, main):
-        return "" if why else left_there([name for _, name in uncommitted_files(sw, wt)])
+        return told if why else told + left_there([name for _, name in uncommitted_files(sw, wt)])
     why = why or filtered(sw, wt, merge=True)
     if why:
         raise Stuck(
             f"the branch conflicts with `{main}`, and {why}, so the swarm may not merge. Merge `{main}` in {wt} yourself"
         )
     left = [name for _, name in uncommitted_files(sw, wt)]
-    said = ""
     if left:  # a merge must not mix with work that is in no commit
-        commit(sw, card, "Keep the work that an earlier run left here")
-        said = (
+        try:
+            commit(sw, card, "Keep the work that an earlier run left here")
+        except Spoilt as x:  # the bot can put it right. Publishing finds the conflict, and the next builder gets it
+            return told + (
+                f"\n\nThe swarm could not commit what was left in your folder: {x}. Put that right. `{main}` is merged "
+                "when your work is published."
+            )
+        told += (
             f"\n\nBefore that, the swarm committed what an earlier run or a check had left in your folder: "
             f"{shown(left)}. Remove from it what should not go in."
         )
     lock = index_lock(sw, wt)
     if os.path.lexists(lock):  # git would say that a merge is open, with nothing of `main` in it
         raise Stuck(f"the lock {lock} is there. If no git is at work on this folder, delete it")
+    before_merge(sw, wt)
     r = git(sw, wt, "merge", "--no-commit", "--no-ff", main, check=False)
     files = record(sw, wt)
     if not files:
         end_merge(sw, wt)  # this step began it. Code merges main when the time comes
-        if r.returncode:
-            raise Stuck(f"git could not merge `{main}`: {r.stderr.strip()[-300:]}")
-        return said
-    return (said + "\n\n" if said else "") + merge_words(sw, wt, main, files)
+    merged(sw, wt)
+    if files:
+        return told + "\n\n" + merge_words(sw, wt, main, files).lstrip()
+    if r.returncode:
+        raise Stuck(f"git could not merge `{main}`: {r.stderr.strip()[-300:]}")
+    return told
 
 
 # ---------- what the check is told, and the commit tried again ----------
@@ -785,6 +930,21 @@ def uncommitted(sw, wt):
     return (said["why"], said["infra"]) if said else ("", False)
 
 
+def ours_open(sw, wt):
+    """Whether a merge is open here that the swarm may not end: one that it noted, or one where a bot of ours worked,
+    which may hold its work. In a project on Hermes there is neither, and nothing is asked."""
+    noted = merging(sw, wt).is_file() or sw.runners.seen_by_a_bot(sw, wt).exists()
+    return noted and merge_open(sw, wt)
+
+
+def pending(sw, wt):
+    """Whether the folder holds what only this version can see to."""
+    said = sw.load(kept(sw, "uncommitted", wt), None)
+    if said and said["infra"] or kept(sw, "premerge", wt).is_file():
+        return True
+    return merging(sw, wt).is_file() and wt.is_dir() and merge_open(sw, wt)
+
+
 def held_back(sw, wt):
     """Whether the scheduler must leave `main` unmerged here: a commit is still to be made, or a merge is open. If a
     commit is, `settle` merges `main` after it."""
@@ -792,40 +952,42 @@ def held_back(sw, wt):
     if said and said["infra"]:
         note(sw, wt, **{**said, "newest": True})
         return True
-    return merge_open(sw, wt)
+    return kept(sw, "premerge", wt).is_file() or ours_open(sw, wt)
 
 
 def settle(sw, wt):
-    """Before the work is judged: try again, with every guard, a commit that failed through nobody's fault. Returns what
-    `uncommitted` does. The note goes only when the commit is made, so a step that is killed here finds it again."""
+    """Before the work is judged: undo a merge by code that was cut off, and try again, with every guard, a commit that
+    failed through nobody's fault. Returns what `uncommitted` does. The note goes only when the commit is made, so a step
+    that is killed here finds it again."""
     out = kept(sw, "uncommitted", wt)
     said = sw.load(out, None)
-    if not said or not said["infra"]:
-        return uncommitted(sw, wt)
-    card = {"workdir": str(wt), "main": said["main"], "title": said["title"]}
     try:
-        if said.get("committed") and merge_open(sw, wt):
-            git(sw, wt, "merge", "--abort")  # the merge of `main` below, which was cut off
+        recover(sw, wt)
+        if not said or not said["infra"]:
+            return uncommitted(sw, wt)
+        card = {"workdir": str(wt), "main": said["main"], "title": said["title"]}
         commit(sw, card, said["summary"])
         if said.get("newest"):  # `main` was repaired meanwhile, so the work is tested with it
-            sw.save(out, {**said, "committed": True})
             git(sw, wt, "fetch", "-q", "origin", check=False)
             if not filtered(sw, wt, merge=True):
+                before_merge(sw, wt)
                 git(sw, wt, "merge", "--no-edit", f"origin/{said['main']}", check=False)
                 if merge_open(sw, wt):
                     end_merge(sw, wt)  # publishing finds the conflict, and sends a builder
+                merged(sw, wt)
     except Spoilt as x:
         note(sw, wt, str(x), False)
         return str(x), False
     except Exception as x:
         why = f"the swarm could not commit the bot's work: {x}"[:900]
-        sw.save(out, {**sw.load(out, said), "why": why})
+        if said and said["infra"]:
+            sw.save(out, {**said, "why": why})
         return why, True
     out.unlink(missing_ok=True)
     return "", False
 
 
-def forget(sw, wt, what=("uncommitted", "merging")):
+def forget(sw, wt, what=("uncommitted", "merging", "premerge")):
     """A new writer starts, or the folder is gone: what was noted about it is over."""
     for name in what:
         kept(sw, name, wt).unlink(missing_ok=True)

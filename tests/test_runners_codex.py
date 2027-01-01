@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -77,7 +78,7 @@ words = "You\\u2019ve hit your usage limit. unexpected status 401 Unauthorized"
 say({"type": "item.completed", "item": {"type": "command_execution", "aggregated_output": words, "exit_code": 1}})
 say({"type": "item.completed", "item": {"type": "error", "message": words, "severity": "warning"}})
 if kind == "crash":
-    print(words, file=sys.stderr)
+    print(words, do.get("stderr", ""), file=sys.stderr)
     sys.exit(3)
 failures = {
     "limit": "You\\u2019ve hit your usage limit. Try again later.",
@@ -823,6 +824,10 @@ class After(Base):
         self.main_gets("app/other", b"o\n")
         self.git("fetch", "-q", "origin", cwd=wt)
         self.git("merge", "-q", "--no-commit", "--no-ff", "-s", "ours", "origin/main", cwd=wt)
+        if self.s.projects()["p"].get("runners"):  # a bot of ours has worked here
+            note = self.s.runners.seen_by_a_bot(self.s, wt)
+            note.parent.mkdir(exist_ok=True)
+            note.touch()
         return wt
 
     def test_publishing_does_not_end_a_merge_that_it_did_not_begin(self):
@@ -996,8 +1001,9 @@ class After(Base):
         codex = self.s.runners.codex
         wt = self.conflicting()
         self.git("fetch", "-q", "origin", cwd=wt)
+        codex.before_merge(self.s, wt)
         subprocess.run(["git", "merge", "origin/main"], cwd=wt, capture_output=True)
-        codex.note(self.s, wt, "w", True, title="t", main="main", summary="s", newest=True, committed=True)
+        codex.note(self.s, wt, "w", True, title="t", main="main", summary="s", newest=True)
         self.assertEqual(codex.settle(self.s, wt), ("", False))
         self.assertEqual(self.git("show", "HEAD:app/x/f", cwd=wt), "mine")
         self.assertEqual(self.git("status", "--porcelain", cwd=wt), "")
@@ -1223,6 +1229,566 @@ class After(Base):
         self.assertEqual(self.s.upgrade.unknown_cards(self.s, self.st, keep), [])
 
 
+# ---------- the second review ----------
+TOKEN = "ghp_" + "a1B2" * 9
+NEW_GIT = tuple(
+    map(int, re.findall(r"\d+", subprocess.run(["git", "--version"], capture_output=True, text=True).stdout)[:2])
+)
+
+
+class SettingsHooks(After):
+    """git 2.54 and newer also takes hooks from its settings. An older one runs none, so there only what is asked of git
+    is looked at."""
+
+    def hook(self, name, cmd, *events):
+        self.git("config", f"hook.{name}.command", cmd)
+        for event in events:
+            self.git("config", "--add", f"hook.{name}.event", event)
+
+    def refused(self):
+        return self.s.runners.open_hooks(self.s, str(self.repo), str(self.repo / ".worktrees/swarm-any"))
+
+    def test_a_command_that_could_run_a_file_of_the_folder_is_refused(self):
+        (self.repo / "gate.sh").write_text("")
+        inside = str(self.repo / ".worktrees/swarm-any/x.sh")
+        for cmd in ("./app/x/lint.sh", "sh app/x/lint.sh", "sh gate.sh", inside, 'sh -c "cd app && ./run"', "$PWD/x"):
+            self.hook("My.lint hook", cmd, "pre-push")
+            self.assertIn("for the hook `My.lint hook`", self.refused(), cmd)
+            self.git("config", "--remove-section", "hook.My.lint hook")
+
+    def test_a_harmless_hook_of_yours_stops_nothing(self):
+        (self.repo / "gate.sh").write_text("")
+        self.hook("scan", "/usr/local/bin/scan --staged", "pre-push")
+        self.hook("web", "/usr/bin/curl https://example.invalid/x", "post-merge")
+        self.hook("never", "sh gate.sh", "pre-commit", "post-commit")  # no git of the swarm sets these off
+        self.hook("off", "sh gate.sh", "pre-push")
+        self.git("config", "hook.off.enabled", "false")
+        self.hook("reset", "sh gate.sh", "pre-push", "")
+        self.assertEqual(self.refused(), "")
+
+    def test_where_hooks_are_switched_off_those_of_the_settings_are_too(self):
+        self.hook("A.b C", "sh x/lint.sh", "pre-push")
+        cmd = ["git", "-c", f"core.hooksPath={os.devnull}", "checkout"]
+        got, env = self.s.runners.without_hooks(self.s, cmd, str(self.repo))
+        self.assertEqual(got, cmd)
+        n = int(env["GIT_CONFIG_COUNT"]) - 1  # after what was given already
+        self.assertEqual((env[f"GIT_CONFIG_KEY_{n}"], env[f"GIT_CONFIG_VALUE_{n}"]), ("hook.A.b C.enabled", "false"))
+        wt, _ = self.s.worktree(self.s.projects()["p"], "x")
+        _, env = self.s.runners.without_hooks(self.s, ["git", "push"], str(wt))
+        self.assertNotIn("hook.A.b C.enabled", env.values(), "no bot has been here")
+        note = self.s.runners.seen_by_a_bot(self.s, wt)
+        note.parent.mkdir(exist_ok=True)
+        note.touch()
+        for first in ("git", "gh"):
+            _, env = self.s.runners.without_hooks(self.s, [first, "push"], str(wt))
+            self.assertIn("hook.A.b C.enabled", env.values(), first)
+
+    @unittest.skipIf(NEW_GIT < (2, 54), "this git runs no hook from its settings")
+    def test_a_commit_and_a_merge_by_code_run_none_of_them(self):
+        ran = self.fake / "hook-ran"
+        self.hook("l.I N", f"touch '{ran}'", "pre-commit", "commit-msg", "post-index-change", "reference-transaction")
+        wt = self.folder_with("app/x/n", "n\n")
+        ran.unlink(missing_ok=True)
+        self.s.runners.codex.commit(self.s, {"workdir": str(wt), "main": "main", "title": "t"}, "s")
+        self.assertFalse(ran.exists())
+        self.git("commit", "-qm", "x", "--allow-empty", cwd=wt)
+        self.assertTrue(ran.exists(), "the hook of this test does not work")
+
+    def folder_with(self, name, text):
+        wt, _ = self.s.worktree(self.s.projects()["p"], "x")
+        (wt / name).parent.mkdir(parents=True, exist_ok=True)
+        (wt / name).write_text(text)
+        return wt
+
+
+class Review2(After):
+    def folder(self):
+        wt, _ = self.s.worktree(self.s.projects()["p"], "x")
+        return wt
+
+    def card(self, wt):
+        return {"workdir": str(wt), "main": "main", "title": "t", "bot": "builder"}
+
+    def commit(self, wt, summary="s"):
+        self.s.runners.codex.commit(self.s, self.card(wt), summary)
+
+    def spoilt(self, wt, why):
+        with self.assertRaisesRegex(self.s.runners.codex.Spoilt, why):
+            self.commit(wt)
+
+    def put(self, wt, name, text):
+        (wt / name).parent.mkdir(parents=True, exist_ok=True)
+        (wt / name).write_text(text)
+
+    def fetched(self, wt):
+        self.git("fetch", "-q", "origin", cwd=wt)
+
+    def head(self, wt):
+        return self.git("rev-parse", "HEAD", cwd=wt)
+
+    # 2. what is staged is scanned
+    def test_a_secret_never_gets_into_the_history(self):
+        wt = self.folder()
+        before = self.head(wt)
+        self.put(wt, "app/x/k.py", f"KEY = '{TOKEN}'\n")
+        self.spoilt(wt, "security: .*app/x/k.py.*Nothing was committed")
+        self.assertEqual(self.head(wt), before)
+        self.put(wt, "app/x/k.py", "KEY = ''\n")
+        self.commit(wt)
+        self.assertNotIn(TOKEN, self.git("log", "-p", cwd=wt))
+
+    def test_what_main_brings_is_not_held_against_a_merge(self):
+        wt = self.conflicting()
+        self.main_gets("app/fixture.py", f"KEY = '{TOKEN}'\n".encode())
+        self.fetched(wt)
+        self.s.runners.codex.prepare(self.s, self.card(wt))
+        self.put(wt, "app/x/f", "both\n")
+        self.commit(wt)
+        self.assertEqual(self.git("status", "--porcelain", cwd=wt), "")
+
+    def test_a_secret_that_was_left_is_told_to_the_next_bot_and_not_committed_for_a_merge(self):
+        wt = self.conflicting()
+        self.put(wt, "app/x/k.py", f"KEY = '{TOKEN}'\n")
+        before = self.head(wt)
+        said = self.s.runners.codex.prepare(self.s, self.card(wt))
+        self.assertIn("could not commit what was left", said)
+        self.assertIn("app/x/k.py", said)
+        self.assertEqual(self.head(wt), before)
+
+    # 3. a merge by code that is cut off
+    def half_a_merge(self, wt):
+        """As git leaves it when it is ended while it writes: files of main, and no merge that is open."""
+        self.put(wt, "app/x/f", "<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> origin/main\n")
+        self.put(wt, "app/of_main/new", "n\n")
+
+    def test_a_merge_that_was_cut_off_is_undone_before_the_next_run(self):
+        codex = self.s.runners.codex
+        wt = self.conflicting()
+        self.put(wt, ".gitignore", "ignored\n")
+        self.git("add", "-A", cwd=wt)
+        self.git("commit", "-qm", "i", cwd=wt)
+        self.put(wt, "ignored", "stays\n")
+        self.fetched(wt)
+        before = self.head(wt)
+        codex.before_merge(self.s, wt)
+        self.half_a_merge(wt)
+        said = codex.prepare(self.s, self.card(wt))
+        self.assertNotIn("in no commit", said)
+        self.assertEqual(self.head(wt), before)
+        self.assertFalse((wt / "app/of_main").exists())
+        self.assertTrue((wt / "ignored").exists())
+        self.assertIn("app/x/f", said)  # and the merge is made again
+        self.assertFalse(codex.kept(self.s, "premerge", wt).exists())
+
+    def test_a_real_git_that_is_ended_while_it_merges(self):
+        codex = self.s.runners.codex
+        wt = self.conflicting()
+        self.main_gets(".gitattributes", b"*.slow filter=big\n")
+        self.main_gets("app/x/z.slow", b"z\n")
+        big = self.fake / "git-lfs"  # a filter that the swarm allows, by its whole path
+        big.write_text('#!/bin/sh\nif [ "$1" = smudge ]; then exec sleep 20 >/dev/null 2>&1; fi\nexec cat\n')
+        big.chmod(0o755)
+        self.git("config", "filter.big.smudge", f"{big} smudge")
+        before = self.head(wt)
+        was, codex.GIT_SECONDS = codex.GIT_SECONDS, 3
+        try:
+            with self.assertRaisesRegex(RuntimeError, "did not end"):
+                codex.prepare(self.s, self.card(wt))
+        finally:
+            codex.GIT_SECONDS = was
+        self.assertTrue(codex.kept(self.s, "premerge", wt).exists())
+        self.assertNotEqual(
+            self.git("status", "--porcelain", cwd=wt), "", "the merge left nothing, so nothing is tested"
+        )
+        self.git("config", "--unset", "filter.big.smudge")
+        codex.cleared(self.s, wt)
+        self.assertEqual((self.head(wt), self.git("status", "--porcelain", cwd=wt)), (before, ""))
+
+    def test_work_that_has_a_commit_since_the_note_stays(self):
+        codex = self.s.runners.codex
+        wt = self.folder()
+        codex.before_merge(self.s, wt)
+        self.put(wt, "app/x/n", "n\n")
+        self.git("add", "-A", cwd=wt)
+        self.git("commit", "-qm", "n", cwd=wt)
+        self.put(wt, "app/x/more", "m\n")
+        codex.cleared(self.s, wt)
+        self.assertTrue((wt / "app/x/more").exists())
+        self.assertFalse(codex.kept(self.s, "premerge", wt).exists())
+
+    def test_no_merge_by_code_in_a_folder_that_holds_work(self):
+        wt = self.folder()
+        self.put(wt, "app/x/n", "n\n")
+        with self.assertRaisesRegex(RuntimeError, "no commit has"):
+            self.s.runners.codex.before_merge(self.s, wt)
+        self.assertFalse(self.s.runners.codex.kept(self.s, "premerge", wt).exists())
+
+    def test_the_check_after_a_commit_that_was_made_again_undoes_a_cut_off_merge(self):
+        codex = self.s.runners.codex
+        wt = self.conflicting()
+        self.fetched(wt)
+        before = self.head(wt)
+        codex.before_merge(self.s, wt)
+        self.half_a_merge(wt)
+        self.assertEqual(codex.settle(self.s, wt), ("", False))
+        self.assertEqual((self.head(wt), self.git("status", "--porcelain", cwd=wt)), (before, ""))
+
+    def test_a_bot_on_hermes_never_loses_work_to_an_old_note(self):
+        codex = self.s.runners.codex
+        self.set(runners={})
+        wt = self.folder()
+        out = codex.kept(self.s, "premerge", wt)
+        out.parent.mkdir(exist_ok=True)
+        out.write_text(self.head(wt) + "\n")
+        self.item("x")
+        self.tick()
+        self.assertFalse(out.exists(), self.st["items"])
+
+    def test_a_bot_on_claude_gets_a_folder_without_the_half_merge(self):
+        codex = self.s.runners.codex
+        wt = self.folder()
+        codex.before_merge(self.s, wt)
+        self.put(wt, "app/of_main/new", "n\n")
+        self.assertEqual(self.s.runners.Claude.before(self.s, self.card(wt)), "")
+        self.assertFalse((wt / "app/of_main").exists())
+
+    # 4. a fix of an open pull request
+    def github(self):
+        """A pull request as GitHub shows it: open, with what the swarm pushed last. `self.view` changes that."""
+        self.view, before = {}, self.s.sh
+
+        def sh(cmd, cwd=None, timeout=120):
+            if cmd[:3] != ["gh", "pr", "view"]:
+                return before(cmd, cwd, timeout)
+            seen = {"state": "OPEN", "headRefOid": self.e().get("head"), "statusCheckRollup": [], **self.view}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(seen), "")
+
+        self.s.sh = sh
+
+    def test_a_fix_that_could_not_be_committed_is_checked_again_without_a_builder(self):
+        self.github()
+        self.set(auto=True, review=True)
+        self.plan(BUILD, PASS, {"files": {"app/x/fix.txt": "fix\n"}}, PASS)
+        self.item("x", proof="true")
+        self.run_until(lambda: self.state("x") == "pr")
+        builders = lambda: len([c for c in self.calls() if "You cannot commit" in c["system"]])
+        self.signer(fail=range(1, 40))
+        self.e().update(state="building", fixing=True, fixes=1, attempt=1)
+        wt = self.wt()
+        card = self.s.make_card(self.s.projects()["p"], "x: fix", "body", "builder", wt, "fix1")
+        self.e()["card"] = card
+        before = builders()
+        self.run_until(lambda: self.e().get("verify_at"))
+        self.assertEqual((self.state("x"), builders()), ("pr", before + 1), self.logs())
+        (self.fake / "signer").write_text("#!/bin/sh\nexit 1\n")
+        self.git("config", "commit.gpgsign", "false")
+        self.run_until(lambda: self.on_branch_has("app/x/fix.txt") and self.state("x") == "pr")
+        self.assertEqual(builders(), before + 1, self.logs())
+
+    def waits_for_its_check(self):
+        self.github()
+        self.set(auto=True, review=True)
+        self.plan(BUILD, PASS)
+        self.item("x", proof="true")
+        self.run_until(lambda: self.state("x") == "pr")
+        self.e().update(fixing=True, fixes=1, sha="", verify_at=int(self.now + 20000))
+        return len(self.calls())
+
+    def ends_while_it_waits(self, github):
+        """Nothing is checked or pushed any more."""
+        self.waits_for_its_check()
+        self.view = {"state": github}
+        self.now += 1000
+        self.go(now=self.now)
+        return self.state("x")
+
+    def test_a_pull_request_that_is_merged_while_it_waits_for_its_check(self):
+        self.assertEqual(self.ends_while_it_waits("MERGED"), "merged", self.e())
+
+    def test_a_pull_request_that_is_closed_while_it_waits_for_its_check(self):
+        self.assertNotIn(self.ends_while_it_waits("CLOSED"), ("pr", "verifying"), self.e())
+        self.assertIn("you closed its pull request", self.e()["why"])
+
+    def test_one_that_someone_pushed_to_is_left_to_them(self):
+        self.waits_for_its_check()
+        self.view = {"headRefOid": "f" * 40}
+        for _ in range(8):
+            self.now += 4000
+            self.go(now=self.now)
+            self.assertEqual(self.state("x"), "pr", self.e())
+        self.assertNotIn("verify_at", self.e())
+        self.assertIn("someone pushed", self.e()["why"])
+
+    def on_branch_has(self, name):
+        return name in self.git("ls-tree", "-r", "--name-only", "x-s1").splitlines()
+
+    # 5. "review-required" is finished work
+    def test_work_that_is_handed_over_for_review_is_committed(self):
+        self.set(auto=False)
+        self.plan({"do": "blocked", "summary": "review-required: Add it", "files": {"app/x/new.txt": "n\n"}}, PASS)
+        self.item("x", proof="true")
+        self.go()
+        self.assertEqual(self.on_branch("app/x/new.txt"), "n", self.logs())
+        self.assertEqual(self.e()["attempt"], 1, self.e())
+
+    # 6. what git cannot add is the bot's fault
+    def test_a_name_that_git_refuses_is_the_bots_fault(self):
+        wt = self.folder()
+        self.put(wt, "git~1", "g")
+        self.spoilt(wt, "invalid path 'git~1'")
+
+    def test_a_folder_of_ours_that_is_closed_is_opened(self):
+        wt = self.folder()
+        self.put(wt, "app/x/closed/deeper/f", "f\n")
+        (wt / "app/x/closed/deeper").chmod(0)
+        (wt / "app/x/closed").chmod(0)
+        self.commit(wt)
+        self.assertIn("app/x/closed/deeper/f", self.git("ls-files", cwd=wt))
+
+    def test_the_folder_of_the_item_itself_is_opened_too(self):
+        wt = self.folder()
+        self.put(wt, "app/x/n", "n\n")
+        wt.chmod(0o300)
+        self.commit(wt)
+        self.assertEqual(wt.stat().st_mode & 0o700, 0o700)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a file whatever its mode says")
+    def test_a_file_that_cannot_be_read_is_the_bots_fault(self):
+        wt = self.folder()
+        self.put(wt, "app/x/secret", "s\n")
+        (wt / "app/x/secret").chmod(0)
+        self.spoilt(wt, "app/x/secret.*Permission denied")
+
+    # 8. a project on Hermes is as before
+    def test_without_a_bot_of_ours_an_open_merge_is_ended_as_before(self):
+        self.set(auto=True, runners={})
+        wt = self.open_merge()
+        self.e().update(state="parked", recheck=True, retry_at=1, attempt=1, why="w")
+        self.tick()
+        self.assertTrue(self.s.git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD").returncode)
+
+    def test_without_a_bot_of_ours_publishing_does_as_before(self):
+        self.set(runners={})
+        wt = self.open_merge()
+        self.s.save(self.s.ROOT / "jobs/p-x-verify.json", {"sha": self.head(wt)})
+        self.s.steps.do_publish(self.s, "p", "x")
+        self.assertEqual(self.s.load(self.s.ROOT / "jobs/p-x-publish.json", {})["why"], "conflicts with main")
+
+    # 9. what an earlier run left is dealt with before a builder is paid
+    def test_a_repo_and_a_filter_that_were_left_are_seen_to_before_the_run(self):
+        wt = self.folder()
+        (wt / "sub/.git").mkdir(parents=True)
+        self.put(wt, "sub/f", "f")
+        said = self.s.runners.codex.prepare(self.s, self.card(wt))
+        self.assertIn("another git repository inside the folder (sub)", said)
+        self.assertFalse((wt / "sub/.git").exists())
+        self.assertIn("sub/", said)
+        self.git("config", "filter.mine.clean", "cat")
+        self.put(wt, ".gitattributes", "app/z filter=mine\n")
+        self.put(wt, "app/z", "z")
+        said = self.s.runners.codex.prepare(self.s, self.card(wt))
+        self.assertIn("filter `mine`", said)
+        self.assertIn("Take that attribute away", said)
+
+    # 10. the kept answer about filters
+    def test_your_own_attributes_are_part_of_what_the_answer_is_kept_for(self):
+        codex = self.s.runners.codex
+        self.main_gets("app/z.txt", b"a\n")
+        self.git("config", "filter.mine.clean", "cat")
+        mine = self.fake / "attributes"
+        mine.write_text("*.txt filter=mine\n")
+        self.git("config", "core.attributesFile", str(mine))
+        self.assertIn("filter `mine`", codex.main_filtered(self.s, str(self.repo), "main"))
+        mine.write_text("")
+        self.assertEqual(codex.main_filtered(self.s, str(self.repo), "main"), "")
+
+    def test_the_repos_attributes_are_part_of_it_too(self):
+        codex = self.s.runners.codex
+        self.main_gets("app/z.txt", b"a\n")
+        self.git("config", "filter.mine.clean", "cat")
+        self.assertEqual(codex.main_filtered(self.s, str(self.repo), "main"), "")
+        (self.repo / ".git/info/attributes").write_text("*.txt filter=mine\n")
+        self.assertIn("filter `mine`", codex.main_filtered(self.s, str(self.repo), "main"))
+
+    def test_old_answers_about_filters_are_removed(self):
+        old = self.s.ROOT / "filtered/old"
+        old.parent.mkdir(exist_ok=True)
+        old.write_text("")
+        os.utime(old, (1, 1))
+        self.s.cleanup.daily(self.s, self.s.projects(), time.time())
+        self.assertFalse(old.exists())
+
+    # 11. rerere
+    def test_a_resolution_that_git_remembers_is_not_used(self):
+        wt = self.conflicting()
+        self.git("config", "rerere.enabled", "true")
+        self.git("config", "rerere.autoupdate", "true")
+        self.fetched(wt)
+        subprocess.run(["git", "merge", "origin/main"], cwd=wt, capture_output=True)
+        self.put(wt, "app/x/f", "remembered\n")
+        self.git("add", "-A", cwd=wt)
+        self.git("commit", "-qm", "m", cwd=wt)
+        self.git("reset", "-q", "--hard", "HEAD~1", cwd=wt)
+        said = self.s.runners.codex.prepare(self.s, self.card(wt))
+        self.assertIn("app/x/f", said)
+        self.assertNotIn("No marks", said)
+        self.assertIn("<<<<<<<", (wt / "app/x/f").read_text())
+
+    # 12. marks
+    def test_marks_of_another_length_are_seen(self):
+        self.main_gets(".gitattributes", b"app/x/f conflict-marker-size=12\n")
+        wt = self.conflicting()
+        self.s.runners.codex.prepare(self.s, self.card(wt))
+        with (wt / "app/x/f").open("a") as f:
+            f.write("more\n")
+        self.spoilt(wt, "conflict marks are left in app/x/f")
+
+    def test_a_document_that_shows_marks_can_be_committed(self):
+        doc = b"<<<<<<< yours\n>>>>>>> theirs\n\n"
+        wt = self.conflicting(base=doc + b"x\n", mine=doc + b"mine\n", theirs=doc + b"theirs\n")
+        self.s.runners.codex.prepare(self.s, self.card(wt))
+        self.spoilt(wt, "conflict marks are left in app/x/f")
+        self.put(wt, "app/x/f", doc.decode() + "both\n")
+        self.commit(wt)
+
+    # 14. naming a file in the summary
+    def test_how_a_file_may_be_named(self):
+        says = lambda summary, name: self.s.runners.codex.says("/w/t", summary, name)
+        for yes in ("keep app/x/logo.png", "./app/x/logo.png is right", "/w/t/app/x/logo.png", "`app/x/logo.png`."):
+            self.assertTrue(says(yes, "app/x/logo.png"), yes)
+        for yes in ("`test` is right", '"test"', "./test stays", "/w/t/test"):
+            self.assertTrue(says(yes, "test"), yes)
+        for no in ("run the test again", "sub/test", "`sub/test`", "testing", "./test.py", "x/./test"):
+            self.assertFalse(says(no, "test"), no)
+
+    # 16, 17. what the bot is told
+    def test_the_bot_is_told_what_works(self):
+        self.item("x")
+        self.go()
+        system = self.calls()[0]["system"]
+        for words in ("`rm -r`", "`.codex/` and `.agents/`"):
+            self.assertIn(words, system)
+        codex = self.s.runners.codex
+        self.assertIn("--untracked-files=all", codex.left_there([str(n) for n in range(codex.SHOWN + 1)]))
+        self.assertNotIn("--untracked-files=all", codex.left_there(["a"]))
+
+    # 13. stderr
+    def test_what_the_program_writes_to_stderr_is_redacted(self):
+        self.plan({"do": "crash", "stderr": TOKEN})
+        self.item("x")
+        self.go()
+        self.assertIn("hit your usage limit", self.logs())
+        self.assertNotIn(TOKEN, self.logs())
+
+    # 18. names that are not UTF-8
+    def latin(self, wt):
+        try:
+            with open(os.path.join(os.fsencode(wt), b"caf\xe9"), "wb") as f:
+                f.write(b"x")
+        except OSError:
+            self.skipTest("this disk takes no such name")
+
+    def test_a_new_name_that_is_not_utf_8_is_not_committed(self):
+        wt = self.folder()
+        self.latin(wt)
+        self.spoilt(wt, r"not UTF-8: caf\\xe9")
+
+    def test_one_that_is_there_already_does_not_stop_the_look_for_repos(self):
+        wt = self.folder()
+        self.latin(wt)
+        self.git("add", "-A", cwd=wt)
+        self.git("commit", "-qm", "l", cwd=wt)
+        note = self.s.runners.seen_by_a_bot(self.s, wt)
+        note.parent.mkdir(exist_ok=True)
+        note.touch()
+        self.assertEqual(self.s.runners.nested(self.s, wt), "")
+
+    # 7. going back
+    def test_upgrade_does_not_go_back_over_work_that_only_this_version_can_commit(self):
+        codex = self.s.runners.codex
+        keep = self.s.ROOT / "previous"
+        keep.mkdir()
+        (keep / "runners.py").write_text("import re\n")
+        self.item("x")
+        wt = self.open_merge()
+        self.st["items"]["p/x"].update(state="parked")
+        unknown = lambda: self.s.upgrade.unknown_cards(self.s, self.st, keep)
+        self.assertEqual(unknown(), [], "a merge of nobody we know")
+        codex.merging(self.s, wt).parent.mkdir(exist_ok=True)
+        codex.merging(self.s, wt).write_text("{}")
+        self.assertEqual(unknown(), ["p/x"])
+        codex.forget(self.s, wt)
+        codex.note(self.s, wt, "w", False)
+        self.assertEqual(unknown(), [])
+        codex.note(self.s, wt, "w", True)
+        self.assertEqual(unknown(), ["p/x"])
+
+    # the faults that no test noticed
+    def test_the_commit_tried_again_looks_for_filters_and_drivers_before_it_merges(self):
+        codex = self.s.runners.codex
+        wt = self.folder()
+        self.put(wt, "app/x/n", "n\n")
+        codex.note(self.s, wt, "w", True, title="t", main="main", summary="s", newest=True)
+        ran = self.fake / "driver-ran"
+        self.git("config", "merge.mine.driver", f"touch '{ran}'")
+        (self.repo / ".git/info/attributes").write_text("app/a.txt merge=mine\n")
+        self.put(wt, "app/a.txt", "one\n2\n3\n4\n5\n")
+        self.main_gets("app/a.txt", b"1\n2\n3\n4\nfive\n")
+        self.assertEqual(codex.settle(self.s, wt), ("", False))
+        self.assertFalse(ran.exists())
+
+    def test_the_commit_tried_again_fetches_main(self):
+        codex = self.s.runners.codex
+        wt = self.folder()
+        self.put(wt, "app/x/n", "n\n")
+        codex.note(self.s, wt, "w", True, title="t", main="main", summary="s", newest=True)
+        self.elsewhere("app/later", "l\n")
+        self.assertEqual(codex.settle(self.s, wt), ("", False))
+        self.assertTrue((wt / "app/later").exists())
+
+    def elsewhere(self, name, text):
+        """main moves at the remote, and this repo has not looked since."""
+        other = self.d / "other"
+        url = self.git("remote", "get-url", "origin")
+        self.git("clone", "-q", url, str(other))
+        self.put(other, name, text)
+        self.git("add", "-A", cwd=other)
+        self.git("commit", "-qm", "later", cwd=other)
+        self.git("push", "-q", "origin", "HEAD:main", cwd=other)
+
+    def test_a_writer_is_prepared_with_main_as_it_is_now(self):
+        wt = self.branch_gets("app/x/f", b"mine\n")
+        self.elsewhere("app/x/f", "theirs\n")
+        self.assertIn("app/x/f", self.s.runners.codex.prepare(self.s, self.card(wt)))
+
+    def test_a_folder_whose_git_is_not_what_git_made_is_not_prepared(self):
+        wt = self.folder()
+        (wt / ".git").unlink()
+        (wt / ".git").mkdir()
+        with self.assertRaisesRegex(self.s.runners.codex.Stuck, "is not what git made"):
+            self.s.runners.codex.prepare(self.s, self.card(wt))
+
+    def test_code_runs_no_file_monitor(self):
+        wt = self.folder()
+        ran = self.fake / "monitor-ran"
+        monitor = self.fake / "monitor"
+        monitor.write_text(f"#!/bin/sh\ntouch '{ran}'\n")
+        monitor.chmod(0o755)
+        self.git("config", "core.fsmonitor", str(monitor))
+        self.s.runners.codex.git(self.s, str(wt), "status")
+        self.assertFalse(ran.exists())
+
+    def test_control_characters_do_not_reach_the_message(self):
+        said = self.s.runners.codex.message(self.s, {"title": "t"}, "a\x1b[31mb\x07")
+        self.assertEqual(said, "a[31mb")
+
+    def test_a_git_file_that_points_into_the_git_folder_is_no_submodule_by_that(self):
+        wt = self.folder()
+        self.put(wt, "sub/.git", f"gitdir: {self.repo / '.git'}\n")
+        self.put(wt, "sub/f", "f")
+        self.spoilt(wt, "another git repository")
+
+
 class Unnoticed(Base):
     """A fault in each of these once passed all tests."""
 
@@ -1253,9 +1819,9 @@ class Unnoticed(Base):
         self.assertNotIn(token, said)
 
     def test_the_end_of_a_conflict_alone_is_a_mark(self):
-        f = self.fake / "f"
-        f.write_text("a\n>>>>>>> theirs\n")
-        self.assertTrue(self.s.runners.codex.marked(f))
+        wt = self.folder()
+        (wt / "f").write_text("a\n>>>>>>> theirs\n")
+        self.assertTrue(self.s.runners.codex.marked(self.s, str(wt), "f"))
 
     def test_status_402_is_a_limit(self):
         reader = self.s.runners.codex.Reader()

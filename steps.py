@@ -380,7 +380,7 @@ def do_publish(sw, project, i):
     container.begin(sw, p, wt)
     sw.git(wt, "fetch", "origin", "-q")
     before = sw.git(wt, "rev-parse", "HEAD").stdout.strip()
-    if not sw.git(wt, "rev-parse", "-q", "--verify", "MERGE_HEAD").returncode:  # not ours, so it is not ended either
+    if sw.runners.codex.ours_open(sw, wt):  # not begun here, so it is not ended either
         why = "a merge is open in the folder. Finish it and commit"
         return sw.save(out, {"ok": False, "why": why, "tail": ""})
     m = sw.git(wt, "merge", f"origin/{p.get('main', 'main')}", "--no-edit")

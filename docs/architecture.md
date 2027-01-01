@@ -52,12 +52,11 @@ Hermes has a task board. Claude Code and Codex CLI have none, so `runners.py` ke
 - Each run is watched by a small program of its own. It saves what the bot uses, keeps the time limit, and ends what the bot started, also what put itself in the background. Without the sandbox, a program that has a clean environment, no parent and another folder is not found. The watcher also stops a bot a few seconds after its answer, and one whose card was put away.
 - A card that cannot be read or saved is reported once, and the others go on. A bot whose card cannot be read is stopped, so that no second one starts beside it. A card whose folder is gone parks its item, and the retry makes the folder again. The state is saved before any bot starts.
 - What differs between the two programs is in one class for each, `Claude` in `runners.py` and `Codex` in `codex.py`.
-- A bot on Codex CLI [cannot write the git folder](configuration.md#what-a-bot-on-codex-cli-can-do). So code commits what it left, after it has ended and before its card says `done`. Nothing it left is trusted: code looks for repositories in the folder before the first git command, and runs no hook. A commit that fails through nobody's fault is noted, and tried again by code before the work is checked. Until then nothing else merges in that folder.
+- A bot on Codex CLI [cannot write the git folder](configuration.md#what-a-bot-on-codex-cli-can-do). So code commits what it left, after it has ended and before its card says `done`. Nothing it left is trusted: code looks for repositories in the folder before the first git command, and runs no hook. What it adds is scanned for secrets before it is committed. A commit that fails through nobody's fault is noted, and tried again by code before the work is checked. Until then nothing else merges in that folder.
 - A commit by Claude Code needs the repo's git folder to be open, so `main`, what was fetched from the remote and the `HEAD` and index of your checkout are [closed to the bot's commands](configuration.md#what-a-bot-on-claude-code-can-do) again.
 - A card is run at most twice. A run lost to a usage limit, a failed login or a shutdown does not count.
 - Before each step that uses an item's folder after a sandboxed bot, the swarm looks for a git repository inside it with commands that run nothing, and takes out its `.git`.
 - The folder of an item's screenshots is emptied before code uses it, and a card's temporary folder is made new, without following a link. A link in place of an item's folder is taken away. A folder whose `.git` is not what git made there is not used.
-- What differs between programs, that is the command, the environment and how the output is read, is in one class for each.
 
 ## When work ends
 
