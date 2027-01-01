@@ -3,6 +3,7 @@
 It runs on its own after a scheduler pass, and holds the scheduler's lock so that nothing starts on what it is removing.
 Nothing that exists only here is thrown away at once: see `release`."""
 
+import hashlib
 import os
 import re
 import shutil
@@ -109,9 +110,9 @@ def end_card(sw, board, card):
     """Put a card away. If a bot still works on it, that is stopped first, before it spends more tokens."""
     c = sw.board_card(board, card)
     if c and c["status"] == "running":
-        sw.sh(["hermes", "kanban", "--board", board, "reclaim", card, "--reason", "swarm: this work has ended"])
+        sw.card_command(board, "reclaim", card, "--reason", "swarm: this work has ended")
     if c and c["status"] != "archived":
-        sw.sh(["hermes", "kanban", "--board", board, "archive", card])
+        sw.card_command(board, "archive", card)
 
 
 def halt(sw, board, card):
@@ -123,11 +124,11 @@ def halt(sw, board, card):
         if c and c["status"] == "archived":
             return "stopped" if sw.wake.gone(sw, card) else "waits"
         if c and c["status"] == "running":
-            sw.sh(["hermes", "kanban", "--board", board, "reclaim", card, "--reason", "swarm: it cost too much"])
+            sw.card_command(board, "reclaim", card, "--reason", "swarm: it cost too much")
             c = sw.board_card(board, card)
         limited = c and c["status"] == "blocked" and c["runs"] and c["runs"][-1]["outcome"] == "rate_limited"
         if c and (c["status"] == "ready" or limited):  # it would be started again
-            sw.sh(["hermes", "kanban", "--board", board, "archive", card])
+            sw.card_command(board, "archive", card)
             return "waits"
     except sqlite3.Error:
         return "waits"
@@ -159,15 +160,37 @@ def drop_folder(sw, p, wt):
     sw.steps.marker(wt).unlink(missing_ok=True)
 
 
+def note(sw, repo, branch):
+    """Where the mark of a branch is kept, if git's settings were locked when it was made."""
+    name = f"{os.path.realpath(Path(repo).expanduser())}\n{branch}"
+    return sw.ROOT / "marks" / hashlib.sha256(name.encode()).hexdigest()[:32]
+
+
+def ours(sw, repo, branch):
+    return bool(sw.git(repo, "config", f"branch.{branch}.{MARK}").stdout.strip()) or note(sw, repo, branch).exists()
+
+
+def mark(sw, repo, branch):
+    """Say that the branch is one of ours. git's settings are locked while a command of a bot on Claude Code runs in the
+    repo, and then a file of our own says it. Returns what git said, if the mark could not be made."""
+    r = sw.sh(["git", "config", f"branch.{branch}.{MARK}", "true"], cwd=repo)
+    if r.returncode and "could not lock config" in r.stderr:
+        note(sw, repo, branch).parent.mkdir(exist_ok=True)
+        note(sw, repo, branch).touch()
+        return None
+    return r if r.returncode else None
+
+
 def tip_of(sw, p, branch):
     return sw.git(p["repo"], "rev-parse", "-q", "--verify", f"refs/heads/{branch}").stdout.strip()
 
 
 def drop_branch(sw, p, branch, tip):
     """Delete a branch we made, but only if nobody has added to it since."""
-    ours = sw.git(p["repo"], "config", f"branch.{branch}.{MARK}").stdout.strip()
-    if tip and ours and tip_of(sw, p, branch) == tip:
+    if tip and ours(sw, p["repo"], branch) and tip_of(sw, p, branch) == tip:
         sw.git(p["repo"], "branch", "-D", branch)  # git refuses if someone has it checked out
+        if not tip_of(sw, p, branch):
+            note(sw, p["repo"], branch).unlink(missing_ok=True)
 
 
 def release(sw, st, p, pr, i, e):
@@ -190,6 +213,7 @@ def release(sw, st, p, pr, i, e):
         except Exception as x:
             trouble = x
         if wt.exists():
+            sw.runners.nested(sw, wt)  # before git looks at the folder
             sw.steps.restore(sw, wt)
             stop_processes(sw, wt)
             # Another repo in here may have settings of its own that run a program, so git does not look into it
@@ -207,7 +231,7 @@ def release(sw, st, p, pr, i, e):
             on = sw.git(wt, "branch", "--show-current").stdout.strip()
             drop_folder(sw, q, wt)
             if on == branch:
-                sw.git(q["repo"], "config", f"branch.{branch}.{MARK}", "true")  # for work begun before marks existed
+                mark(sw, q["repo"], branch)  # for work begun before marks existed
         tip = tip_of(sw, q, branch)
         if tip and e["state"] == "merged" and tip == e.get("head"):
             drop_branch(sw, q, branch, tip)
@@ -244,6 +268,7 @@ def forget(sw, p, pr, i, e):
         if re.fullmatch(slug + r"-\d+-(build|review|pr-review|check2?)-\d+", f.stem):
             f.unlink()
     shutil.rmtree(jobs / "ui" / f"{pr}-{i}", ignore_errors=True)
+    sw.runners.remove(sw, e.get("cards", []))
 
 
 # ---------- all of it ----------

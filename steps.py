@@ -229,7 +229,7 @@ def do_verify(sw, project, i):
         pass
     inside.close(wt)
     container.begin(sw, p, wt)
-    spoilt = inside.take(sw, p, wt)
+    spoilt = sw.runners.nested(sw, wt) or inside.take(sw, p, wt)
     sha, t0 = sw.git(wt, "rev-parse", "HEAD").stdout.strip(), time.time()
     ready = sw.ROOT / "jobs" / f"{project}-{i}-prepare.json"
     if p.get("setup") and not sw.load(ready, {"ok": True})["ok"]:  # main changed under finished work
@@ -337,6 +337,9 @@ def do_publish(sw, project, i):
     p = sw.at(sw.projects()[project], it)
     wt, branch = sw.worktree(p, i)
     inside.take(sw, p, wt)  # the checker is over
+    spoilt = sw.runners.nested(sw, wt)
+    if spoilt:
+        return sw.save(out, {"ok": False, "why": spoilt, "tail": ""})
     checked = sw.load(sw.ROOT / "jobs" / f"{project}-{i}-verify.json", {}).get("sha")
     # an earlier publish may have merged main into the checked code, and that commit is just as good
     ours = sw.ROOT / "jobs" / f"{project}-{i}-merged.json"

@@ -27,6 +27,7 @@ What exists, what comes next, and how we will know each piece is done.
 - A builder's run that costs many times the normal is stopped, if a project [asks for it](configuration.md#stop-a-runaway-run). No real project has used it yet
 - On risky paths, [small faults](configuration.md#small-faults-in-changed-lines) in the changed lines test the tests, if a project asks for it. No real project has used it yet
 - Install, upgrade and undo
+- The builder, the checker and the reviewer can [run on Claude Code](configuration.md#bots-on-claude-code), if a project asks for it. No real model has run through it yet
 
 It has automated tests with fake bots. **It has no published record on real tickets yet.** Getting one comes first.
 
@@ -135,7 +136,12 @@ The reasons for some of these are in [gaps.md](gaps.md).
   - [x] [The builder, the checker and the reviewer can work in one](configuration.md#let-the-bots-work-in-the-container)
   - [ ] Tried with real bots, and on a Mac
   - [ ] The planner, the officer, exams, and the checker of screens
-- **Other runners.** Hermes Agent is the only one supported.
+- **Other runners.** Hermes Agent is needed, and four bots can run on another program.
+  - [x] [Claude Code](configuration.md#bots-on-claude-code) for the builder, the senior, the checker and the reviewer
+  - [ ] Tried with real models, and on a Mac
+  - [ ] Codex CLI
+  - [ ] Open more to a bot in the sandbox, such as a server on this computer or a cache folder, without switching the sandbox off
+  - [ ] Exams and self-improvement for bots on another program
 - **Harbor tasks.** Harbor also gives a task its own folder with instructions, tests and a solution [16].
   - [x] [`swarm exam harbor` writes build tasks for Harbor](exams.md#use-the-tasks-with-harbor). Harbor's own oracle and nop pass and fail the demo tasks as they should
   - [ ] Run with another agent
