@@ -46,7 +46,12 @@ CAUGHT = (
     subprocess.SubprocessError,
 )
 # it may not be the owner's variable RESULT, or the swarm's folder, that a script asks for: Harbor has neither
-ASKS = re.compile(r"(?:\$\{?[#!]?|environ\W+(?:get\W+)?|getenv\W+)(RESULT|SWARM_ROOT)\b")
+ASKS = re.compile(
+    r"(?:\$\{?[#!]?|environ\W+(?:get\W+)?|getenv\W+|printenv\s+(?:-\S+\s+)*|process\.env(?:\.|\[\W*))(RESULT|SWARM_ROOT)\b"
+)
+# what may stand before a folder that a text names, so that /srv/root is not read as /root. A record of commands writes a
+# new line as \n, and a folder may follow file:// or a short option such as -C
+BEFORE = r"""(?:(?<![\w.~/-])|(?<=\\[nrt])|(?<=://)|(?<=[\s"']-[A-Za-z]))"""
 HOME_USED = re.compile(r"\$\{?HOME\b|(?<![\w.~/-])~/")
 
 START = """# The repo as it was before the work, as one commit with no history, branches or remotes.
@@ -67,6 +72,11 @@ set -e
 APP=/app
 SWARM=/swarm
 GRADER=@GRADER@  # empty: no user is made and no folder is closed
+# What the image's ENV says of these. The lines after this one in the Dockerfile clear them for root, who would run a
+# library or a script from the agent's files if one of them pointed there. test.sh gives them back to grade.sh
+for v in PATH LD_LIBRARY_PATH LD_PRELOAD LD_AUDIT BASH_ENV ENV; do
+  if [ -n "${!v+x}" ]; then printf 'export %s=%q\n' "$v" "${!v}"; else echo "unset $v"; fi
+done > "$SWARM/env"
 if [ -n "$GRADER" ]; then
   for t in bash git find cp rm chown chmod stat su timeout; do
     (PATH=@SYSTEM_PATH@; command -v "$t" > /dev/null) || {
@@ -124,20 +134,41 @@ TESTS=/tests
 LOGS=/logs/verifier
 GRADER=@GRADER@  # grade.sh runs as this user, who can change nothing that counts. Empty: as the user of this script
 GRADER_HOME=/root  # handed to that user, so the tools that a set-up put there still work. The container is thrown away
+PROC=/proc
 AREA=(@AREA@)
 PROTECTED=(@PROTECTED@)
 LIMIT=@LIMIT@  # seconds for grade.sh
-asked=${EXAM_PATH:-$PATH}  # the PATH of the image, for grade.sh. This script's own has system folders only
-unset EXAM_PATH
+theirs=$(export -p)  # the environment as the image that grades has it, for grade.sh
+image_home=${HOME-}
+# nothing that the image set may point this script's programs elsewhere
+unset BASH_ENV ENV CDPATH GLOBIGNORE TMPDIR GCONV_PATH LOCPATH NLSPATH GLIBC_TUNABLES XDG_CONFIG_HOME
+for v in "${!GIT_@}" "${!LD_@}"; do unset "$v"; done
+if [ -n "$GRADER" ]; then export HOME=/root; fi
 
+decided= mode= owner= ended=
 reward() {  # Harbor takes reward.json before reward.txt, and the code that was graded may have written either
   rm -rf -- "$LOGS/reward.txt" "$LOGS/reward.json"
   echo "$1" > "$LOGS/reward.txt"
+  decided=1
+}
+finish() {  # a 0 is written only where this script decides on it. If it fails on the way, there is no reward
+  local code=$?
+  if [ -z "$decided" ]; then
+    rm -rf -- "$LOGS/reward.txt" "$LOGS/reward.json"
+    echo "The grader itself failed (exit $code), so there is no reward. This is not a 0: look at it."
+  fi
+  if [ -n "$mode" ]; then
+    [ -n "$ended" ] || mode=755  # something of the user may still run, so it may read the folder and not write in it
+    chmod "$mode" "$LOGS"
+    chown "$owner" "$LOGS" || true
+  fi
 }
 mkdir -p "$LOGS"
-reward 0
+rm -rf -- "$LOGS/reward.txt" "$LOGS/reward.json"
+trap finish EXIT
 set -e
-[ -d "$APP" ] && [ ! -L "$APP" ] || { echo "Reward 0. $APP is not a folder."; exit 0; }
+image=$(cat "$SWARM/env")
+[ -d "$APP" ] && [ ! -L "$APP" ] || { echo "Reward 0. $APP is not a folder."; reward 0; exit 0; }
 tmp="$SWARM/run"
 rm -rf "$tmp"
 mkdir "$tmp"
@@ -226,7 +257,7 @@ while IFS= read -r -d '' f; do
     printf '  %q\n' "$f"
   fi
 done < "$tmp/changed"
-[ -z "$outside" ] || exit 0
+[ -z "$outside" ] || { reward 0; exit 0; }
 
 # Then the two other checks of the exam, in its order. A file with a folder in its place counts as deleted.
 at . diff-tree -r -z --no-renames --name-only --diff-filter=D "$base" "$tree" > "$tmp/gone"
@@ -240,7 +271,7 @@ while IFS= read -r -d '' f; do
   fi
 done < "$tmp/gone"
 shopt -u nocasematch
-[ -z "$found" ] || exit 0
+[ -z "$found" ] || { reward 0; exit 0; }
 while IFS= read -r -d '' f; do
   if within "$f" "${PROTECTED[@]}"; then
     [ -n "$found" ] || echo "Reward 0. changed protected files:"
@@ -248,7 +279,7 @@ while IFS= read -r -d '' f; do
     printf '  %q\n' "$f"
   fi
 done < "$tmp/changed"
-[ -z "$found" ] || exit 0
+[ -z "$found" ] || { reward 0; exit 0; }
 
 # 2. The start again, with the agent's changes and then the hidden files. git replaces a link and never follows it.
 cd /
@@ -267,48 +298,77 @@ fi
 cp -a "$SWARM/git" .git
 unset GIT_INDEX_FILE
 
-# 3. grade.sh decides.
-printf -v run 'exec bash %q' "$TESTS/grade.sh"
-if command -v timeout > /dev/null; then run="exec timeout -s KILL $LIMIT ${run#exec }"; fi
-status=0
-as_grader() { su -s "$(command -v bash)" swarmgrade -c "$1"; }
-alive() {  # does a process of that user still run
-  local s key value rest state
-  for s in /proc/[0-9]*/status; do
-    state=
+# 3. grade.sh decides, with the environment as the image has it.
+as_grader_for() { timeout -s KILL "$1" su -s "$(command -v bash)" swarmgrade -c "$2"; }
+as_grader() { as_grader_for 5 "$1"; }
+alive() {  # does a process of that user still run. A zombie with threads is one whose main thread alone has ended
+  local s key value rest state mine
+  for s in "$PROC"/[0-9]*/status; do
+    state= mine=
     while read -r key value rest; do
       case $key in
         State:) state=$value ;;
-        Uid:) if [ "$value" = "$GRADER" ] && [[ "$state" != [ZX] ]]; then return 0; fi ;;
+        Uid:) if [ "$value" = "$GRADER" ]; then mine=1; fi ;;
+        Threads:) if [ -n "$mine" ] && { [[ "$state" != [ZX] ]] || [ "$value" -gt 1 ]; }; then return 0; fi ;;
       esac
     done 2> /dev/null < "$s" || true
   done
   return 1
 }
+end_all() {  # ends every process of that user, or fails
+  local n=0 said
+  # The kill is always sent: a look at the processes can miss one. The user's code can kill our kill, so what counts is a
+  # shell that got past it and ended well
+  while [ $n -lt 100 ]; do
+    n=$((n + 1))
+    # into a file, as a process that was only stopped would hold a pipe open and this script with it
+    if as_grader 'kill -9 -1; echo ended' > "$SWARM/ended" 2> /dev/null && said=$(< "$SWARM/ended") &&
+      [[ $said == *ended ]] && ! alive; then return 0; fi
+  done
+  return 1
+}
+handed_over() {  # the folder, if it is a home folder, which may be handed to the user. Never a system folder
+  local d
+  [ -n "$1" ] || return 0
+  d=$(cd "$1" 2> /dev/null && pwd -P) || return 0
+  case "$d" in
+    /root | /root/* | /home/?*) printf '%s\n' "$d" ;;
+  esac
+}
+printf -v run 'exec bash %q' "$TESTS/grade.sh"
+status=0
 start=$SECONDS
 if [ -z "$GRADER" ]; then
-  (export PATH="$asked" WORK="$APP" && eval "$run") || status=$?
+  if command -v timeout > /dev/null; then run="exec timeout -s KILL $LIMIT ${run#exec }"; fi
+  (eval "$theirs"; eval "$image"; cd "$APP" && export WORK="$APP" && eval "$run") || status=$?
 else
-  [ -d "$GRADER_HOME" ] || GRADER_HOME=
-  chown -R "$GRADER:$GRADER" "$APP" ${GRADER_HOME:+"$GRADER_HOME"}
+  as_grader true  # if the user cannot be switched to, that is the grader's failure and no 0
+  chown -R "$GRADER:$GRADER" "$APP"
+  if [ -n "$GRADER_HOME" ]; then
+    for h in "$GRADER_HOME" "$image_home"; do
+      d=$(handed_over "$h")
+      if [ -n "$d" ]; then chown -R "$GRADER:$GRADER" "$d"; fi
+    done
+  fi
   # the reward is read from this folder, so it is closed while code of the agent runs
   mode=$(stat -c %a "$LOGS")
   owner=$(stat -c %u:%g "$LOGS")
-  trap 'chmod "$mode" "$LOGS"; chown "$owner" "$LOGS" || true' EXIT
   chown 0:0 "$LOGS" || true
   chmod 700 "$LOGS"
   printf -v go 'cd %q && %s' "$APP" "$run"
-  as_grader "$(export PATH="$asked" WORK="$APP" && export -p)
+  # the time limit is kept by root, as the user's own code could end a clock of the user's
+  as_grader_for "$LIMIT" "$(eval "$theirs"; export WORK="$APP"; export -p)
+$image
 $go" || status=$?
 fi
 if [ $status != 0 ] && [ $((SECONDS - start)) -ge $LIMIT ]; then echo "grade.sh took longer than $LIMIT seconds."; fi
 if [ -n "$GRADER" ]; then  # end all that it started, before the reward is written
-  n=0
-  while alive; do
-    as_grader 'kill -9 -1' > /dev/null 2>&1 || true
-    n=$((n + 1))
-    if [ $n -ge 100 ]; then echo "Reward 0. What grade.sh started could not be ended."; exit 0; fi
-  done
+  if ! end_all; then
+    echo "Reward 0. What grade.sh started could not be ended."
+    reward 0
+    exit 0
+  fi
+  ended=1
 fi
 if [ $status = 0 ]; then reward 1; else reward 0; fi
 exit 0
@@ -396,7 +456,15 @@ def repos(f):
 
 
 def forms(x):
-    return {x, os.path.expanduser(x), os.path.realpath(os.path.expanduser(x))}
+    """Every way to name the folder `x`."""
+    full = {x, os.path.expanduser(x), os.path.realpath(os.path.expanduser(x))}
+    return full | {s for y in full for s in short(y)}
+
+
+def short(x):
+    """The folder as it is written from the home folder, if it is in there."""
+    homes = {str(Path.home()), os.path.realpath(Path.home())}
+    return {h + x[len(home) :] for home in homes if x.startswith(home + os.sep) for h in ("~", "$HOME", "${HOME}")}
 
 
 def target(sw, named):
@@ -406,10 +474,12 @@ def target(sw, named):
     if inside(sw.ROOT):
         raise SystemExit(f"{to} is in the swarm's own folder. Name a folder outside it.")
     for f in (sw.ROOT / "projects").glob("*/harness.json"):
-        if any(inside(os.path.expanduser(x)) for x in repos(f)):
+        if any(inside(os.path.expanduser(x)) for x in repos(f) if not x.startswith("$")):
             raise SystemExit(f"{to} is in a project's repo. Name a folder outside it: it would hold the answers.")
     if inside(sw.HERMES):
         raise SystemExit(f"{to} is in ~/.hermes, where the bots work. Name a folder outside it.")
+    if to == Path(os.path.realpath(os.getcwd())):
+        raise SystemExit(f"{to} is the folder that you are in, which would be replaced. Name a new folder.")
     if to.exists() and not to.is_dir():
         raise SystemExit(f"{to} is not a folder.")
     if to.is_dir() and any(to.iterdir()):
@@ -428,21 +498,45 @@ def remember(sw, named, to):
     sw.save(sw.ROOT / "jobs/exam.exports.json", sorted({*exports(sw), str(named), str(to)}))
 
 
-def looked_at(sw, ran):
-    """The export that the commands of a bot name, or ''."""
-    homes = {str(Path.home()), os.path.realpath(Path.home())}
-    for x in exports(sw):
-        named = [x]
-        for home in homes:
-            if x.startswith(home + os.sep):
-                named += [h + x[len(home) :] for h in ("~", "$HOME", "${HOME}")]
-        if names_a_folder(ran, named):
+def exports_now(sw):
+    """The exports that are still there. The others are forgotten, so a bot that uses such a name is not blamed."""
+    known = exports(sw)
+    held = [x for x in known if any(Path(x).glob("*/tests/test.sh"))]
+    if held != known:
+        sw.save(sw.ROOT / "jobs/exam.exports.json", held)
+    return held
+
+
+def looked_at(ran, held):
+    """The export among `held` that the commands of a bot name, or ''."""
+    for x in held:
+        ways = []
+        for name in (x, *short(x)):
+            ways.append(re.escape(name))
+            # a record keeps commands as JSON, which may write a letter as \u00e9, once or twice over
+            coded = json.dumps(name)[1:-1]
+            if coded != name:
+                ways.append(r"\\+".join(map(re.escape, coded.split("\\"))))
+        if re.search(f"{BEFORE}(?:{'|'.join(ways)})" + r"(?![\w-])", ran):
             return x
     return ""
 
 
 def names_a_folder(text, folders):
-    return any(len(x) > 1 and re.search(re.escape(x) + r"(?![\w-])", text) for x in map(str, folders))
+    return any(len(x) > 1 and re.search(BEFORE + re.escape(x) + r"(?![\w-])", text) for x in map(str, folders))
+
+
+def asked_for(code):
+    """The variable of the exam that the script reads and has not set itself before, or ''."""
+    for m in ASKS.finditer(code):
+        sets = (
+            rf"(?:^|[;&|({{]|\bthen\b|\bdo\b)[ \t]*(?:(?:export|local|readonly|declare)[ \t]+(?:-\w+[ \t]+)*)?{m[1]}=[^;&|\n]*"
+            rf"|\bread\b[^;&|<\n]*[ \t]{m[1]}\b[^;&|\n]*|\bfor[ \t]+{m[1]}\b[^;&|\n]*"
+        )
+        first = re.search(sets, code, re.M)
+        if not first or m.start() < first.end():
+            return m[1]
+    return ""
 
 
 def wrong_type(t):
@@ -482,23 +576,23 @@ def look_at(sw, i, t, image):
         return why, None
     script = (t["dir"] / "hidden/grade.sh").read_text()
     code = "\n".join(x for x in script.splitlines() if not x.lstrip().startswith("#"))
-    asks = ASKS.search(code)
+    asks = asked_for(code)
     if asks:
-        return f"grade.sh uses ${asks[1]}, which Harbor does not have", None
+        return f"grade.sh uses ${asks}, which Harbor does not have", None
     if HOME_USED.search(code):
         return "grade.sh uses $HOME or ~/, which in the container is not your home folder", None
     p = exam.settings(sw, t)  # as the exam has them
     f = sw.home(t["project"]) / "harness.json"
     own = sw.at(json.loads(f.read_text()), {"repo": t.get("repo", "")})  # with its container
     if container.wrong(own):
-        raise SystemExit(f"The settings of {t['project']} are wrong: {container.wrong(own)}")
+        return f"The settings of {t['project']} are wrong: {container.wrong(own)}", None
     box = container.setting(own)
     image = image or box.get("image")
     if not image:
-        raise SystemExit(
+        return (
             f"The project {t['project']} names no container image. Pass --image with one that has bash and git, "
             "and what the tests need, such as --image python:3.12."
-        )
+        ), None
     repo = os.path.expanduser(p["repo"])
     why = leaving_links(repo, t["base"])
     if why:
@@ -507,7 +601,7 @@ def look_at(sw, i, t, image):
     setup = box.get("setup") or p.get("setup", "")
     if not isinstance(setup, str):
         return "the set-up command is not text", None
-    mine = [x for d in (Path.home(), sw.ROOT, sw.HERMES) for x in (d, os.path.realpath(d))]
+    mine = [x for d in (Path.home(), sw.ROOT, sw.HERMES) for x in forms(str(d))]
     here, this = repos(f), forms(p["repo"])
     hidden = t["dir"] / "hidden/files"
     for top, folders, files in os.walk(hidden, followlinks=True):
@@ -516,7 +610,8 @@ def look_at(sw, i, t, image):
         for x in sorted(files):
             file = Path(top) / x
             data = file.read_bytes() if file.is_file() else b""
-            if b"\0" not in data and names_a_folder(data.decode(errors="replace"), [*mine, *here]):
+            said = "" if b"\0" in data else data.decode(errors="replace")
+            if names_a_folder(said, [*mine, *here]) or HOME_USED.search(said):
                 return f"the hidden file {file.relative_to(hidden)} names a folder of this computer", None
     for name, text in (("grade.sh", script), ("the set-up command", setup)):
         if names_a_folder(text, [*mine, *here]):
@@ -534,12 +629,12 @@ def look_at(sw, i, t, image):
     text = instruction(t["item"], area, protected, Path(p["rules"]))
     # only the task's own repo is /app. Longest first, as one folder may hold another
     for x in sorted(here | this, key=len, reverse=True):
-        found = re.escape(x) + r"(?![\w-]|\.\w)"
+        found = BEFORE + re.escape(x) + r"(?![\w-]|\.\w)"
         if x in this:
             text = re.sub(found, "/app", text)
         elif re.search(found, text):
             return "what the agent would read names another repo of the project", None
-    if names_a_folder(text, mine):
+    if names_a_folder(text, mine) or HOME_USED.search(text):
         return "what the agent would read (goal, proof, area, notes or rules.md) names a folder of this computer", None
     task_toml(sw, t, setup)
     plan = {"image": image, "repo": repo, "setup": setup, "area": area, "protected": protected}
@@ -638,7 +733,8 @@ def instruction(item, area, protected, rules):
         "## What you may change\n\nOnly these files and folders, in `/app`:\n\n"
         + "".join(f"- {code_span(a)}\n" for a in area)
         + "\nLeave no other new or changed file behind, also none that running a command makes. New files that the repo's "
-        "ignore rules name are not kept. Make links relative. A link with an absolute path is not kept.\n\n"
+        "ignore rules name are not kept. Neither is anything in a new folder whose own `.gitignore` holds `*`, such as a "
+        "tool's cache. Make links relative. A link with an absolute path is not kept.\n\n"
         "Do not delete a test, and do not give one a new name. A test here is any file with `test` or `spec` in its path, "
         "in any letter case.\n"
     )
@@ -682,10 +778,11 @@ def limit(t):
 
 def task_toml(sw, t, setup):
     """Harbor's settings of one task. Its name needs the form org/name, in letters, digits, dots, dashes and underscores."""
-    i = t["dir"].name
+    i = f"{t['set']}-{t['dir'].name}"  # the set, so that the results of two sets can be told apart
     name = re.sub(r"\.\.+", ".", re.sub(r"[^A-Za-z0-9._-]+", "-", i)).strip("._-")
-    if name != i:  # so that two ids never get one name
-        name = f"{name or 'task'}-{hashlib.sha256(i.encode()).hexdigest()[:8]}"
+    if name != i or "-" in t["set"]:  # so that two tasks never get one name
+        key = json.dumps([t["set"], t["dir"].name])
+        name = f"{name or 'task'}-{hashlib.sha256(key.encode()).hexdigest()[:8]}"
     build = f"\n[environment]\nbuild_timeout_sec = {float(BUILD_SECONDS + sw.PROOF_TIMEOUT)}\n" if setup else ""
     return (
         'schema_version = "1.4"\n'
@@ -747,8 +844,8 @@ def write_task(sw, t, plan, d):
         pack(hidden, tests / "hidden.tar")
         rest += "ADD hidden.tar /swarm/hidden/\n"
     rest += "RUN bash /swarm/build.sh\nCOPY test.sh grade.sh /tests/\nRUN chown -R 0:0 /tests && chmod -R a+rX,go-w /tests\n"
-    # only now, so that the set-up ran with the image's own PATH. test.sh gives it back to grade.sh
-    rest += f'ENV EXAM_PATH="$PATH"\nENV PATH={SYSTEM_PATH}\n'
+    # only now, so that the set-up ran with what the image's ENV says. build.sh saved it for grade.sh
+    rest += f"ENV LD_LIBRARY_PATH= LD_PRELOAD= LD_AUDIT= BASH_ENV= ENV= PATH={SYSTEM_PATH}\n"
     (tests / "Dockerfile").write_text(dockerfile(plan["image"], rest))
     values = {"GRADER": str(GRADER), "SYSTEM_PATH": SYSTEM_PATH, "RAW": RAW, "LIMIT": str(limit(t))}
     for name in ("area", "protected"):
