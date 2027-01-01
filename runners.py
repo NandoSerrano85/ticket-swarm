@@ -25,6 +25,7 @@ import threading
 import time
 from pathlib import Path
 
+import frontend
 import inside
 import review
 
@@ -34,11 +35,17 @@ OWN = re.compile(r"run-[0-9a-f]{12}")  # the id of a card of ours. Hermes's ids 
 TRIES = 2  # runs of one card that count, as Hermes is told with --max-retries
 FREE = (None, "rate_limited", "shut_down")  # outcomes of a run that do not count
 SHUTDOWNS = 5  # of one card. After these a run that a shutdown stopped counts, so that it cannot go on for ever
+LONGEST = 200  # characters of a folder name that Claude Code makes of a path. A longer one is cut
+LOOKS = 3  # times in a row that the card cannot be read, before the bot is stopped
 LINGER = 5  # seconds that a bot has after its answer, to end by itself
 KINDS = ("input_tokens", "cache_write_tokens", "cache_read_tokens", "output_tokens")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODEL = re.compile(r"[A-Za-z0-9][\w.:/\[\]-]*")  # and so never an option
 TURNS = {"builder": 200, "senior": 200}  # if the bot's Hermes profile does not say. Else 80
+REMEDY = 'Keep the bots of this project on Hermes, or set "sandbox": false for them'
+# made in the git folder, if not there, so that a sandbox can close them. git reads `./` there as it reads no file at all,
+# and libgit2, which many editors use, finds no repo with `.`
+MADE = {"commondir": "./\n", "info/attributes": "", "info/exclude": ""}
 CHECKED = {}  # what `--version` said, by program file
 
 
@@ -116,24 +123,15 @@ class Claude:
 
     @classmethod
     def unreadable(cls, sw, workdir):
-        """Read rules for all that is in that folder. One thing stays open: what Claude Code saves for a bot that works
-        in `workdir`, because it puts a long output of a command there and tells the bot to read it. A rule cannot make
-        an exception, so each of the other things gets one of its own."""
+        """Read rules for all that is in that folder, also for what appears there while the bot works. One thing stays
+        open: what Claude Code saves for a bot that works in `workdir`, because it puts a long output of a command there
+        and tells the bot to read it. A rule cannot make an exception, so the rules shut out each other name."""
         own = re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(workdir))
-
-        def inside_of(folder):
-            try:
-                return sorted(os.listdir(folder))
-            except OSError:
-                return []
-
-        closed = []
-        for config in cls.config(sw):
-            projects = os.path.join(config, "projects")
-            names = {".claude.json", ".credentials.json", "history.jsonl", *inside_of(config)} - {"projects"}
-            closed += [os.path.join(config, n) for n in sorted(names)]
-            closed += [os.path.join(projects, n) for n in inside_of(projects) if n != own]
-        return [f"Read(/{f}/**)" if os.path.isdir(f) else f"Read(/{f})" for f in both(closed)]
+        # a longer name is cut after 200 characters, and a code of its own follows
+        own, whole = (own, True) if len(own) <= LONGEST else (own[:LONGEST] + "-", False)
+        closed = [f"{f}/{n}" for f in cls.config(sw) for n in others("projects", True)]
+        closed += [f"{f}/projects/{n}" for f in cls.config(sw) for n in others(own, whole)]
+        return [f"Read(/{f})" for f in closed]
 
     @classmethod
     def command(cls, sw, card, program, system):
@@ -154,7 +152,7 @@ class Claude:
             closed = files + folders + cls.config(sw)
             filesystem = {"denyRead": closed, "denyWrite": pinned(sw, card["workdir"], card["main"])}
             if bot in WRITERS and card["shots"]:  # `swarm ui` writes its screenshots there
-                Path(card["shots"]).mkdir(parents=True, exist_ok=True)
+                sw.frontend.clear(card["shots"], keep=True)  # a link here would open what it points at
                 filesystem["allowWrite"] = [card["shots"]]
             sandbox = {
                 "enabled": True,
@@ -316,6 +314,31 @@ def name(x):
     return x if isinstance(x, str) else ""
 
 
+def others(name, whole):
+    """Patterns, as in a `.gitignore`, for every file name but this one, which holds only ASCII letters, digits and `-`.
+    With `whole` false, for every name that does not start with it. Claude Code does not know `[^a]` or `[!a]` (seen with
+    2.1.358), so each class lists all the other characters. It matches letters of both cases alike."""
+    out = [f"{name[:i]}[{all_but(c)}]*" for i, c in enumerate(name)]  # differs at this place
+    out += [name[:i] for i in range(1, len(name))]  # ends before it
+    return [*out, name + "?*"] if whole else out
+
+
+def all_but(char):
+    """The inside of a class for every character that a file name can hold, but this one."""
+    gone = {ord("/"), ord(char.lower()), ord(char.upper())}
+    runs = []
+    for n in (n for n in range(0x20, 0x7F) if n not in gone):
+        if runs and n == runs[-1][1] + 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+
+    def said(n):
+        return "\\" + chr(n) if chr(n) == "[" else chr(n)
+
+    return "".join(said(a) if a == b else f"{said(a)}-{said(b)}" for a, b in runs) + "\x80-\uffff"
+
+
 def both(found):
     """Each path as it is written and as it is after links."""
     return list(dict.fromkeys(x for f in found for x in (os.path.abspath(f), os.path.realpath(f))))
@@ -327,11 +350,20 @@ def temporary(cid):
 
 
 def make_temporary(cid):
+    """A new one, also where the card has had one: a bot may have left something there, or put a link in its place."""
     folder = temporary(cid)
-    with contextlib.suppress(FileExistsError):
-        os.mkdir(folder, 0o700)
-    if os.path.islink(folder) or os.stat(folder).st_uid != os.getuid():
-        raise OSError(f"{folder} was made by somebody else")
+    with contextlib.suppress(FileNotFoundError):
+        if os.lstat(folder).st_uid != os.getuid():
+            raise OSError(f"{folder} was made by somebody else")
+    frontend.clear(folder)
+    os.mkdir(folder, 0o700)
+
+
+def drop_temporary(cid):
+    folder = temporary(cid)
+    with contextlib.suppress(OSError):
+        if os.lstat(folder).st_uid == os.getuid():
+            frontend.clear(folder)
 
 
 PROGRAMS = {Claude.name: Claude}
@@ -466,11 +498,20 @@ def submodules(sw, workdir, main):
     bot's commands may write, and git runs programs that they name."""
     for base in (f"origin/{main}", "HEAD"):
         try:
-            found = gitlinks(sw, workdir, "ls-tree", "-r", "-z", "--full-tree", base)
+            commit = sw.sh(["git", "rev-parse", "--verify", "-q", f"{base}^{{commit}}"], cwd=workdir).stdout.strip()
+            # a large tree takes a while, and what one commit holds never changes
+            kept = sw.ROOT / "submodules" / commit
+            if commit and kept.is_file():
+                has = kept.read_text() == "yes"
+            else:
+                found = gitlinks(sw, workdir, "ls-tree", "-r", "-z", "--full-tree", commit or base)
+                has = any(mode == "160000" or path == ".gitmodules" for mode, path in found)
+                if commit:
+                    create(kept, "yes" if has else "no")
         except (RuntimeError, OSError) as x:
             why = str(x)
             continue
-        if any(mode == "160000" or path == ".gitmodules" for mode, path in found):
+        if has:
             return (
                 "the repo has submodules. A bot's commands could change the settings of one, and git would run what "
                 "they name outside the sandbox, so no bot with a sandbox works on this repo"
@@ -503,13 +544,57 @@ def pinned(sw, workdir, main):
     out.append(os.path.join(git, "refs/remotes"))
     if os.path.isfile(os.path.join(git, "index")):
         out.append(os.path.join(git, "index"))
-    # `./` and not `.`: both tell git what it assumes anyway, but libgit2, which many editors use, then finds no repo
-    for name_, text in (("commondir", "./\n"), ("info/attributes", ""), ("info/exclude", "")):
-        f = Path(git, name_)
-        if not f.exists():
-            create(f, text)
-        out.append(str(f))
+    with pinning(sw):
+        record = made(sw, git)
+        for name_, text in MADE.items():
+            f = Path(git, name_)
+            if not f.exists():
+                kept = sw.load(record, {"git": git, "made": []})
+                sw.save(record, {"git": git, "made": sorted({*kept["made"], name_})})  # noted before it is made
+                create(f, text)
+            out.append(str(f))
     return out
+
+
+@contextlib.contextmanager
+def pinning(sw):
+    """One at a time: the scheduler and the programs of all cards make and remove the same files."""
+    (sw.ROOT / "pinned").mkdir(exist_ok=True)
+    with open(sw.ROOT / "pinned/lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def made(sw, git):
+    """Where it is noted which of the files in this git folder are ours."""
+    return sw.ROOT / "pinned" / f"{hashlib.sha256(git.encode()).hexdigest()[:32]}.json"
+
+
+def unpin(sw, done=""):
+    """Remove the files that `pinned` has made, in each repo where no bot with a sandbox works any more, if they still say
+    what we wrote. `done` is a card whose program calls this when its own bot has ended."""
+
+    def at_work(c):
+        run = c["runs"][-1] if c["runs"] and c["id"] != done else None
+        if not run or not c["settings"].get("sandbox", True):
+            return False
+        if run.get("pid") and sw.still(run["pid"], path(sw, c["id"], "pid")):
+            return True
+        return c["status"] == "running" and bool(leftovers(sw, c["id"], c["workdir"]))
+
+    if not any((sw.ROOT / "pinned").glob("*.json")):
+        return
+    with pinning(sw):
+        busy_in = {git_folder(sw, c["workdir"])[0] for c in every(sw) if at_work(c)}
+        for record in (sw.ROOT / "pinned").glob("*.json"):
+            kept = sw.load(record, {"git": "", "made": []})
+            if kept["git"] in busy_in:
+                continue
+            for name_ in kept["made"]:
+                f = Path(kept["git"], name_)
+                if f.is_file() and not f.is_symlink() and f.read_bytes() == MADE[name_].encode():
+                    f.unlink()
+            record.unlink()
 
 
 def create(f, text):
@@ -561,13 +646,38 @@ def unlockable(sw, p):
     if not p.get("repo"):
         return ""
     repo = str(Path(p["repo"]).expanduser())
-    return git_folder(sw, repo)[1] or submodules(sw, repo, p.get("main", "main"))
+    why = git_folder(sw, repo)[1] or submodules(sw, repo, p.get("main", "main"))
+    if why:
+        return why
+    items = os.path.join(repo, ".worktrees")  # each item has its folder there, and they are all alike to this question
+    why = open_hooks(sw, repo, os.path.join(items, "swarm-any"), [items])
+    return why and f"{why}, so no bot with a sandbox works on this repo. {REMEDY}"
 
 
 # ---------- repos inside the folder of an item ----------
 def seen_by_a_bot(sw, wt):
     """The note that a bot with a sandbox has worked in this folder."""
-    return sw.ROOT / "sandboxed" / hashlib.sha256(os.path.realpath(wt).encode()).hexdigest()[:32]
+    path = os.path.abspath(wt)  # the folder itself, also when something has put a link in its place
+    path = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+    return sw.ROOT / "sandboxed" / hashlib.sha256(path.encode()).hexdigest()[:32]
+
+
+def as_git_made_it(sw, wt):
+    """Whether the `.git` of the folder of an item is still the file that says where git keeps it."""
+    dot = Path(wt, ".git")
+    if dot.is_symlink() or not dot.is_file():
+        return False
+    said = dot.read_text(errors="replace")
+    if not said.startswith("gitdir: "):
+        return False
+    kept = os.path.dirname(os.path.realpath(os.path.join(wt, said[len("gitdir: ") :].rstrip("\n"))))
+    top = os.path.realpath(wt)
+    for q in sw.projects().values():
+        repo = os.path.realpath(Path(q.get("repo") or "/nonexistent").expanduser())
+        if top == os.path.join(repo, ".worktrees", os.path.basename(top)):
+            common = git_folder(sw, repo)[0]
+            return not common or kept == os.path.join(common, "worktrees")
+    return os.path.basename(kept) == "worktrees"
 
 
 def nested(sw, wt):
@@ -575,9 +685,21 @@ def nested(sw, wt):
     nothing. A repo in the folder has settings of its own, and git runs the programs that they name, in `status`, `diff`
     and `add`, outside the sandbox and with the owner's tokens. So every step that uses the folder after a bot starts
     with this, before any of those. It raises if that cannot be done."""
-    if not seen_by_a_bot(sw, wt).exists() or not Path(wt).is_dir():
+    if not seen_by_a_bot(sw, wt).exists():
         return ""
-    found = gitlinks(sw, wt, "ls-files", "-s", "-z") + gitlinks(sw, wt, "ls-tree", "-r", "-z", "--full-tree", "HEAD")
+    if os.path.islink(wt):
+        os.unlink(wt)
+        raise RuntimeError(f"the bot put a link in place of its folder {wt}. I took the link away")
+    if not Path(wt).is_dir():
+        return ""
+    if not as_git_made_it(sw, wt):  # git would take its settings from there, or from the checkout around the folder
+        raise RuntimeError(f"Delete {wt} by hand: its .git is not what git made there")
+    try:
+        found = gitlinks(sw, wt, "ls-files", "-s", "-z") + gitlinks(
+            sw, wt, "ls-tree", "-r", "-z", "--full-tree", "HEAD"
+        )
+    except RuntimeError as x:  # a bot can write into the index of its folder, and then only a person can go on
+        raise RuntimeError(f"Delete {wt} by hand: {x}") from None
     links = {path for mode, path in found if mode == "160000"}
     top = os.path.realpath(wt)
     for q in sw.projects().values():
@@ -610,17 +732,14 @@ def nested(sw, wt):
     )
 
 
-def without_hooks(sw, cmd, cwd):
-    """(command, environment) for git or gh. Where a sandboxed bot has worked, a hooks folder that it could have written
-    is not used: git would run those files outside the sandbox and with the owner's tokens. Such is a relative
-    `core.hooksPath`, as husky sets it, which git takes from the folder it works in."""
-    if not isinstance(cmd, list) or cmd[:1] not in (["git"], ["gh"]):
-        return cmd, sw.ENV
-    at = folder = os.path.join(cwd or ".", cmd[2]) if cmd[1:2] == ["-C"] else cwd or "."
-    if cmd[1:3] == ["worktree", "add"]:  # its hooks are those of the folder that it makes
-        folder = next((x for x in cmd[3:] if not x.startswith("-")), at)
-    if not seen_by_a_bot(sw, os.path.join(at, folder)).exists():
-        return cmd, sw.ENV
+def within(path, top):
+    return path == top or path.startswith(top + os.sep)
+
+
+def open_hooks(sw, at, mine, theirs=()):
+    """Why a bot's commands could change the hooks that git runs when it works in the folder `at`, or nothing. A bot
+    writes in the git folder, for its commits, and in the folder of its item: `mine` is where a relative `core.hooksPath`
+    is taken from, as husky sets it, and `theirs` are other places that a bot writes."""
 
     def ask(*a):
         return subprocess.run(["git", *a], cwd=at, env=sw.ENV, capture_output=True, text=True, timeout=60)
@@ -628,24 +747,42 @@ def without_hooks(sw, cmd, cwd):
     # neither runs anything
     named, common = ask("config", "--type=path", "--get", "core.hooksPath"), ask("rev-parse", "--git-common-dir")
     if named.returncode == 1:  # not set: git's own folder, which the sandbox closes
+        return ""
+    if named.returncode or common.returncode:
+        return f"git cannot say where the hooks of the repo are ({(named.stderr or common.stderr).strip()[-200:]})"
+    hooks = os.path.join(os.path.abspath(mine), named.stdout.rstrip("\n"))
+    common = os.path.realpath(os.path.join(at, common.stdout.strip()))
+    if os.path.realpath(hooks) == os.path.join(common, "hooks"):
+        return ""
+    for top in (mine, *theirs):
+        top = os.path.abspath(top)
+        if within(os.path.normpath(hooks), top) or within(os.path.realpath(hooks), os.path.realpath(top)):
+            break
+    else:
+        if not within(os.path.realpath(hooks), common):
+            return ""
+    return f"git runs the hooks of the repo from {os.path.normpath(hooks)}, which a bot's commands could change"
+
+
+def gate(sw, wt):
+    """Why work in this folder must not be pushed, or nothing. The push gate of the repo may be among hooks that the bot
+    could have changed: it is never run then, and never skipped in silence."""
+    why = open_hooks(sw, wt, wt) if seen_by_a_bot(sw, wt).exists() else ""
+    return why and f"{why}, so its push gate can neither be run nor skipped. {REMEDY}"
+
+
+def without_hooks(sw, cmd, cwd):
+    """(command, environment) for git or gh. Where a sandboxed bot has worked, a hooks folder that it could have written
+    is not used: git would run those files outside the sandbox and with the owner's tokens. This is the second line, for a
+    setting that appears while a bot works: `unlockable` gives a repo that has one no bot, and `gate` stops a push."""
+    if not isinstance(cmd, list) or cmd[:1] not in (["git"], ["gh"]):
         return cmd, sw.ENV
-    if not named.returncode and not common.returncode:
-        hooks = os.path.join(os.path.abspath(os.path.join(at, folder)), named.stdout.rstrip("\n"))
-        common = os.path.realpath(os.path.join(at, common.stdout.strip()))
-
-        def within(path, top):
-            return path == top or path.startswith(top + os.sep)
-
-        # a bot's commands write in its folder, and in the git folder for their commits
-        mine = os.path.abspath(os.path.join(at, folder))
-        closed = os.path.realpath(hooks) == os.path.join(common, "hooks")
-        open_to_it = (
-            within(os.path.normpath(hooks), mine)
-            or within(os.path.realpath(hooks), os.path.realpath(mine))
-            or within(os.path.realpath(hooks), common)
-        )
-        if closed or not open_to_it:
-            return cmd, sw.ENV
+    at = folder = os.path.join(cwd or ".", cmd[2]) if cmd[1:2] == ["-C"] else cwd or "."
+    if cmd[1:3] == ["worktree", "add"]:  # its hooks are those of the folder that it makes
+        folder = next((x for x in cmd[3:] if not x.startswith("-")), at)
+    mine = os.path.join(at, folder)
+    if not seen_by_a_bot(sw, mine).exists() or not open_hooks(sw, at, mine):
+        return cmd, sw.ENV
     if cmd[0] == "git":
         return ["git", "-c", f"core.hooksPath={os.devnull}", *cmd[1:]], sw.ENV
     n = int(sw.ENV.get("GIT_CONFIG_COUNT") or 0)  # gh runs git itself
@@ -799,7 +936,7 @@ def remove(sw, cards):
         for end in ("json", "md", "system.md", "settings", "lock", "pid", "err"):
             path(sw, c, end).unlink(missing_ok=True)
         (sw.ROOT / "jobs" / f"{c}.log").unlink(missing_ok=True)
-        shutil.rmtree(temporary(c), ignore_errors=True)
+        drop_temporary(c)
 
 
 def busy(sw):
@@ -863,7 +1000,8 @@ def leftovers(sw, card, wt):
         kids = [n for n, x in table.items() if x[0] == parent and n not in found]
         found.update(kids)
         todo += kids
-    found.update(sw.cleanup.left_behind(sw, wt))  # one that dropped the mark, found by its folder
+    if wt:
+        found.update(sw.cleanup.left_behind(sw, wt))  # one that dropped the mark, found by its folder
     return [n for n in found if n in table and n not in (1, os.getpid()) and table[n][1] == os.getuid()]
 
 
@@ -898,6 +1036,7 @@ def step(sw, st, now):
     cards that wait, unless a pause is on. A card that no item waits for is never started. A card that something is wrong
     with never stops the others."""
     if not st["enabled"] or not (sw.ROOT / "cards").is_dir():
+        unpin(sw)
         return []
     said = []
 
@@ -909,12 +1048,14 @@ def step(sw, st, now):
     for f in sorted((sw.ROOT / "cards").glob("run-*.json")):
         c = read(sw, f.stem)
         if not c:
+            end_all(sw, f.stem, "")  # its bot would work on, and a second one could start beside it
             broken(f.stem, "swarm", f"{f} cannot be read, or lacks fields")
         elif c["status"] == "running":
             try:
                 ended(sw, c)
             except Exception as x:
                 broken(c["id"], "swarm", x)
+    unpin(sw)
     if st["quota_until"] > now:
         return said
     for key, p, cid in list(waiting(sw, st)):
@@ -922,6 +1063,7 @@ def step(sw, st, now):
             one(sw, st, key, p, cid, said)
         except Exception as x:
             broken(cid, key, x)
+            st["items"][key]["why"] = f"waiting: its card cannot be used: {x}"[:600]
     return said
 
 
@@ -946,9 +1088,17 @@ def one(sw, st, key, p, cid, said):
             if n == 3:  # git holds a lock for a moment now and then
                 said.append(f"🤖 {key}: {x}. Its card waits. I go on by myself when it is in order.")
             return
-    if st["seen"].pop(locked, None):
-        st["items"][key]["why"] = ""
     start(sw, cid)
+    # it started, so what held it up is over, and another fault is news again
+    held_up = [st["seen"].pop(k, None) for k in (locked, f"{cid}-broken")]
+    if any(held_up) or st["items"][key].get("why", "").startswith("waiting"):
+        st["items"][key]["why"] = ""
+
+
+def lost_folder(sw, card):
+    """The folder of a card that waits to be started is gone, so it never can be."""
+    c = read(sw, card) if ours(card) else None
+    return bool(c) and c["status"] == "ready" and not Path(c["workdir"]).is_dir()
 
 
 def ended(sw, c):
@@ -963,7 +1113,7 @@ def ended(sw, c):
         now["runs"][-1].update(outcome="crashed", error=now["error"], ended=int(time.time()))
         now["status"] = "ready"
     end_all(sw, c["id"], c["workdir"])
-    shutil.rmtree(temporary(c["id"]), ignore_errors=True)
+    drop_temporary(c["id"])
 
 
 def start(sw, cid):
@@ -1007,12 +1157,13 @@ def supervise(sw, cid):
         code, late = follow(sw, c, program, reader, stop, errors)
     finally:
         end_all(sw, cid, c["workdir"])
-        shutil.rmtree(temporary(cid), ignore_errors=True)
+        drop_temporary(cid)
         said = errors.read_text(errors="replace")[-2000:] if errors.exists() else ""
         if said:
             print(said, flush=True)  # into the card's log
         errors.unlink(missing_ok=True)
         finish(sw, cid, reader, code, late, said, stop.is_set())
+        unpin(sw, cid)
 
 
 def follow(sw, c, program, reader, stop, errors):
@@ -1043,7 +1194,7 @@ def follow(sw, c, program, reader, stop, errors):
         lines.put(None)
 
     threading.Thread(target=take, daemon=True).start()
-    saved, gone, late, looked, answered = None, 0, False, time.time(), 0
+    saved, gone, late, looked, answered, lost = None, 0, False, time.time(), 0, 0
     try:
         while not stop.is_set():
             late = time.time() >= end
@@ -1055,7 +1206,8 @@ def follow(sw, c, program, reader, stop, errors):
                     break  # it has its answer, and something it started keeps it from ending
             if time.time() - looked > 2:
                 looked = time.time()
-                if over(sw, c["id"]):
+                lost = 0 if read(sw, c["id"]) else lost + 1
+                if lost >= LOOKS or over(sw, c["id"]):
                     break  # the scheduler has stopped it, also if its signal did not get here
             try:
                 line = lines.get(timeout=0.2)
@@ -1070,7 +1222,7 @@ def follow(sw, c, program, reader, stop, errors):
                 break
             reader.feed(line)
             now = (reader.usage(), reader.model)
-            if now != saved:  # at once, so that a run that costs too much can be stopped while it goes on
+            if now != saved and read(sw, c["id"]):  # at once, so that a run that costs too much can be stopped
                 saved = now
                 with held(sw, c["id"]) as card:
                     card["runs"][-1].update(usage=now[0], model=now[1])
@@ -1093,6 +1245,8 @@ def over(sw, cid):
 
 
 def finish(sw, cid, reader, code, late, errors, stopped=False):
+    if not read(sw, cid):
+        return  # nothing can be written down. The scheduler has said so
     with held(sw, cid) as c:
         if not c or not c["runs"]:
             return

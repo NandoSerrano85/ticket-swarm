@@ -473,8 +473,9 @@ echo END
         self.assertFalse(ran.exists(), "git ran what the bot's settings name")
         self.end(card)
         self.assertIn("END", self.results()[0])
-        self.assertEqual((g / "commondir").read_text(), "./\n")
-        self.assertEqual((g / "info/attributes").read_text(), "")
+        # what was made for the sandbox goes again, and only if it still says what was written: so the bot wrote neither
+        self.assertFalse((g / "commondir").exists())
+        self.assertFalse((g / "info/attributes").exists())
         self.assertEqual((g / "index").read_bytes(), index)
 
     def test_a_repo_with_submodules_gets_no_bot(self):
@@ -513,6 +514,74 @@ echo END
         for command in (["status", "--porcelain"], ["diff", "HEAD"], ["add", "-A", "-N"]):
             self.s.git(self.wt, *command)
         self.assertFalse(ran.exists(), f"git ran the program of a nested repo\n{said}")
+
+    def test_what_appears_while_it_works_cannot_be_read(self):
+        """A chat of the owner or a copy of their settings that is made after the bot has started, also under a name that
+        is nearly the one of the folder where a long output of this bot is saved."""
+        config = self.d / "home/.claude"
+        own = re.sub(r"[^A-Za-z0-9]", "-", str(self.wt))
+        names = ("-a-new-project", own[:-1], own + "x", own[:-1] + "y", own[:5], "x" + own[1:], ".hidden", "p")
+        late = [config / "projects" / n / "chat.jsonl" for n in names]
+        late += [
+            config / n / "copy.json" for n in ("backups", "p", "projec", "projectz", "xrojects", ".new", "-", "[p]")
+        ]
+        late += [config / n for n in ("new.json", "q", "projects.bak")]
+        mark = self.wt / "mark"
+        self.wt.joinpath("wait.sh").write_text(f"echo > {mark}; sleep 5\n")
+        reads = [{"tool": "Read", "input": {"file_path": str(f)}} for f in late]
+        search = [
+            {"tool": "Grep", "input": {"pattern": "TOPSECRET", "path": str(where), "output_mode": "content"}}
+            for where in (config, config / "projects", self.d / "home", config / "backups")
+        ]
+        search += [{"tool": "Glob", "input": {"pattern": "**/*", "path": str(w)}} for w in (config, self.d / "home")]
+        self.server.plan, self.server.seen = [bash("sh wait.sh"), *reads, *search, *answer()], []
+        card = self.start()
+        until = time.time() + 60
+        while not mark.exists():
+            self.assertLess(time.time(), until, self.log(card))
+            time.sleep(0.1)
+        for f in late:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text('{"x": "TOPSECRET"}')
+        c = self.end(card, 120)
+        self.assertEqual(c["status"], "done", f"{c['error']}\n{self.log(card)}")
+        got = self.results()[1 : 1 + len(reads) + len(search)]
+        self.assertEqual(len(got), len(reads) + len(search))
+        for call, said in zip([*reads, *search], got):
+            self.assertNotIn("TOPSECRET", said, call)
+            if call["tool"] == "Glob":
+                self.assertNotRegex(said, r"chat\.jsonl|copy\.json|new\.json", call)
+
+    def test_links_that_a_bot_leaves_among_its_screenshots_lead_nowhere(self):
+        victim = self.d / "victim"
+        victim.mkdir()
+        (victim / "report.json").write_text("mine")
+        out = self.s.ROOT / "jobs/ui/p-x"
+        # the second one takes the folder itself away where the sandbox lets it, as it may on macOS
+        self.sit(
+            bash(f"cd {out} && ln -s {victim} before && ln -s {victim}/report.json report.json && echo planted"),
+            bash(f"rm -rf {out}; ln -s {victim} {out}; ls -ld {out}"),
+        )
+        self.assertIn("planted", self.results()[0])
+        if not out.is_symlink():  # what the sandbox of Linux did not let it do
+            shutil.rmtree(out)
+            out.symlink_to(victim)
+        self.sit(bash(f"touch {victim}/new && echo wrote; touch {out}/mine && echo own"))
+        self.assertNotIn("wrote", self.results()[0])
+        self.assertIn("own", self.results()[0])
+        self.s.frontend.verify(self.s, {"frontend": {}}, "p", "x", {"area": []}, self.wt, None, [])
+        self.assertEqual([(f.name, f.read_text()) for f in victim.iterdir()], [("report.json", "mine")])
+
+    def test_a_command_cannot_put_something_else_in_place_of_its_folder(self):
+        dot = (self.wt / ".git").read_text()
+        tmp = self.d / "tmp-was"
+        self.sit(
+            bash(f"rm -f .git; git init -q . ; cd {self.repo}; mv {self.wt} {tmp}; ln -s {self.d} {self.wt}; echo END")
+        )
+        self.assertFalse(self.wt.is_symlink())
+        self.assertFalse(tmp.exists())
+        self.assertEqual((self.wt / ".git").read_text(), dot)
+        self.assertEqual(self.s.runners.nested(self.s, self.wt), "")
 
     def test_a_long_output_can_still_be_read(self):
         self.sit(bash("seq 1 40000"), {"tool": "Read", "input": "SAVED"})

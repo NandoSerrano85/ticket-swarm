@@ -13,7 +13,7 @@ One scheduler, written in plain Python, runs every two minutes, and within secon
 | Verify | `steps.py`, `security.py` | The scan is clean, the proof passes, the proof fails with the change taken out, and the project's checks pass. If the project [asks for it](configuration.md#small-faults-in-changed-lines), small faults are tried too, and the checker hears which ones nothing noticed. For screens, the browser check too |
 | Review, if `code_review` is on | swarm-reviewer | A pass verdict from a bot that saw only the request, the rules and the diff |
 | Check | checker | A pass verdict that answers every security note. Risky changes need two. The verdict at the start counts, also in bold. Without one there, a fail outweighs a pass |
-| Publish | `steps.py` | Main is merged in, the proof passes again and the repo's own pre-push hook passes |
+| Publish | `steps.py` | Main is merged in, the proof passes again and the repo's own pre-push hook passes. Where a bot on Claude Code [could have changed that hook](configuration.md#what-a-bot-on-claude-code-can-do), nothing is pushed and you are told |
 | Review of the pull request, if `pr_review` is on | swarm-reviewer | It read the open pull request in depth. Code wrote what it found there as a comment that starts with `/swarm`, and a builder fixed it on the same pull request. With `"pr_review": 2` a new reviewer then reads it again |
 | Merge | you, or `steps.py` | CI is green, no review is required, and main has not moved since the last test |
 
@@ -50,10 +50,11 @@ Hermes has a task board. Claude Code has none, so `runners.py` keeps a card of i
 
 - The scheduler only writes a card. At the end of each pass it starts the waiting ones, unless a pause is on.
 - Each run is watched by a small program of its own. It saves what the bot uses, keeps the time limit, and ends what the bot started, also what put itself in the background. Without the sandbox, a program that has a clean environment, no parent and another folder is not found. The watcher also stops a bot a few seconds after its answer, and one whose card was put away.
-- A card that cannot be read or saved is reported once, and the others go on. The state is saved before any bot starts.
+- A card that cannot be read or saved is reported once, and the others go on. A bot whose card cannot be read is stopped, so that no second one starts beside it. A card whose folder is gone parks its item, and the retry makes the folder again. The state is saved before any bot starts.
 - A commit needs the repo's git folder to be open, so `main`, what was fetched from the remote and the `HEAD` and index of your checkout are [closed to the bot's commands](configuration.md#what-a-bot-on-claude-code-can-do) again.
 - A card is run at most twice. A run lost to a usage limit, a failed login or a shutdown does not count.
 - Before each step that uses an item's folder after a sandboxed bot, the swarm looks for a git repository inside it with commands that run nothing, and takes out its `.git`.
+- The folder of an item's screenshots is emptied before code uses it, and a card's temporary folder is made new, without following a link. A link in place of an item's folder is taken away. A folder whose `.git` is not what git made there is not used.
 - What differs between programs, that is the command, the environment and how the output is read, is in one class for each. Codex CLI can be added there. It is not built.
 
 ## When work ends

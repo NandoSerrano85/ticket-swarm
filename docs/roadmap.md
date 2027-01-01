@@ -141,6 +141,7 @@ The reasons for some of these are in [gaps.md](gaps.md).
   - [ ] Tried with real models, and on a Mac
   - [ ] Codex CLI
   - [ ] Open more to a bot in the sandbox, such as a server on this computer or a cache folder, without switching the sandbox off
+  - [ ] Bots with a sandbox in a repo whose git hooks lie in it, such as husky's, with a push gate that the bot cannot change
   - [ ] Exams and self-improvement for bots on another program
 - **Harbor tasks.** Harbor also gives a task its own folder with instructions, tests and a solution [16].
   - [x] [`swarm exam harbor` writes build tasks for Harbor](exams.md#use-the-tasks-with-harbor). Harbor's own oracle and nop pass and fail the demo tasks as they should
