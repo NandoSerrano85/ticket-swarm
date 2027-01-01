@@ -9,6 +9,7 @@ import cleanup
 import container
 import faults
 import frontend
+import inside
 import security
 
 
@@ -148,14 +149,6 @@ def setup(sw, p, wt):
     return "" if r.returncode == 0 else f"setup failed (exit {r.returncode}): " + shorten(r.stdout + r.stderr, 1000)
 
 
-def do_prepare(sw, project, i):
-    p = sw.at(sw.projects()[project], sw.items(project)[i])
-    why = setup(sw, p, sw.worktree(p, i)[0])
-    if not why and sw.git(sw.worktree(p, i)[0], "status", "--porcelain").stdout.strip():
-        why = "setup leaves files that git does not ignore. Add them to .gitignore, or use a command that does not change tracked files"
-    sw.save(sw.ROOT / "jobs" / f"{project}-{i}-prepare.json", {"ok": not why, "why": security.redact(why), "tail": ""})
-
-
 def contained(kind):
     """A step that a container could not do ends here. Nobody is blamed, and it is tried again."""
 
@@ -195,6 +188,22 @@ def box_setup(sw, p, wt, base, files):
     return ("", "", False) if fine and not container.install(sw, p, wt).returncode else (why, tail, not fine)
 
 
+@contained("prepare")
+def do_prepare(sw, project, i):
+    p = sw.at(sw.projects()[project], sw.items(project)[i])
+    wt, _ = sw.worktree(p, i)
+    why = setup(sw, p, wt) if p.get("setup") else ""
+    if p.get("setup") and not why and sw.git(wt, "status", "--porcelain").stdout.strip():
+        why = "setup leaves files that git does not ignore. Add them to .gitignore, or use a command that does not change tracked files"
+    if not why and inside.on(p):  # what the proofs get, the bots need too
+        container.begin(sw, p, wt)
+        r = container.install(sw, p, wt)
+        if r and r.returncode:
+            why = f"the container's setup failed (exit {r.returncode}): " + shorten(r.stdout + r.stderr, 1000)
+        why = why or inside.check(sw, p, wt)
+    sw.save(sw.ROOT / "jobs" / f"{project}-{i}-prepare.json", {"ok": not why, "why": security.redact(why), "tail": ""})
+
+
 @contained("verify")
 def do_verify(sw, project, i):
     it, out = sw.items(project)[i], sw.ROOT / "jobs" / f"{project}-{i}-verify.json"
@@ -208,6 +217,7 @@ def do_verify(sw, project, i):
     except Exception:
         pass
     container.begin(sw, p, wt)
+    spoilt = inside.take(sw, p, wt)
     sha, t0 = sw.git(wt, "rev-parse", "HEAD").stdout.strip(), time.time()
     ready = sw.ROOT / "jobs" / f"{project}-{i}-prepare.json"
     if p.get("setup") and not sw.load(ready, {"ok": True})["ok"]:  # main changed under finished work
@@ -215,7 +225,7 @@ def do_verify(sw, project, i):
         r = sw.load(ready, {})
         if not r["ok"]:
             return sw.save(out, {**r, "sha": sha, "infra": True})
-    why, files = check_change(sw, p, it, wt)
+    why, files = (spoilt, []) if spoilt else check_change(sw, p, it, wt)
     if not why and container.hidden(p, files):  # else no proof would ever see them
         why = "changed files in a folder that the container keeps for itself: " + ", ".join(
             container.hidden(p, files)[:5]

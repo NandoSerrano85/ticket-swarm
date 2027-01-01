@@ -180,7 +180,8 @@ def for_builder(sw, p, project, i, it, wt):
         + ".\n"
     )
     exam = "exam-work" in Path(wt).parts  # an exam card must not name its task
-    opens = f.get("start") or f.get("url")
+    # the check cannot be started from a container. The bots of an exam work outside
+    opens = (f.get("start") or f.get("url")) and (exam or not sw.inside.on(p))
     if exam and opens and not f.get("auto"):  # only where the owner said how the app starts, which fits any copy of it
         text += (
             f"Check your work with: python3 {sw.ROOT}/swarm.py ui {project} --at {wt}\n"

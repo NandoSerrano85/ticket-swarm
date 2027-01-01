@@ -37,6 +37,7 @@ jobs:
       - run: python -B tests/test_budget.py
       - run: python -B tests/test_faults.py
       - run: python -B tests/test_container.py
+      - run: python -B tests/test_inside.py
       - run: python -B tests/test_install.py
       - run: python -B tests/test_terminal_lines.py
       - run: pip install ruff==0.17.8 && ruff check . && ruff format --check .
