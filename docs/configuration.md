@@ -194,26 +194,28 @@ With `"bots": true` in `container`, the builder, the senior, the checker and the
 }
 ```
 
-The image needs `bash` and `git` for this. The limits are the same as for a proof: no extra rights, no network, and `memory` if you set it. `setup` runs before the first bot starts, and the folders in `own` are then there for the bots too.
+The image needs `bash` and `git` for this. The limits are the same as for a proof: no extra rights, no network, and `memory` if you set it. `setup` runs before the first bot starts, and the folders in `own` are then there for the bots too. With `"network": true` the bots reach the internet, and also services on your own network. There is no limit on the disk space that a bot can fill.
 
 - **What a bot sees:** the item's folder itself and not a copy. A git folder of its own. The history of the repo, read-only, with every branch and commit that is in your clone. Its card, the project's rules and the request, read-only. Nothing else of your computer.
-- **Only commits of the builder come over.** Its git folder is used only inside a container. When the builder is done, a container without the bot writes the new commits into one file, and git outside checks each object in it. A commit by the checker or the reviewer is ignored. Changes that they leave in the folder are seen by the next step, as before.
+- **Only commits of the builder come over.** Its git folder is used only inside a container. When the builder is done, a container without the bot writes the new commits into one file, and git outside checks each object in it. If a commit holds a submodule or a `.gitattributes` with a filter, the good commits before it are kept, and the next bot is told. This is also done for a builder that gives up or is stopped. A commit by the checker or the reviewer is ignored. Changes that they leave in the folder are seen by the next step, as before.
 - **The repo's commit hooks do not run** when a bot commits, and the bot's git has no remote.
-- **Which tools a bot has:** the terminal, the file tools, its to-do list, reading skills, and its own card. Code refuses all others. Above all it cannot make a new card, because that could start a bot outside. Web search works only with `"network": true`.
-- **The bots' instructions in the repo,** such as `AGENTS.md`, are the ones on main. A change to them counts after the merge.
+- **Which tools a bot has:** the terminal, the file tools, its to-do list, reading skills, and its own card. Code refuses all others. Above all it cannot make a new card, because that could start a bot outside. It cannot hand over files with its card either. Word, Excel, PDF and notebook files it has to read with a command, because Hermes opens some of these outside the container. Web search works only with `"network": true`.
+- **The bots' instructions in the repo,** such as `AGENTS.md`, also in subfolders, are the ones on main. A change to them counts after the merge.
 - **Each bot gets a second Hermes profile,** such as `builder-docker`. It is written again for every card from the bot's own profile, so change only that one. A profile with hooks of its own cannot be used. `install.py --uninstall` moves the second ones aside too.
-- **If Docker is off or the image is gone,** work waits, as above. A bot never starts outside instead.
-- **It does not work in a repo** with submodules, with git LFS or another filter, or in a clone that borrows its objects from another one. The project then starts nothing, and you are told why.
+- **If Docker is off or the image is gone,** work waits, as above. None of these bots starts outside instead. The one exception is the checker of a change with screens, which always works outside.
+- **It does not work in a repo** with submodules, with git LFS or another filter, or in a clone that borrows its objects from another one, leaves some out, or has a sparse checkout. The project then starts nothing, and you are told why.
 
 **What still runs outside, as you:**
 
 - The planner and the security officer. They read the code and are told not to run it.
 - The checker, for a change with screens, because it opens them in a browser.
 - The project's `setup`, the browser check with its build and server, `dependency_check`, the repo's git hooks for pushes and merges, and exams. Some of these run code that a bot wrote. If you use one of them, a bot can still get out that way.
+- Git, on the files that a bot left. If your own git settings name a filter or a diff program, a bot can write a `.gitattributes` that makes git run it on a file of its choice. Git LFS is such a filter.
+- What a bot writes on its card. If you have a chat follow a card, Hermes can send it files whose paths stand in the bot's summary.
 - Hermes itself. It holds your model keys and sends the model what the bot reads. A container shares the kernel with your computer, so a fault in Docker or in Linux is a way out too.
 - The check of each tool call is a small program. If it cannot run or has no answer after five minutes, Hermes 0.19.0 lets the call through.
 
-It was tried on Linux with a real Docker, Hermes 0.19.0 and a pretend model that followed a script: an item from the builder to the finished branch, and attempts to read a private file directly and through links, to change the repo's objects, and to make a card for a bot outside. All of those attempts failed. **No real model has worked in it yet,** and nobody has tried it on a Mac. Whether bots do worse work in there is not measured.
+It was tried on Linux with a real Docker, Hermes 0.19.0 and a pretend model that followed a script: an item from the builder to the finished branch, and attempts to read a private file directly and through links, to change the repo's objects, and to make a card for a bot outside. All of those attempts failed. GitHub runs some of them again for each change, with a real Docker and Hermes 0.19.0 but no model. **No real model has worked in it yet,** and nobody has tried it on a Mac. Whether bots do worse work in there is not measured.
 
 ### Stop a runaway run
 

@@ -431,7 +431,9 @@ def card_file(key):
 def bot_card(p, title, body, bot, wt, key, read=()):
     """A card for a bot that works on an item, in a container if the project wants that. `read` are the files that it names."""
     if inside.on(p):
-        body += inside.for_card(p, wt)
+        lost = inside.clear(sys.modules[__name__], p, wt)
+        body += f"\nNot all commits of the bot before you could be kept: {lost}.\n" if lost else ""
+        body += inside.for_card(sys.modules[__name__], p, wt)
         card_file(key).parent.mkdir(parents=True, exist_ok=True)
         card_file(key).write_text(body)  # what the container gets has to be there
         bot, wt = inside.seat(sys.modules[__name__], p, bot, wt, [card_file(key), p["rules"], *read])
@@ -754,6 +756,13 @@ def tick(st, now=None, dry=False, woken=False):
         """Stop an item. In an auto project a glitch is retried, a real failure goes back to the planner once, then it is set aside.
         `log` says that the reason ends with the output of a command."""
         e.pop("waits", None)  # else it would hold up its project for ever
+        try:  # what a builder in a container has committed, so that a person or a new plan finds it on the branch
+            q = at(projs[pr], items(pr)[i])
+            if reports.place(q, i).exists():
+                lost = inside.take(sys.modules[__name__], q, reports.place(q, i))
+                why += f"\nNot all of its commits could be kept: {lost}" if lost else ""
+        except Exception:  # its folder goes only after this has been done
+            pass
         n = e.get("glitches", 0)
         if e.get("reading") == "pr":  # the reviewer of an open pull request. It stays open, whatever went wrong
             e.update(state="pr", reading=False, why=why[:600])
@@ -890,12 +899,9 @@ def tick(st, now=None, dry=False, woken=False):
             return True
         wt, _ = worktree(p, i)
         cleanup.stop_processes(me, wt)
-        try:
-            inside.take(me, p, wt)
-        except container.Stopped:  # it is taken later, before a bot starts again
-            pass
+        lost = inside.take(me, p, wt)
         status = git(wt, "status", "--porcelain")
-        finished = budget.committed(me, p, i, run) and status.returncode == 0 and not status.stdout.strip()
+        finished = not lost and budget.committed(me, p, i, run) and status.returncode == 0 and not status.stdout.strip()
         budget.note(me, p, pr, i, e, stopped=True)
         st["digest"].append(
             f"✋ {pr}: I stopped a run of {i}. It had cost {stop['times']:.1f} times as much as a normal one."
@@ -910,6 +916,7 @@ def tick(st, now=None, dry=False, woken=False):
             "drop the rest, and take the most direct way to the goal."
         )
         why = f"the run was stopped before it was done, because it had cost {stop['times']:.1f} times as much as a normal one"
+        tip += f" Not all of its commits could be kept: {lost}." if lost else ""
         again(pr, i, e, it, why, tip=tip)
         return True
 
@@ -1142,13 +1149,25 @@ def tick(st, now=None, dry=False, woken=False):
 
     back = {}
 
-    def is_back(pr, p, e):
-        if e["waits"] == "docker":
-            return docker_back
+    def missing(pr, p):
+        """Why a command in this project's container could not run now, or nothing."""
         key = (pr, p.get("repo_name"))
         if key not in back:
-            back[key] = not container.not_ready(sys.modules[__name__], p)[0]
+            back[key] = container.not_ready(sys.modules[__name__], p)[0]
         return back[key]
+
+    def is_back(pr, p, e):
+        return docker_back if e["waits"] == "docker" else not missing(pr, p)
+
+    def held(pr, p, e):
+        """Something has ended, and the next bot works in a container that cannot start now. Then nothing is written down
+        yet, and the next pass looks at the same result again. `holds` tells the owner."""
+        why = missing(pr, p) if inside.on(p) else ""
+        if why:
+            e.update(idle=True, why=f"waiting: {why}")
+        elif e.pop("idle", None):
+            e["why"] = ""
+        return bool(why)
 
     if dry:
         said.append("dry run: nothing will be changed")
@@ -1281,6 +1300,8 @@ def tick(st, now=None, dry=False, woken=False):
                     if e["state"] == "building"
                     else review.starts(last["summary"])
                 )
+                if (handed_over or c["status"] in ("done", "review")) and held(pr, p, e):
+                    continue
                 if handed_over:
                     text = last["summary"]
                     sh(["hermes", "kanban", "--board", p["board"], "complete", e["card"], "--summary", text[:500]])
@@ -1351,6 +1372,8 @@ def tick(st, now=None, dry=False, woken=False):
                     if r.get("running"):
                         park(pr, i, e, f"the {kind} step crashed; see jobs/{pr}-{i}-{kind}.log", infra=True)
                         continue
+                if kind != "prepare" and not r.get("waits") and held(pr, p, e):
+                    continue
                 if e.pop("idle", None):
                     e["why"] = ""
                 if r["ok"]:
@@ -1574,11 +1597,15 @@ def tick(st, now=None, dry=False, woken=False):
                     st["seal"] = seal()
                     park(pr, i, e, "you closed its pull request without merging", final=True)
         except Exception as x:  # one bad item must not stop the others
-            # Docker went away just before a bot was to start. This step is done again later
+            # Docker went away just before a bot was to start. The next pass does this again
             if getattr(x, "waits", ""):
+                if "run" not in e:  # its cost is written down already
+                    was.pop("run", None)
                 e.clear()
-                e.update(was)
-                wait(pr, i, e, {"waits": x.waits, "why": str(x)})
+                e.update({**was, "idle": True, "why": f"waiting: {x}"})
+                if e["state"] == "pr":  # which is looked at again in ten minutes, as always
+                    e.pop("idle")
+                    e["polled"] = int(now)
             else:
                 park(pr, i, e, f"scheduler error: {x}", infra=True)
 
