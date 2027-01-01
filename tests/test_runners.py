@@ -147,6 +147,12 @@ def alive(pid):
         return "Z" not in subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout
 
 
+def settings_of(argv):
+    """The settings that the fake `claude` was given: in the command, or in a file if they are long, as on macOS."""
+    given = argv[argv.index("--settings") + 1]
+    return json.loads(given if given.startswith("{") else Path(given).read_text(encoding="utf-8"))
+
+
 class Base(without_tests(test_swarm.Base)):
     RUNNERS = {"builder": "claude", "checker": "claude"}
 
@@ -521,7 +527,7 @@ class Called(Base):
         tools = "Bash,Read,Edit,Write,Glob,Grep,WebFetch,WebSearch"
 
         def given(argv):
-            return json.loads(argv[argv.index("--settings") + 1])
+            return settings_of(argv)
 
         def expect(card, tools, turns, argv):
             return [
@@ -578,7 +584,7 @@ class Called(Base):
         self.item("x")
         self.go()
         argv = self.calls()[0]["argv"]
-        g = json.loads(argv[argv.index("--settings") + 1])
+        g = settings_of(argv)
         self.assertEqual(g["sandbox"], {"enabled": False})
         self.assertTrue(g["permissions"]["blockWritesOutsideWorkingDirectories"])
         self.assertTrue(g["permissions"]["deny"])
@@ -589,7 +595,7 @@ class Called(Base):
         self.item("x")
         self.go()
         argv, env = self.calls()[-1]["argv"], self.calls()[-1]["env"]
-        return json.loads(argv[argv.index("--settings") + 1]), env
+        return settings_of(argv), env
 
     def hidden(self, given):
         return [x["name"] for x in given["sandbox"].get("credentials", {}).get("envVars", []) if x["mode"] == "deny"]
@@ -740,7 +746,7 @@ class Refs(Base):
         self.item("x")
         self.go()
         call = self.calls()[-1]
-        given = json.loads(call["argv"][call["argv"].index("--settings") + 1])
+        given = settings_of(call["argv"])
         self.system = self.said(call)
         return given["sandbox"].get("filesystem", {}).get("denyWrite", [])
 
@@ -762,7 +768,7 @@ class Refs(Base):
         self.assertFalse((self.repo / ".git/commondir").exists())
         self.started()  # the files that are made for it are there while a bot works
         argv = self.calls()[-1]["argv"]
-        denied = json.loads(argv[argv.index("--settings") + 1])["sandbox"]["filesystem"]["denyWrite"]
+        denied = settings_of(argv)["sandbox"]["filesystem"]["denyWrite"]
         for f in self.pinned("index", "commondir", "info/attributes", "info/exclude"):
             self.assertIn(f, denied)
         # git takes the folder itself for its common folder, as without the file
@@ -1154,7 +1160,7 @@ class Review1(Base):
             (config / f).write_text("x")
         self.go()
         argv = self.calls()[0]["argv"]
-        g = json.loads(argv[argv.index("--settings") + 1])
+        g = settings_of(argv)
         self.assertIn(str(config), g["sandbox"]["filesystem"]["denyRead"])  # all of it for commands
         deny = g["permissions"]["deny"]
         # also what is not there yet: a copy of the settings, and the chats of a folder that the owner opens later
