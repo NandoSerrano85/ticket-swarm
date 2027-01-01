@@ -1257,13 +1257,16 @@ class Review1(Base):
         self.assertEqual(len([x for x in said if "was not found" in x]), 1, said)
 
     def test_long_settings_go_to_a_file(self):
-        config = self.d / ("c" * 150) / ("d" * 150)  # Linux refuses a single argument over 128 KB
+        # Linux refuses a single argument over 128 KB. Long enough wherever the temporary folder of the tests is
+        config = self.d / ("c" * 200) / ("d" * 200) / ("e" * 200)
         self.s.ENV["CLAUDE_CONFIG_DIR"] = self.s.CLEAN_ENV["CLAUDE_CONFIG_DIR"] = str(config)
         self.item("x")
         self.go()
         self.assertTrue(self.calls(), self.logs())
         argv = self.calls()[0]["argv"]
-        g = json.loads(Path(argv[argv.index("--settings") + 1]).read_text())
+        file = argv[argv.index("--settings") + 1]
+        self.assertLess(len(file), 1000, "the settings are in the command itself")
+        g = json.loads(Path(file).read_text())
         self.assertTrue(shut(g["permissions"]["deny"], config / "history.jsonl"))
 
     def test_each_card_has_a_temporary_folder_of_its_own_that_goes_with_it(self):
