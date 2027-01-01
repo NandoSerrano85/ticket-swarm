@@ -406,7 +406,8 @@ def sweep(sw, st, now=None, only=""):
 def daily(sw, projs, now):
     for board in {*(p["board"] for p in projs.values()), "swarm-security", "swarm-exam"}:
         sw.sh(["hermes", "kanban", "--board", board, "gc"])  # its old logs and events
-    for f in (sw.ROOT / "submodules").glob("*"):  # what was found in a commit of `main`. Asked again if still needed
+    found = [*(sw.ROOT / "submodules").glob("*"), *(sw.ROOT / "filtered").glob("*")]
+    for f in found:  # what was found in a commit of `main`. Asked again if still needed
         if now - f.stat().st_mtime > 30 * DAY:
             f.unlink(missing_ok=True)
     for f in (sw.ROOT / "jobs").glob("*"):  # cards and logs of planning and audits

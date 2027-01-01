@@ -800,7 +800,7 @@ def schedule(st, now, dry, woken):
     st["closing"] = []
     projs = projects()
 
-    def park(pr, i, e, why, infra=False, final=False, told=False, log=False):
+    def park(pr, i, e, why, infra=False, final=False, told=False, log=False, keep=False):
         """Stop an item. In an auto project a glitch is retried, a real failure goes back to the planner once, then it is set aside.
         `log` says that the reason ends with the output of a command."""
         e.pop("waits", None)  # else it would hold up its project for ever
@@ -821,6 +821,10 @@ def schedule(st, now, dry, woken):
             record(pr, i, e, "left for you", told=True)
             return said.append(
                 f"🙋 {i}: the code reviewer could not read {e['url']}, so it is left for you: {why[:200]}"
+            )
+        if e.get("fixing") and keep and n < 4:  # the work is done, so later only the check runs again, and no builder
+            return e.update(
+                state="pr", glitches=n + 1, sha="", why=why[:600], verify_at=int(now + 1800 * 2**n), recheck=False
             )
         if e.get("fixing") and e.get("deep") == "fixing" and infra and n < 4:
             e["deep"] = "fix"  # what the reviewer found is not answered yet
@@ -904,6 +908,8 @@ def schedule(st, now, dry, woken):
         by = "senior" if strong else "builder"
         run = budget.begin(sys.modules[__name__], p, i, it, by, wt)
         runners.codex.forget(sys.modules[__name__], wt, ("uncommitted",))  # it was about the builder before
+        if not runners.settings(p, by):
+            runners.codex.abandon(sys.modules[__name__], wt)  # code cannot see to it when a bot on Hermes starts
         body = build_body(p, pr, i, it, wt, feedback)
         if strong and n > 1:
             body += "\nThe earlier attempt's commits are on this branch. Find out why it failed, keep what is right and redo the rest.\n"
@@ -1377,11 +1383,8 @@ def schedule(st, now, dry, woken):
                         card_command(p["board"], "unblock", e["card"])
                     continue
                 text = c["result"] or last["summary"]
-                # Hermes tells every worker to end coding work by blocking for review. That is finished work, not a question.
                 handed_over = c["status"] == "blocked" and (
-                    re.match(r"\W*review.required", last["summary"] or "", re.I)
-                    if e["state"] == "building"
-                    else review.starts(last["summary"])
+                    runners.handed_over(last["summary"]) if e["state"] == "building" else review.starts(last["summary"])
                 )
                 if (handed_over or c["status"] in ("done", "review")) and held(pr, p, e):
                     continue
@@ -1521,7 +1524,7 @@ def schedule(st, now, dry, woken):
                             st["seen"][f"{pr}-untested"] = True  # it may need the owner, and trying again takes hours
                             what = f"{i} is not pushed" if r.get("unpushed") else f"I could not test {i}"
                             said.append(f"⚠️ {pr}: {what}: {r['why'][:300]}. I try it again later.")
-                        park(pr, i, e, r["why"], infra=True, log=True)
+                        park(pr, i, e, r["why"], infra=True, log=True, keep=bool(r.get("keep")))
                     elif same:
                         park(pr, i, e, f"the second attempt changed nothing. {r['why']}")
                     elif r["why"] == "could not open the pull request":
@@ -1607,13 +1610,22 @@ def schedule(st, now, dry, woken):
                 s, why, heard = steps.look_at_pr(sys.modules[__name__], p, e)
                 deep, calm = e.get("deep") if st["quota_until"] <= now else "", s in ("", "unpaid", "green")
                 by_code = p.get("auto") and not p.get("review")
-                if s == "theirs" and (e.get("deep") in ("due", "fix", "passed") or e.get("unrun")):
+                mine = e.get("deep") in ("due", "fix", "passed") or e.get("unrun") or e.get("verify_at")
+                if s == "theirs" and mine:
                     e["pushed"] = e.get("pushed", 0) + 1  # twice, because GitHub may be a moment behind a push
                     if e["pushed"] > 1:
+                        if e.pop("verify_at", None):
+                            e["fixing"] = False
                         leave(pr, i, e, "someone pushed to its pull request")
                     continue
                 if s != "unknown":
                     e.pop("pushed", None)
+                # a fix is done and could not be checked. What people wrote meanwhile is read once it is pushed
+                if e.get("verify_at") and s not in ("merged", "closed"):
+                    if e["verify_at"] <= now and s != "unknown":
+                        del e["verify_at"]
+                        e.update(state="verifying", why="", pid=spawn("verify", pr, i))
+                    continue
                 # the owner switched it off, or lowered the number
                 off = deep == "due" and e.get("read_rounds", 0) >= review.rounds(p)
                 if off and (calm or s in ("fix", "conflict")):  # so it goes on as it did before

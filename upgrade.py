@@ -87,7 +87,14 @@ def unknown_cards(sw, st, keep):
     if not old.exists() or re.search(r"^import codex$", old.read_text(errors="replace"), re.M):
         return []  # one without `runners.py` takes every card of ours for gone, and parks its item
     ours = {c["id"] for c in sw.runners.every(sw) if c["settings"].get("use") == "codex"}
-    held = (k for k, e in st["items"].items() if e["state"] in ("building", "checking") and e.get("card") in ours)
+    held = {k for k, e in st["items"].items() if e["state"] in ("building", "checking") and e.get("card") in ours}
+    for k in st["items"]:
+        pr, i = k.split("/", 1)
+        p = sw.projects().get(pr)
+        for q in (p.get("repos") or {"": {}}).values() if p else ():
+            wt = sw.reports.place({**p, **q}, i)
+            if sw.runners.codex.pending(sw, wt):  # it would end the merge, or take the work for a fault
+                held.add(k)
     return sorted(held)
 
 
@@ -119,7 +126,8 @@ def upgrade(sw, st, back=False):
         waiting = unknown_cards(sw, st, keep)
         if waiting:  # it would fail on them in every pass
             sys.exit(
-                f"The earlier version does not know Codex CLI, and items still wait for a bot on it ({', '.join(waiting)}). "
+                "The earlier version does not know Codex CLI, and items still wait for a bot on it, or hold work that "
+                f"is not committed yet ({', '.join(waiting)}). "
                 "Let them end, or drop them, and run this again."
             )
         install(sw, keep, st)

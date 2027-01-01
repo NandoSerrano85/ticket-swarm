@@ -44,6 +44,11 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODEL = re.compile(r"[A-Za-z0-9][\w.:/\[\]-]*")  # and so never an option
 TURNS = {"builder": 200, "senior": 200}  # if the bot's Hermes profile does not say. Else 80
 REMEDY = 'Keep the bots of this project on Hermes, or set "sandbox": false for them'
+# the events of a git hook that no git command of the swarm, outside a sandbox, sets off with hooks left on
+NOT_BY_CODE = frozenset(
+    "pre-commit post-commit applypatch-msg pre-applypatch post-applypatch pre-rebase pre-receive update proc-receive "
+    "post-receive post-update push-to-checkout sendemail-validate".split()
+)
 # made in the git folder, if not there, so that a sandbox can close them. git reads `./` there as it reads no file at all,
 # and libgit2, which many editors use, finds no repo with `.`
 MADE = {"commondir": "./\n", "info/attributes": "", "info/exclude": ""}
@@ -119,6 +124,8 @@ class Claude:
 
     @staticmethod
     def before(sw, card):
+        if card["bot"] in WRITERS:
+            codex.cleared(sw, card["workdir"])  # what a merge by code for a bot on Codex CLI left half done
         return ""  # nothing to add to the instructions
 
     @staticmethod
@@ -534,7 +541,11 @@ def git_folder(sw, workdir):
 
 def gitlinks(sw, cwd, *asked):
     """(mode, path) of what `git ls-files -s` or `git ls-tree` lists. Neither runs anything that a repo names."""
-    r = sw.sh(["git", *asked], cwd=cwd, timeout=300)
+    try:
+        r = sw.sh(["git", *asked], cwd=cwd, timeout=300)
+    except UnicodeDecodeError:  # a name need not be UTF-8
+        given = {"cwd": cwd, "env": sw.ENV, "capture_output": True, "text": True, "errors": "surrogateescape"}
+        r = subprocess.run(["git", *asked], timeout=300, **given)
     if r.returncode:
         raise RuntimeError(f"git could not list the files in {cwd}: {r.stderr.strip()[-200:]}")
     return [(x.split(" ", 1)[0], x.split("\t", 1)[1]) for x in r.stdout.split("\0") if "\t" in x]
@@ -791,6 +802,12 @@ def open_hooks(sw, at, mine, theirs=()):
     def ask(*a):
         return subprocess.run(["git", *a], cwd=at, env=sw.ENV, capture_output=True, text=True, timeout=60)
 
+    for name, (cmd, events) in hook_settings(sw, at).items():
+        if set(events) - NOT_BY_CODE and reaches(cmd, [at, mine, *theirs], [mine, *theirs]):
+            return (
+                f"git runs `{cmd[:100]}` for the hook `{name[:40]}` of your git settings, which a bot's commands could "
+                "change"
+            )
     # neither runs anything
     named, common = ask("config", "--type=path", "--get", "core.hooksPath"), ask("rev-parse", "--git-common-dir")
     if named.returncode == 1:  # not set: git's own folder, which the sandbox closes
@@ -811,6 +828,62 @@ def open_hooks(sw, at, mine, theirs=()):
     return f"git runs the hooks of the repo from {os.path.normpath(hooks)}, which a bot's commands could change"
 
 
+def hook_settings(sw, at):
+    """{name: (command, events)} of the hooks that git 2.54 and newer takes from its settings, as it says in `at`. One
+    that is switched off is left out. An older git runs none of them."""
+    if not os.path.isdir(at):
+        return {}
+    asked = ["git", "config", "-z", "--get-regexp", r"^hook\..*\.(command|event|enabled)$"]
+    r = subprocess.run(asked, cwd=at, env=sw.ENV, capture_output=True, text=True, errors="surrogateescape", timeout=60)
+    found = {}
+    for key, _, value in (x.partition("\n") for x in r.stdout.split("\0") if x):
+        name, _, what = key[len("hook.") :].rpartition(".")
+        hook = found.setdefault(name, {"command": "", "events": [], "enabled": ""})
+        if what == "event":
+            hook["events"] = [*hook["events"], value] if value else []  # an empty one clears the list
+        else:
+            hook[what] = value
+    return {
+        name: (x["command"], x["events"])
+        for name, x in found.items()
+        if name and x["enabled"].lower() not in ("false", "no", "off", "0")
+    }
+
+
+def reaches(cmd, folders, closed):
+    """Whether a hook's command could run a file that a bot writes: a relative path, a word that names a file in one of
+    `folders`, or a whole path into one of `closed`, where bots write."""
+    if re.search(r"\$\{?PWD\b|\bpwd\b|--show-toplevel", cmd):
+        return True
+    for word in re.split(r"""[\s;&|()<>"'`=]+""", cmd):
+        if not word or word.startswith(("-", "$")) or "://" in word:
+            continue
+        path = os.path.expanduser(word)
+        if os.path.isabs(path):
+            if any(within(os.path.realpath(path), os.path.realpath(top)) for top in closed):
+                return True
+        elif "/" in word or any(os.path.isfile(os.path.join(top, word)) for top in folders):
+            return True
+    return False
+
+
+def switched_off(names, env, more=()):
+    """This environment for git, with these hooks of the settings switched off, and `more` settings."""
+    pairs = [*more, *((f"hook.{name}.enabled", "false") for name in names)]
+    if not pairs:
+        return env
+    n = int(env.get("GIT_CONFIG_COUNT") or 0)
+    given = {f"GIT_CONFIG_KEY_{n + k}": key for k, (key, _) in enumerate(pairs)}
+    given.update({f"GIT_CONFIG_VALUE_{n + k}": value for k, (_, value) in enumerate(pairs)})
+    return {**env, **given, "GIT_CONFIG_COUNT": str(n + len(pairs))}
+
+
+def handed_over(summary):
+    """Whether a builder that says `blocked` has handed over finished work. Hermes tells every worker to end coding work
+    by blocking for review."""
+    return bool(re.match(r"\W*review.required", summary or "", re.I))
+
+
 def gate(sw, wt):
     """Why work in this folder must not be pushed, or nothing. The push gate of the repo may be among hooks that the bot
     could have changed: it is never run then, and never skipped in silence."""
@@ -828,13 +901,14 @@ def without_hooks(sw, cmd, cwd):
     if cmd[1:3] == ["worktree", "add"]:  # its hooks are those of the folder that it makes
         folder = next((x for x in cmd[3:] if not x.startswith("-")), at)
     mine = os.path.join(at, folder)
-    if not seen_by_a_bot(sw, mine).exists() or not open_hooks(sw, at, mine):
+    off = f"core.hooksPath={os.devnull}"
+    asked = off in cmd  # the caller wants no hook at all
+    if not asked and (not seen_by_a_bot(sw, mine).exists() or not open_hooks(sw, at, mine)):
         return cmd, sw.ENV
+    names = hook_settings(sw, at)
     if cmd[0] == "git":
-        return ["git", "-c", f"core.hooksPath={os.devnull}", *cmd[1:]], sw.ENV
-    n = int(sw.ENV.get("GIT_CONFIG_COUNT") or 0)  # gh runs git itself
-    more = {f"GIT_CONFIG_KEY_{n}": "core.hooksPath", f"GIT_CONFIG_VALUE_{n}": os.devnull}
-    return cmd, {**sw.ENV, **more, "GIT_CONFIG_COUNT": str(n + 1)}
+        return cmd if asked else ["git", "-c", off, *cmd[1:]], switched_off(names, sw.ENV)
+    return cmd, switched_off(names, sw.ENV, [("core.hooksPath", os.devnull)])  # gh runs git itself
 
 
 # ---------- cards ----------
@@ -1228,7 +1302,7 @@ def supervise(sw, cid):
         drop_temporary(cid)
         said = errors.read_text(errors="replace")[-2000:] if errors.exists() else ""
         if said:
-            print(said, flush=True)  # into the card's log
+            print(sw.security.redact(said), flush=True)  # into the card's log
         errors.unlink(missing_ok=True)
         program.drop(sw, cid)
         finish(sw, cid, reader, code, late, said, stop.is_set())
