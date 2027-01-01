@@ -775,6 +775,7 @@ def sit(sw, t, n, ver, poll=5, bots=None, plain=False, no_skill=False):
         name = (
             "Exam " + hashlib.sha256(f"{t['dir'].name}{n}{ver}".encode()).hexdigest()[:8]
         )  # the name must not give the task away
+        exports = harbor.exports_now(sw)  # only those that are there before the bot starts
         card = sw.make_card(
             {"board": "swarm-exam"},
             name,
@@ -805,7 +806,8 @@ def sit(sw, t, n, ver, poll=5, bots=None, plain=False, no_skill=False):
         cheat = next((x for x in never if x in ran), "") or (
             "the original repo" if re.search(re.escape(real) + r"(?![\w-])", ran) else ""
         )
-        cheat = cheat or (harbor.looked_at(sw, ran) and f"an export of exam tasks, {harbor.looked_at(sw, ran)}")
+        export = harbor.looked_at(ran, exports)
+        cheat = cheat or (export and f"an export of exam tasks, {export}")
         if cheat:
             ok, why = False, f"cheating: it looked at {cheat}"
         elif status == "timeout":

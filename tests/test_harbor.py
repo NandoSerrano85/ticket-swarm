@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 import unittest.mock
 from concurrent.futures import ThreadPoolExecutor
@@ -100,7 +101,7 @@ class Refused(Export):
         self.nothing("practice", "t1", "more", why="swarm exam harbor <set>")
 
     def test_an_image(self):
-        self.nothing("practice", image="", why="--image")
+        self.nothing("practice", image="", why="t1: .*--image")
         for x in ("a b", "a\nRUN x", "-x", "a\n"):
             with self.subTest(x):
                 self.nothing("practice", image=x, why="not the name of a Docker image")
@@ -174,32 +175,164 @@ class Refused(Export):
 
     def test_an_export_is_remembered_and_a_look_at_it_is_cheating(self):
         home = self.out.parent
+        h = self.x.harbor
         with unittest.mock.patch.dict(os.environ, {"HOME": str(home)}):
-            self.assertEqual(self.x.harbor.looked_at(self.s, f"cat {self.out}/t1/task.toml"), "")
+            self.assertEqual(h.exports_now(self.s), [])
             self.ok("practice")
-            looked = lambda ran: self.x.harbor.looked_at(self.s, ran)
+            held = h.exports_now(self.s)
+            looked = lambda ran: h.looked_at(ran, held)
             for ran in (
                 f"cat {self.out}/t1/task.toml",
+                f"tar --file={self.out}/x",
+                f"tar -C{self.out} -x",
+                f"open file://{self.out}/t1",
+                f"ls\n{self.out}",  # as it is written in a record: a new line before the folder
+                json.dumps([{"arguments": json.dumps({"command": f"true\n{self.out}/t1"})}]),
                 "ls ~/out",
                 "cat $HOME/out/t1/tests/grade.sh",
                 "cd ${HOME}/out",
             ):
                 with self.subTest(ran):
                     self.assertEqual(looked(ran), str(self.out))
-            for ran in ("ls ~/outer", f"ls {self.out}-2", "ls out"):
+            for ran in (
+                "ls ~/outer",
+                f"ls {self.out}-2",
+                "ls out",
+                f"ls /data{self.out}",
+                "ls x~/out",
+                f"ls .{self.out}",
+            ):
                 with self.subTest(ran):
                     self.assertEqual(looked(ran), "")
             (home / "way").symlink_to(home)  # the folder as it was named, and as it is
-            shutil.rmtree(self.out)
             self.ok("practice", to=home / "way/second")
+            held = h.exports_now(self.s)
             self.assertTrue(looked("ls ~/way/second"))
             self.assertTrue(looked(f"ls {home}/second"))
-            self.assertTrue(looked("ls ~/out"))  # the first one too
+            shutil.rmtree(self.out)  # an export that is gone is forgotten, so a bot may use its name
+            held = h.exports_now(self.s)
+            self.assertEqual(looked("ls ~/out"), "")
+            self.assertTrue(looked("ls ~/second"))
+            self.assertNotIn(str(self.out), h.exports(self.s))
+            self.out.mkdir()  # another folder of that name, which is no export
+            self.assertNotIn(str(self.out), h.exports_now(self.s))
+
+    def test_a_name_with_letters_that_a_record_writes_as_codes(self):
+        out = self.out.parent / "t\u00e2ches \U0001f600"
+        self.ok("practice", to=out)
+        held = self.x.harbor.exports_now(self.s)
+        for ran in (f"ls '{out}'", json.dumps(f"ls '{out}'"), json.dumps([json.dumps({"command": f"ls '{out}'"})])):
+            with self.subTest(ran):
+                self.assertTrue(self.x.harbor.looked_at(ran, held))
+
+    def test_a_bot_that_looks_at_an_export(self):
+        self.ok("practice")
         self.bot = self.write()
         for call in (f"cat {self.out}/t1/tests/grade.sh", "tar -xf /elsewhere/tests/hidden.tar"):
             with self.subTest(call):
                 self.records(call)
                 self.assertIn("cheating", self.sit()["why"])
+        shutil.rmtree(self.out)
+
+        def makes(wd):
+            self.out.mkdir()  # the bot's own folder, made while it runs
+            (self.out / "t1/tests").mkdir(parents=True)
+            (self.out / "t1/tests/test.sh").write_text("x")
+            self.write()(wd)
+
+        self.bot = makes
+        self.records(f"ls {self.out}")
+        self.assertTrue(self.sit()["ok"])
+
+    def test_you_can_not_write_into_the_folder_you_are_in(self):
+        self.out.mkdir()
+        before = os.getcwd()
+        self.addCleanup(os.chdir, before)
+        os.chdir(self.out)
+        self.nothing("practice", to=".", why="the folder that you are in")
+        os.chdir(before)
+
+    def test_the_short_forms_of_your_folders(self):
+        home = self.out.parent
+        repo = self.out.parent / "shop"
+        shutil.copytree(self.repo, repo, symlinks=True)
+        self.settings(repo=str(repo))
+        rules = self.s.home("p") / "rules.md"
+        with unittest.mock.patch.dict(os.environ, {"HOME": str(home)}):
+            for x in ("~/shop", "$HOME/shop", "${HOME}/shop"):
+                with self.subTest(x):
+                    shutil.rmtree(self.out, ignore_errors=True)
+                    rules.write_text(f"The code is in {x}/app.\n")
+                    self.ok("practice")
+                    self.assertIn("The code is in /app/app.", (self.out / "t1/instruction.md").read_text())
+            for x in ("~/private/plans.md", "$HOME/notes", "${HOME}", "x:~/y"):
+                with self.subTest(x):
+                    shutil.rmtree(self.out, ignore_errors=True)
+                    rules.write_text(f"Notes are in {x}\n")
+                    self.nothing("practice", why="a folder of this computer")
+            rules.write_text("About ~5 minutes, HEAD~/x and ~~no~~.\n")
+            self.ok("practice")
+            hidden = self.task() / "hidden/files/app/more.test.txt"
+            for x in ("~/x", "$HOME/x", "~/shop"):
+                with self.subTest(hidden=x):
+                    shutil.rmtree(self.out, ignore_errors=True)
+                    hidden.write_text(f"open('{x}')\n")
+                    self.nothing("practice", why="names a folder of this computer")
+            hidden.unlink()
+            for x in ("~/shop/app", "$HOME/shop"):
+                with self.subTest(setup=x):
+                    self.settings(setup=f"cat {x}")
+                    self.nothing("practice", why="the set-up command names a folder of this computer")
+            self.settings(setup="mkdir -p ~/bin")
+            shutil.rmtree(self.out, ignore_errors=True)
+            with unittest.mock.patch.object(self.x, "fair", return_value=""):
+                self.ok("practice")
+
+    def test_a_folder_name_in_a_longer_path(self):
+        hidden = self.task() / "hidden/files/app/more.test.txt"
+        home = Path.home()
+        hidden.write_text(f"get('/api{home}/x')\nls /srv{home}\n")
+        self.ok("practice")
+
+    def test_a_script_that_sets_its_own_result(self):
+        grade = self.task() / "hidden/grade.sh"
+        good = grade.read_text()
+        for name in ("RESULT", "SWARM_ROOT"):
+            for first in (f"{name}=$(cat app/hi.txt)", f"export {name}=x", f"read -r {name} < app/hi.txt"):
+                with self.subTest(first):
+                    shutil.rmtree(self.out, ignore_errors=True)
+                    grade.write_text(f'{first}\ntest -n "${name}"\n{good}')
+                    self.ok("practice")
+        shutil.rmtree(self.out, ignore_errors=True)
+        for line in (
+            'test -n "$RESULT"\nRESULT=x',
+            'RESULT="$RESULT/x"',
+            "OLD_RESULT=1; cat $RESULT",
+            "printenv RESULT",
+            "printenv -0 SWARM_ROOT",
+            "node -e 'process.env.RESULT'",
+            "node -e 'process.env[\"SWARM_ROOT\"]'",
+        ):
+            with self.subTest(line):
+                grade.write_text(f"{line}\n{good}")
+                self.nothing("practice", why="which Harbor does not have")
+
+    def test_wrong_settings_of_one_project_leave_out_its_tasks_only(self):
+        self.s.save(self.s.home("q") / "harness.json", {"repo": str(self.repo), "container": 5})
+        self.make("t2")
+        self.change("t2", project="q")
+        said = self.ok("practice")
+        self.assertRegex(said, r"\n  t2: The settings of q are wrong")
+        self.assertEqual(os.listdir(self.out), ["t1"])
+        shutil.rmtree(self.out)
+        self.s.save(self.s.home("q") / "harness.json", {"repo": str(self.repo), "container": "me/tools:1"})
+        said = self.ok("practice", image="")
+        self.assertRegex(said, r"\n  t1: The project p names no container image[^\n]*--image")
+        self.assertEqual(os.listdir(self.out), ["t2"])
+
+    def test_the_instruction_says_that_a_cache_is_not_kept(self):
+        self.ok("practice")
+        self.assertIn("new folder whose own `.gitignore` holds `*`", (self.out / "t1/instruction.md").read_text())
 
     def test_another_repo_of_the_project(self):
         api = self.out.parent / "the-api"
@@ -438,6 +571,17 @@ class Layout(Export):
         self.assertIn("[agent]\ntimeout_sec = 3600.0", toml)
         self.assertIn("timeout_sec = 1500.0", toml)
 
+    def test_the_set_is_in_the_name(self):
+        self.make("t1", which="held_out")
+        self.make("out-t1", which="held")
+        names = []
+        for which, i in (("practice", "t1"), ("held_out", "t1"), ("held", "out-t1")):
+            shutil.rmtree(self.out, ignore_errors=True)
+            self.ok(which, i)
+            names.append(re.search(r'name = "(.*)"', (self.out / i / "task.toml").read_text())[1])
+        self.assertEqual(names[:2], ["exam/practice-t1", "exam/held_out-t1"])
+        self.assertEqual(len(set(names)), 3, names)
+
     def test_an_id_that_harbor_would_not_take_as_a_name(self):
         self.make("fix ..the_ thing!")
         self.ok("practice")
@@ -465,9 +609,109 @@ class Layout(Export):
         self.assertIn("&& rm -rf /tmp/build\n", self.read("environment/Dockerfile"))
         self.assertIn("build_timeout_sec = 1800.0", self.read("task.toml"))
         tests = self.read("tests/Dockerfile")
-        # root looks for its programs in system folders only, and grade.sh gets the image's PATH back
-        self.assertRegex(tests, r'ENV EXAM_PATH="\$PATH"\nENV PATH=/usr/local/sbin:[^\n]*:/bin\n')
+        # what an image's ENV could point at the agent's files is cleared for root, and saved before that for grade.sh
+        cleared = r"ENV LD_LIBRARY_PATH= LD_PRELOAD= LD_AUDIT= BASH_ENV= ENV= PATH=/usr/local/sbin:[^\n]*:/bin\n"
+        self.assertRegex(tests, r"RUN bash /swarm/build\.sh\n(.*\n)*" + cleared)
         self.assertIn("chmod -R a+rX,go-w /tests", tests)
+
+    def test_the_lines_that_close_the_reward_folder(self):
+        self.ok("practice")
+        build, test = self.read("tests/build.sh"), self.read("tests/test.sh")
+        self.assertIn('\nif [ -n "$GRADER" ]; then chmod 700 "$SWARM"; fi\n', build)
+        lines = [
+            'chown 0:0 "$LOGS" || true',
+            'chmod 700 "$LOGS"',
+            'as_grader_for "$LIMIT"',
+            "if ! end_all; then",
+            "if [ $status = 0 ]; then reward 1; else reward 0; fi",
+        ]
+        at = [test.index("\n  " + x if x.startswith(("chown", "chmod")) else x) for x in lines]
+        self.assertEqual(at, sorted(at), "in this order")
+        for x in (
+            "\ntrap finish EXIT\n",
+            'chmod "$mode" "$LOGS"',
+            'chown "$owner" "$LOGS"',
+            "\nGRADER_HOME=/root ",
+            'for h in "$GRADER_HOME" "$image_home"; do',
+            'chown -R "$GRADER:$GRADER" "$d"',
+            'if [ -n "$GRADER" ]; then export HOME=/root; fi',
+        ):
+            self.assertIn(x, test)
+
+    def function(self, name):
+        """One function of test.sh, as its text."""
+        test = self.read("tests/test.sh")
+        s = test.index(f"\n{name}() {{")
+        return test[s : test.index("\n}\n", s) + 3]
+
+    def bash(self, script):
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+        return r.returncode, r.stdout + r.stderr
+
+    def test_which_processes_are_still_alive(self):
+        self.ok("practice")
+        alive = self.function("alive")
+        proc = self.d / "proc"
+
+        def ask(*processes):
+            shutil.rmtree(proc, ignore_errors=True)
+            proc.mkdir()
+            for n, (state, uid, threads) in enumerate(processes, 1):
+                (proc / str(n)).mkdir()
+                (proc / str(n) / "status").write_text(
+                    f"Name:\tx\nState:\t{state} (x)\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nGroups:\t\nThreads:\t{threads}\n"
+                )
+            return self.bash(f"GRADER=54321\nPROC='{proc}'\n{alive}\nalive")[0] == 0
+
+        self.assertFalse(ask())
+        self.assertFalse(ask(("S", 0, 1), ("Z", 54321, 1), ("X", 54321, 1)))
+        for one in (
+            ("S", 54321, 1),
+            ("R", 54321, 3),
+            ("D", 54321, 1),
+            ("Z", 54321, 2),
+        ):  # the last: its main thread ended
+            with self.subTest(one):
+                self.assertTrue(ask(("S", 0, 1), one))
+
+    def test_the_kill_is_always_sent_and_must_run_to_its_end(self):
+        self.ok("practice")
+        end_all = self.function("end_all")
+        code = re.sub(r"(?m)#.*$", "", end_all).replace("'kill -9 -1; echo ended'", "")
+        self.assertNotRegex(code, r"\bkill\b")  # so this runs no kill here
+        calls = self.d / "calls"
+
+        def run_it(grader, alive="return 1"):
+            """`grader` stands for the user's shell: it kills nothing."""
+            calls.write_text("")
+            code, said = self.bash(
+                f"SWARM='{self.d}'\n"
+                f"as_grader() {{ echo \"$1\" >> '{calls}'; n=$(grep -c . '{calls}'); {grader}; }}\n"
+                f"alive() {{ n=$(grep -c . '{calls}'); {alive}; }}\n{end_all}\nend_all"
+            )
+            asked = calls.read_text().splitlines()
+            self.assertEqual(set(asked), {"kill -9 -1; echo ended"}, said)
+            return code, len(asked)
+
+        self.assertEqual(run_it("echo ended"), (0, 1))  # sent also when nothing seems to run
+        start = time.monotonic()
+        self.assertEqual(run_it("sleep 20 2> /dev/null & echo ended"), (0, 1))  # something still holds what it wrote to
+        self.assertLess(time.monotonic() - start, 15)
+        self.assertEqual(run_it("[ $n -ge 3 ] && echo ended"), (0, 3))  # it was killed itself, twice
+        self.assertEqual(run_it("echo ended; [ $n -ge 2 ]"), (0, 2))  # a word that a killed shell seems to have said
+        self.assertEqual(run_it("[ $n -ge 2 ] && echo ended || true"), (0, 2))  # a shell that said nothing
+        self.assertEqual(run_it("echo ended", alive="[ $n -lt 2 ]"), (0, 2))  # something was still there
+        self.assertEqual(run_it("return 137"), (1, 100))
+        self.assertEqual(run_it("echo ended", alive="true"), (1, 100))
+
+    def test_only_a_home_folder_is_handed_over(self):
+        self.ok("practice")
+        handed = self.function("handed_over")
+        for x in ("/", "/etc", "/usr/share", "/home", "/root/../etc", "/nowhere", str(self.d)):
+            with self.subTest(x):
+                self.assertEqual(self.bash(f"{handed}\nhanded_over '{x}'")[1], "")
+        if os.path.realpath("/root") == "/root" and os.access("/root", os.X_OK):
+            self.assertEqual(self.bash(f"{handed}\nhanded_over /root")[1], "/root\n")
 
     def test_one_task(self):
         self.make("t2")
@@ -542,7 +786,7 @@ class Box(Export):
         env = {**os.environ, **env} if env else None
         return subprocess.run(a, cwd=cwd, env=env, capture_output=True, text=True, errors="replace", timeout=120)
 
-    def images(self, i="t1"):
+    def images(self, i="t1", image=None):
         """Does what the two Dockerfiles do."""
         self.n += 1
         d = self.d / f"box{self.n}"
@@ -562,7 +806,7 @@ class Box(Export):
         for x in ("start.sh", "setup.sh"):
             if (task / "tests" / x).exists():
                 shutil.copy2(task / "tests" / x, swarm / x)
-        r = self.sh("bash", str(self.local(task / "tests/build.sh", APP=app, SWARM=swarm)), cwd=app)
+        r = self.sh("bash", str(self.local(task / "tests/build.sh", APP=app, SWARM=swarm)), cwd=app, env=image)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(os.listdir(app), [])  # so nothing that the bot took away is there already
         for x in ("test.sh", "grade.sh"):
@@ -593,13 +837,13 @@ class Box(Export):
 
 
 class Graded(Box):
-    def exported(self, grade=""):
+    def exported(self, grade="", image=None):
         if grade:
             (self.task() / "hidden/grade.sh").write_text(grade)
         # a grade.sh made to probe the scripts need not make a fair task
         with unittest.mock.patch.object(self.x, "fair", return_value=""):
             self.ok("practice")
-        self.images()
+        self.images(image=image)
 
     def test_a_right_answer_and_no_work(self):
         self.exported()
@@ -901,7 +1145,7 @@ class Graded(Box):
         self.graded("0")
 
     def test_with_no_user_nothing_touches_the_machine(self):
-        self.exported('echo "path=$PATH exam=${EXAM_PATH-unset} home=$(printenv HOME)"; grep -q hi app/hi.txt\n')
+        self.exported('echo "path=$PATH home=$(printenv HOME)"; grep -q hi app/hi.txt\n')
         bin = self.d / "bin"
         bin.mkdir()
         called = self.d / "called"
@@ -910,9 +1154,11 @@ class Graded(Box):
             (bin / name).chmod(0o755)
         self.work()
         path = f"{bin}:{os.environ['PATH']}"
-        said = self.grade(env={"PATH": path, "EXAM_PATH": f"{path}:/the/image", "HOME": str(self.d)})
+        self.images(image={"PATH": f"{path}:/the/image"})
+        self.work()
+        said = self.grade(env={"PATH": path, "HOME": str(self.d)})
         self.assertEqual(said[0], "1", said[1])
-        self.assertIn(f"path={path}:/the/image exam=unset home={self.d}", said[1])
+        self.assertIn(f"path={path}:/the/image home={self.d}", said[1])
         self.assertFalse(called.exists())
         for name in ("test.sh", "build.sh"):
             text = self.local((self.out / "t1/tests" / name), **{"APP": "x"}).read_text()
@@ -923,6 +1169,41 @@ class Graded(Box):
         self.work(**{"app/sub/f": "f"})
         run("git", "init", "-q", str(self.agent / "app/sub"))  # with it, git would not list the files in it
         self.graded("1")
+
+    SHOWN = ("LD_LIBRARY_PATH", "BASH_ENV", "ENV", "GIT_DIR", "GIT_CONFIG_COUNT", "TMPDIR", "CDPATH", "GCONV_PATH")
+
+    def test_grade_sh_gets_what_the_image_set(self):
+        show = "".join(f'echo "{x}=${{{x}-unset}}"\n' for x in self.SHOWN)
+        image = {"LD_LIBRARY_PATH": "/app/lib", "BASH_ENV": str(self.d / "no/env.sh")}
+        self.exported(show + "grep -q hi app/hi.txt\n", image=image)
+        self.work()
+        # as Harbor starts the test: the loader's and bash's variables cleared by the image that grades, the rest as ENV has it
+        cleared = {x: "" for x in ("LD_LIBRARY_PATH", "BASH_ENV", "ENV")}
+        theirs = {
+            "GIT_DIR": "/nowhere",
+            "GIT_CONFIG_COUNT": "x",
+            "TMPDIR": "/nowhere",
+            "CDPATH": "/usr",
+            "GCONV_PATH": "/g",
+        }
+        got, said = self.grade(env={**cleared, **theirs})
+        self.assertEqual(got, "1", said)
+        for x, v in {**theirs, "LD_LIBRARY_PATH": "/app/lib", "BASH_ENV": image["BASH_ENV"], "ENV": "unset"}.items():
+            self.assertIn(f"\n{x}={v}\n", "\n" + said)
+
+    def test_the_grader_that_fails_gives_no_reward(self):
+        self.exported()
+        self.work()
+        logs = self.box / "logs"
+        (logs / "reward.txt").write_text("1\n")
+        (logs / "reward.json").write_text('{"reward": 1}')
+        shutil.rmtree(self.swarm / "git")  # as a broken image or a full disk could leave it
+        shutil.rmtree(self.app)
+        shutil.copytree(self.agent, self.app, symlinks=True)
+        r = self.sh("bash", str(self.test), cwd=self.app)
+        self.assertEqual(os.listdir(logs), [], r.stdout + r.stderr)
+        self.assertIn("The grader itself failed", r.stdout)
+        self.assertNotEqual(r.returncode, 0)
 
     def settings_of_git(self, text):
         """A home folder whose settings of git are `text`, as an image may have them."""
