@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 import cleanup
+import container
 import security
 
 EVERY, BATCH, BACKLOG, MAX_TEXT = 600, 8, 8, 24000
@@ -243,6 +244,7 @@ def plan_text(p, project, home, asked):
         + f"\n\nWrite items in {home}/items/ and then the answer for every request in {home / 'plan.json'}:\n"
         '`{"requests": {"gh-12": {"items": ["APP-12"]}, "gh-13": {"skip": "why nothing can be built"}, "gh-14": {"done": "<commit on main that already does all of it>"}}}`\n'
         "Nobody will read or approve this plan. Valid items start building at once, so decide every open question yourself.\n"
+        + container.for_card(*cleanup.places(p))
     )
 
 

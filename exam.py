@@ -123,7 +123,9 @@ def settings(sw, t):
     if not f.exists():
         raise RuntimeError(f"the project {t['project']} is not set up here: there is no {f}")
     p = json.loads(f.read_text())
-    return {**sw.at(p, {"repo": t.get("repo", "")}), "rules": t.get("rules") or str(sw.home(t["project"]) / "rules.md")}
+    rules = t.get("rules") or str(sw.home(t["project"]) / "rules.md")
+    # exams run outside a container, so the cards must not name one
+    return {**sw.at(p, {"repo": t.get("repo", "")}), "container": None, "rules": rules}
 
 
 def digest(text):

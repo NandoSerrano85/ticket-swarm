@@ -6,6 +6,7 @@ import re
 import time
 
 import cleanup
+import container
 import faults
 import frontend
 import security
@@ -114,12 +115,12 @@ def undone(sw, wt, base, files):
                 (wt / f).unlink(missing_ok=True)
 
 
-def probe(sw, cmd, wt, timeout=None):
+def probe(sw, p, cmd, wt, timeout=None, at=None):
     # no bytecode is kept, so nothing compiled from the old code can be picked up later
-    return sw.sh("export PYTHONDONTWRITEBYTECODE=1\n" + cmd, cwd=wt, timeout=timeout or sw.PROOF_TIMEOUT)
+    return container.run(sw, p, "export PYTHONDONTWRITEBYTECODE=1\n" + cmd, wt, timeout or sw.PROOF_TIMEOUT, at)
 
 
-def tests_the_change(sw, it, wt, base, files, diff):
+def tests_the_change(sw, p, it, wt, base, files, diff):
     """Return (problem, hint). A proof that also passes without the change proves nothing."""
     tests = [f for f in files if security.TEST.search(f)]
     code = [f for f in files if f not in tests]
@@ -132,7 +133,7 @@ def tests_the_change(sw, it, wt, base, files, diff):
     if not tests or any(re.search(r"#\[(cfg\()?test", ln) for _, ln in security.added(diff)):
         return "", "code could not tell whether a test covers this change. Check that one would fail without it"
     with undone(sw, wt, base, code):
-        r = probe(sw, it["proof"], wt)
+        r = probe(sw, p, it["proof"], wt)
     if r.returncode:
         return "", ""
     return (
@@ -155,13 +156,58 @@ def do_prepare(sw, project, i):
     sw.save(sw.ROOT / "jobs" / f"{project}-{i}-prepare.json", {"ok": not why, "why": security.redact(why), "tail": ""})
 
 
+def contained(kind):
+    """A step that a container could not do ends here. Nobody is blamed, and it is tried again."""
+
+    def around(step):
+        def run(sw, project, i):
+            try:
+                return step(sw, project, i)
+            except container.Stopped as x:
+                wt, _ = sw.worktree(sw.at(sw.projects()[project], sw.items(project)[i]), i)
+                more = {"sha": sw.git(wt, "rev-parse", "HEAD").stdout.strip()} if kind == "verify" else {}
+                r = {
+                    "ok": False,
+                    "why": str(x),
+                    "tail": "",
+                    "waits": x.waits,
+                    "midway": x.midway,
+                    "infra": True,
+                    "keep": True,
+                    **more,
+                }
+                return sw.save(sw.ROOT / "jobs" / f"{project}-{i}-{kind}.json", r)
+
+        return run
+
+    return around
+
+
+def box_setup(sw, p, wt, base, files):
+    """(problem, log, whether it is nobody's fault) of the set-up in the container. Without the change it shows whose fault it is."""
+    r = container.install(sw, p, wt)
+    if not r or not r.returncode:
+        return "", "", False
+    why, tail = f"the container's setup failed (exit {r.returncode})", shorten(r.stdout + r.stderr)
+    with undone(sw, wt, base, files):
+        fine = not container.install(sw, p, wt).returncode
+    # once more, because what was wrong may have passed by now, such as a server that did not answer
+    return ("", "", False) if fine and not container.install(sw, p, wt).returncode else (why, tail, not fine)
+
+
+@contained("verify")
 def do_verify(sw, project, i):
     it, out = sw.items(project)[i], sw.ROOT / "jobs" / f"{project}-{i}-verify.json"
     p = sw.at(sw.projects()[project], it)
     wt, _ = sw.worktree(p, i)
     cleanup.stop_processes(sw, wt)  # a dev server the builder forgot would disturb the checks
-    with contextlib.suppress(Exception):  # and so would one with a fault in it, left by a check that was killed
+    try:  # and so would one with a fault in it, left by a check that was killed
         faults.drop(sw, p, wt)
+    except container.Stopped:
+        raise
+    except Exception:
+        pass
+    container.begin(sw, p, wt)
     sha, t0 = sw.git(wt, "rev-parse", "HEAD").stdout.strip(), time.time()
     ready = sw.ROOT / "jobs" / f"{project}-{i}-prepare.json"
     if p.get("setup") and not sw.load(ready, {"ok": True})["ok"]:  # main changed under finished work
@@ -170,7 +216,11 @@ def do_verify(sw, project, i):
         if not r["ok"]:
             return sw.save(out, {**r, "sha": sha, "infra": True})
     why, files = check_change(sw, p, it, wt)
-    tail, notes, hints, broken, waits = "", [], [], "", ""
+    if not why and container.hidden(p, files):  # else no proof would ever see them
+        why = "changed files in a folder that the container keeps for itself: " + ", ".join(
+            container.hidden(p, files)[:5]
+        )
+    tail, notes, hints, broken, waits, infra = "", [], [], "", "", False
     base = f"origin/{p.get('main', 'main')}"
     diff = sw.git(wt, "diff", "--no-color", "--no-ext-diff", f"{base}...HEAD").stdout
     if files:  # before any of the new code runs
@@ -182,21 +232,23 @@ def do_verify(sw, project, i):
         if stop:
             why, tail = "security: " + "; ".join(stop[:5]), ""
     if not why:
-        r = sw.sh(it["proof"], cwd=wt, timeout=sw.PROOF_TIMEOUT)
+        why, tail, infra = box_setup(sw, p, wt, sw.git(wt, "merge-base", base, "HEAD").stdout.strip(), files)
+    if not why:
+        r = container.run(sw, p, it["proof"], wt, sw.PROOF_TIMEOUT)
         tail = shorten(r.stdout + r.stderr)
         fork = sw.git(wt, "merge-base", base, "HEAD").stdout.strip()
         if r.returncode:
             why, waits = f"proof failed (exit {r.returncode})", needs(sw, r)
         elif not sw.git(wt, "status", "--porcelain").stdout.strip():
-            why, hint = tests_the_change(sw, it, wt, fork, files, diff)
+            why, hint = tests_the_change(sw, p, it, wt, fork, files, diff)
             hints += [hint] if hint else []
             tail = "" if why else tail
         for c in [] if why else p.get("checks", []):  # this project's own checks
-            r = sw.sh(c, cwd=wt, timeout=sw.PROOF_TIMEOUT)
+            r = container.run(sw, p, c, wt, sw.PROOF_TIMEOUT)
             if not r.returncode:
                 continue
             tail = shorten(r.stdout + r.stderr)
-            if sw.sh(c, cwd=wt, timeout=sw.PROOF_TIMEOUT).returncode == 0:
+            if container.run(sw, p, c, wt, sw.PROOF_TIMEOUT).returncode == 0:
                 hints.append(
                     f"`{c}` failed once and then passed on the same code. Check that this change is not the cause"
                 )
@@ -204,7 +256,7 @@ def do_verify(sw, project, i):
             why, waits = f"project check failed: {c} (exit {r.returncode})", needs(sw, r)
             if not waits and not sw.git(wt, "status", "--porcelain").stdout.strip():
                 with undone(sw, wt, fork, files):
-                    if probe(sw, c, wt).returncode:  # not this bot's fault, so it does not cost an attempt
+                    if probe(sw, p, c, wt).returncode:  # not this bot's fault, so it does not cost an attempt
                         why, broken = f"`{c}` fails on main too, without this change", c
             break
     screens, seen = frontend.resolve(sw, p, files), ""
@@ -250,11 +302,13 @@ def do_verify(sw, project, i):
             "faults": {k: tested[k] for k in ("tried", "noticed", "only_check", "slow", "why") if tested},
             "broken": broken,
             "waits": waits,
+            "infra": infra,
             "secs": round(time.time() - t0),
         },
     )
 
 
+@contained("publish")
 def do_publish(sw, project, i):
     it, out = sw.items(project)[i], sw.ROOT / "jobs" / f"{project}-{i}-publish.json"
     p = sw.at(sw.projects()[project], it)
@@ -267,6 +321,7 @@ def do_publish(sw, project, i):
         checked = mine["to"]
     if sw.git(wt, "rev-parse", "HEAD").stdout.strip() != checked or sw.git(wt, "status", "--porcelain").stdout.strip():
         return sw.save(out, {"ok": False, "why": "the code changed after it was checked", "tail": ""})
+    container.begin(sw, p, wt)
     sw.git(wt, "fetch", "origin", "-q")
     before = sw.git(wt, "rev-parse", "HEAD").stdout.strip()
     m = sw.git(wt, "merge", f"origin/{p.get('main', 'main')}", "--no-edit")
@@ -288,7 +343,12 @@ def do_publish(sw, project, i):
         why = setup(sw, p, wt)
         if why:
             return sw.save(out, {"ok": False, "why": why, "tail": "", "infra": True})
-    r = sw.sh(it["proof"], cwd=wt, timeout=sw.PROOF_TIMEOUT)
+    r = container.install(sw, p, wt) if head != verified else None  # also if an earlier try had merged main
+    if r and r.returncode:
+        why = f"the container's setup failed after merging main (exit {r.returncode})"
+        tail = security.redact(shorten(r.stdout + r.stderr))
+        return sw.save(out, {"ok": False, "why": why, "tail": tail, "infra": True, "keep": True})
+    r = container.run(sw, p, it["proof"], wt, sw.PROOF_TIMEOUT)
     if r.returncode:
         return sw.save(
             out,
@@ -299,8 +359,9 @@ def do_publish(sw, project, i):
                 "waits": needs(sw, r),
             },
         )
-    for c in p.get("checks", []) if p.get("auto") and head != before else []:  # main moved, so check the combined code
-        r = sw.sh(c, cwd=wt, timeout=sw.PROOF_TIMEOUT)
+    # main moved, now or in an earlier try that was broken off, so check the combined code
+    for c in p.get("checks", []) if p.get("auto") and head != verified else []:
+        r = container.run(sw, p, c, wt, sw.PROOF_TIMEOUT)
         if r.returncode:
             return sw.save(
                 out,
@@ -591,17 +652,23 @@ def do_merge(sw, project, i):
         break
     sw.git(wt, "fetch", "origin", "-q")
     same = sw.git(wt, "rev-parse", f"{main}^{{tree}}").stdout == sw.git(wt, "rev-parse", f"{sha}^{{tree}}").stdout
-    broken, untested = "", False
+    broken, untested = "", ""
     if not same:  # something else landed at the same moment, so nobody has tested this combination
         sw.git(wt, "checkout", "-q", "--detach", main)
-        for c in [sw.items(project)[i]["proof"], *p.get("checks", [])]:
-            r = sw.sh(c, cwd=wt, timeout=sw.PROOF_TIMEOUT)
-            if r.returncode and needs(sw, r):
-                untested = True
-                break
-            if r.returncode:
-                broken = security.redact(f"`{c}` fails on main after merging {i}:\n{(r.stdout + r.stderr)[-1500:]}")
-                break
+        try:
+            container.begin(sw, p, wt)
+            r = container.install(sw, p, wt)
+            untested = "the container's setup failed" if r and r.returncode else ""
+            for c in [] if untested else [sw.items(project)[i]["proof"], *p.get("checks", [])]:
+                r = container.run(sw, p, c, wt, sw.PROOF_TIMEOUT)
+                if r.returncode and needs(sw, r):
+                    untested = "Docker was off"
+                    break
+                if r.returncode:
+                    broken = security.redact(f"`{c}` fails on main after merging {i}:\n{(r.stdout + r.stderr)[-1500:]}")
+                    break
+        except container.Stopped as x:  # it is merged, whatever happens here
+            untested = str(x)
     repo = re.match(r"https://github\.com/([^/]+/[^/]+)/pull/", url)
     if repo:  # through the API, because pushing a delete would run the whole pre-push gate
         sw.sh(["gh", "api", "-X", "DELETE", f"repos/{repo.group(1)}/git/refs/heads/{branch}"], cwd=p["repo"])
