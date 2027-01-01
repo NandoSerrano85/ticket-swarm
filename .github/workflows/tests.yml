@@ -14,7 +14,7 @@ jobs:
         include:
           - {os: ubuntu-24.04, python: "3.9"}  # the oldest that the README promises. Newer images do not have it
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30  # on macOS this job has taken over 20 with nothing wrong
+    timeout-minutes: 45  # on a slow macOS runner, 30 were not enough with nothing wrong
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -42,13 +42,14 @@ jobs:
       - run: python -B tests/test_terminal_lines.py
       - run: python -B tests/test_harbor.py
       - run: python -B tests/test_runners.py
+      - run: python -B tests/test_runners_codex.py
       - run: pip install ruff==0.17.8 && ruff check . && ruff format --check .
   owners-mac:  # all tests in one process, 256 open files at most, and a real `hermes` on the path that no test may call
     strategy:
       matrix:
         order: [forwards, backwards]  # a private copy may add tests, so no test may lean on what ran before it
     runs-on: macos-latest
-    timeout-minutes: 35  # all tests in one process, and macOS is slow
+    timeout-minutes: 50  # all tests in one process, and a macOS runner can be slow
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -132,3 +133,23 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/claude" --ignore-scripts "@anthropic-ai/claude-code-$os-$arch@2.1.358"
           echo "CLAUDE=$RUNNER_TEMP/claude/node_modules/@anthropic-ai/claude-code-$os-$arch/claude" >> "$GITHUB_ENV"
       - run: python3 -B tests/test_real_claude.py
+  codex:  # the real Codex CLI against a pretend model on the runner. No key, no login and nothing is sent to a model
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Let its sandbox start on Linux
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true  # else Ubuntu stops bubblewrap
+      - name: Install Codex CLI, and run no install script
+        run: |
+          npm install --prefix "$RUNNER_TEMP/codex" --ignore-scripts "@openai/codex@0.180.0"
+          echo "CODEX=$(find "$RUNNER_TEMP/codex/node_modules" -type f -name codex -path '*/bin/codex')" >> "$GITHUB_ENV"
+      - run: python3 -B tests/test_real_codex.py

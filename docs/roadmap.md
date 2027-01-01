@@ -27,7 +27,7 @@ What exists, what comes next, and how we will know each piece is done.
 - A builder's run that costs many times the normal is stopped, if a project [asks for it](configuration.md#stop-a-runaway-run). No real project has used it yet
 - On risky paths, [small faults](configuration.md#small-faults-in-changed-lines) in the changed lines test the tests, if a project asks for it. No real project has used it yet
 - Install, upgrade and undo
-- The builder, the checker and the reviewer can [run on Claude Code](configuration.md#bots-on-claude-code), if a project asks for it. No real model has run through it yet
+- The builder, the checker and the reviewer can [run on Claude Code or Codex CLI](configuration.md#bots-on-claude-code-or-codex-cli), if a project asks for it. No real model has run through either yet
 
 It has automated tests with fake bots. **It has no published record on real tickets yet.** Getting one comes first.
 
@@ -137,9 +137,12 @@ The reasons for some of these are in [gaps.md](gaps.md).
   - [ ] Tried with real bots, and on a Mac
   - [ ] The planner, the officer, exams, and the checker of screens
 - **Other runners.** Hermes Agent is needed, and four bots can run on another program.
-  - [x] [Claude Code](configuration.md#bots-on-claude-code) for the builder, the senior, the checker and the reviewer
+  - [x] [Claude Code](configuration.md#bots-on-claude-code-or-codex-cli) for the builder, the senior, the checker and the reviewer
   - [ ] Tried with real models, and on a Mac
-  - [ ] Codex CLI
+  - [x] [Codex CLI](configuration.md#bots-on-claude-code-or-codex-cli) for the same four bots. Code commits their work
+  - [ ] Codex CLI by hand on a Mac. Its tests passed there by a job on GitHub, against a pretend model
+  - [ ] Stop a run on Codex CLI for its cost, which needs usage while it works
+  - [ ] Close a single file on Linux also after it is replaced
   - [ ] Open more to a bot in the sandbox, such as a server on this computer or a cache folder, without switching the sandbox off
   - [ ] Bots with a sandbox in a repo whose git hooks lie in it, such as husky's, with a push gate that the bot cannot change
   - [ ] Exams and self-improvement for bots on another program
