@@ -49,7 +49,7 @@ def lacks(sw, p):
     repo, main = os.path.expanduser(p["repo"]), f"origin/{p.get('main', 'main')}"
     if submodule(sw, repo, main):
         return "container.bots does not work in a repo with submodules"
-    if sw.git(repo, "grep", "-qE", r"\bfilter=", main, "--", ":(glob)**/.gitattributes").returncode == 0:
+    if sw.git(repo, "grep", "-qE", r"(^|[[:space:]])filter=", main, "--", ":(glob)**/.gitattributes").returncode == 0:
         return "container.bots does not work in a repo that uses git LFS or another filter"
     shared = sw.git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
     if shared and (Path(shared) / "objects/info/alternates").exists():
