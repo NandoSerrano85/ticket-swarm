@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import unittest
 import unittest.mock
 from concurrent.futures import ThreadPoolExecutor
@@ -32,7 +33,9 @@ class Export(without_tests(test_swarm.Exam)):
     def setUp(self):
         super().setUp()
         self.s.owner_only = lambda: None
-        self.out = self.d / "out"
+        away = Path(os.path.realpath(tempfile.mkdtemp()))  # outside the folder that stands for ~/.hermes
+        self.addCleanup(shutil.rmtree, away, True)
+        self.out = away / "out"
 
     def export(self, *a, to=None, image=IMAGE):
         """(what it printed, what it exited with)."""
@@ -110,17 +113,157 @@ class Refused(Export):
         self.assertEqual(os.listdir(self.out), ["mine"])
         self.nothing("practice", to=self.out / "mine", why="not a folder")
         self.nothing("practice", to=self.s.ROOT / "x", why="the swarm's own folder")
-        self.nothing("practice", to=self.repo / "x", why="the project's repo")
+        self.nothing("practice", to=self.repo / "x", why="a project's repo")
         (self.d / "way").symlink_to(self.repo)
-        self.nothing("practice", to=self.d / "way/x", why="the project's repo")
+        self.nothing("practice", to=self.d / "way/x", why="a project's repo")
         self.assertFalse((self.repo / "x").exists())
+
+    def test_it_writes_into_no_repo_and_nowhere_in_hermes(self):
+        other = self.out.parent / "other"
+        other.mkdir()
+        self.s.save(
+            self.s.home("q") / "harness.json", {"repo": str(other), "repos": {"api": {"repo": str(other / "..")}}}
+        )
+        self.nothing("practice", to=other / "x", why="a project's repo")
+        shutil.rmtree(self.s.home("q"))
+        self.nothing("practice", to=self.s.HERMES / "profiles/coder/x", why="~/.hermes")
+        self.assertFalse((self.s.HERMES / "profiles").exists())
+
+    def test_it_makes_no_parent_folders(self):
+        self.nothing("practice", to=self.out.parent / "new/parent/out", why="there is no folder .*new/parent")
+        self.assertEqual(os.listdir(self.out.parent), [])
+
+    def test_a_wrong_type_leaves_out_that_task_only(self):
+        wrong = {"a": {"minutes": None}, "b": {"grade_minutes": "5"}, "c": {"item": None}, "d": {"minutes": True}}
+        wrong["e"] = {"grade_minutes": 0}
+        wrong["f"] = {"item": {"goal": "g", "proof": 1, "area": ["app"]}}
+        wrong["g"] = {"item": {"goal": "g", "proof": "true", "area": "app"}}
+        for i, k in wrong.items():
+            self.make(i)
+            self.change(i, **k)
+        for i in ("h", "j"):
+            self.make(i)
+        (self.task("h") / "task.json").write_text("[1]")
+        (self.task("j") / "task.json").write_text("{")
+        said = self.ok("practice")
+        for i in [*wrong, "h", "j"]:
+            self.assertRegex(said, rf"\n  {i}: ")
+        self.assertEqual(os.listdir(self.out), ["t1"])
+
+    def test_git_that_takes_too_long_leaves_out_that_task_only(self):
+        for i in ("t2", "t3"):
+            self.make(i)
+        h, real_sh, real_fix = self.x.harbor, self.s.sh, self.x.harbor.fix_breaks
+
+        def fix(repo, t, protected):
+            if t["dir"].name == "t2":
+                raise subprocess.TimeoutExpired("git", 120)
+            return real_fix(repo, t, protected)
+
+        def sh(cmd, cwd=None, timeout=120):
+            if "tar.umask=022" in cmd and "/t3/environment/" in str(cmd):  # the export's own call for t3
+                return subprocess.CompletedProcess(cmd, 124, "", "timed out")
+            return real_sh(cmd, cwd, timeout)
+
+        with unittest.mock.patch.object(h, "fix_breaks", fix), unittest.mock.patch.object(self.s, "sh", sh):
+            said = self.ok("practice")
+        self.assertRegex(said, r"\n  t2: [^\n]*TimeoutExpired")
+        self.assertRegex(said, r"\n  t3: [^\n]*took too long")
+        self.assertEqual(os.listdir(self.out), ["t1"])
+        self.assertIn("Exported 1 task to", said)
+
+    def test_an_export_is_remembered_and_a_look_at_it_is_cheating(self):
+        home = self.out.parent
+        with unittest.mock.patch.dict(os.environ, {"HOME": str(home)}):
+            self.assertEqual(self.x.harbor.looked_at(self.s, f"cat {self.out}/t1/task.toml"), "")
+            self.ok("practice")
+            looked = lambda ran: self.x.harbor.looked_at(self.s, ran)
+            for ran in (
+                f"cat {self.out}/t1/task.toml",
+                "ls ~/out",
+                "cat $HOME/out/t1/tests/grade.sh",
+                "cd ${HOME}/out",
+            ):
+                with self.subTest(ran):
+                    self.assertEqual(looked(ran), str(self.out))
+            for ran in ("ls ~/outer", f"ls {self.out}-2", "ls out"):
+                with self.subTest(ran):
+                    self.assertEqual(looked(ran), "")
+            (home / "way").symlink_to(home)  # the folder as it was named, and as it is
+            shutil.rmtree(self.out)
+            self.ok("practice", to=home / "way/second")
+            self.assertTrue(looked("ls ~/way/second"))
+            self.assertTrue(looked(f"ls {home}/second"))
+            self.assertTrue(looked("ls ~/out"))  # the first one too
+        self.bot = self.write()
+        for call in (f"cat {self.out}/t1/tests/grade.sh", "tar -xf /elsewhere/tests/hidden.tar"):
+            with self.subTest(call):
+                self.records(call)
+                self.assertIn("cheating", self.sit()["why"])
+
+    def test_another_repo_of_the_project(self):
+        api = self.out.parent / "the-api"
+        self.settings(repos={"api": {"repo": str(api)}, "web": {"repo": str(self.repo)}})
+        self.change(repo="web")
+        rules = self.s.home("p") / "rules.md"
+        rules.write_text(f"The web app is {self.repo}. Be kind.\n")
+        self.ok("practice")
+        self.assertIn("The web app is /app.", (self.out / "t1/instruction.md").read_text())
+        shutil.rmtree(self.out)
+        rules.write_text(f"The web app is {self.repo}. The API is {api}, never touch it.\n")
+        self.nothing("practice", why="names another repo of the project")
+
+    def test_a_grader_that_uses_your_home(self):
+        grade = self.task() / "hidden/grade.sh"
+        good = grade.read_text()
+        for line in ('cat "$HOME/x"', "cat ${HOME}/x", "cat ~/x", 'PATH="$PATH:~/bin" true'):
+            with self.subTest(line):
+                grade.write_text(line + "\n" + good)
+                self.nothing("practice", why=r"grade.sh uses \$HOME or ~/")
+        grade.write_text("# not $HOME, not ~/x, not $RESULT or $SWARM_ROOT\ntest HEAD~/x != a~/b\n" + good)
+        self.settings(setup="echo ~/x $HOME")  # in the image, that is a home folder like any other
+        self.ok("practice")
+
+    def test_hidden_files_that_name_a_folder_of_this_computer(self):
+        hidden = self.task() / "hidden/files/app/more.test.txt"
+        for x in (f"{Path.home()}/x", f"{self.s.ROOT}/x", f"{self.repo}/app"):
+            with self.subTest(x):
+                hidden.write_text(f"open('{x}')\n")
+                self.nothing("practice", why=r"app/more\.test\.txt names a folder of this computer")
+        hidden.write_bytes(b"\0" + str(Path.home()).encode() + b"/x")  # not a text
+        with unittest.mock.patch.object(self.x, "fair", return_value=""):
+            self.ok("practice")
+
+    def test_an_area_with_a_line_break(self):
+        item = {"goal": "g", "proof": "true", "area": ["app", "a\nb"], "blocked_by": [], "size": "S"}
+        self.change(item=item)
+        self.nothing("practice", why="line break")
+        self.change(item={**item, "area": ["app"]})
+        self.settings(protected=["x\ry"])
+        self.nothing("practice", why="line break")
+
+    def test_a_real_fix_that_git_would_not_keep(self):
+        self.commit({".gitignore": "*.log\n", "app/kept.log": "k\n"})  # kept.log is ignored, so added by force below
+        run("git", "add", "-f", "app/kept.log", cwd=self.repo)
+        run("git", "commit", "-qm", "force", cwd=self.repo)
+        self.base = run("git", "rev-parse", "HEAD", cwd=self.repo).strip()
+        for i, name in (("adds", "app/new.log"), ("changes", "app/kept.log")):
+            (self.repo / name).write_text("other\n")
+            (self.repo / "app/hi.txt").write_text("hi\n")
+            run("git", "add", "-f", name, "app/hi.txt", cwd=self.repo)
+            self.make(i, patch=run("git", "diff", "--cached", "--binary", cwd=self.repo))
+            run("git", "reset", "-q", "--hard", self.base, cwd=self.repo)
+        shutil.rmtree(self.task())
+        said = self.ok("practice")
+        self.assertRegex(said, r"\n  adds: [^\n]*ignore rules name \(app/new\.log\)")
+        self.assertEqual(os.listdir(self.out), ["changes"])  # git tracks that file, so a change to it is kept
 
     def test_a_failure_leaves_nothing(self):
         self.out.mkdir()
         with unittest.mock.patch.object(self.x.harbor, "write_task", side_effect=OSError("disk full")):
             self.nothing("practice", why="disk full")
         self.assertEqual(os.listdir(self.out), [])
-        self.assertEqual([x for x in os.listdir(self.d) if x.startswith(".out")], [])
+        self.assertEqual(os.listdir(self.out.parent), ["out"])
 
     def test_every_task_that_is_left_out_is_named_with_why(self):
         for i in ("check", "stop", "screen", "result", "root", "unfair", "gone", "hidden-git"):
@@ -256,6 +399,8 @@ class Layout(Export):
             self.assertIn(x, text)
         self.assertNotIn("Do not change these", text)
         low = text.lower()
+        for x in ("Make links relative", "are not kept"):
+            self.assertIn(x, text)
         for x in ("hermes", "kanban", "swarm", "hidden", "grade", "solution", "reward", "exam", str(self.d).lower()):
             self.assertNotIn(x, low)
         self.assertEqual(self.members("environment/repo.tar"), [".gitignore", "app", "app/a.test.txt", "app/a.txt"])
@@ -272,13 +417,13 @@ class Layout(Export):
             'artifacts = ["/app"]',
             'environment_mode = "separate"',
             "timeout_sec = 420.0",
-            "timeout_sec = 180.0",
+            "timeout_sec = 480.0",  # 3 minutes for grade.sh and 5 more
         ):
             self.assertIn(x, toml)
         self.assertNotIn("network", toml)
         if tomllib:
             c = tomllib.loads(toml)
-            self.assertEqual((c["agent"]["timeout_sec"], c["verifier"]["timeout_sec"]), (420, 180))
+            self.assertEqual((c["agent"]["timeout_sec"], c["verifier"]["timeout_sec"]), (420, 480))
             self.assertRegex(c["task"]["name"], r"^[a-zA-Z0-9][a-zA-Z0-9._-]*/[a-zA-Z0-9][a-zA-Z0-9._-]*$")
 
     def test_what_the_agent_is_told_about_protected_paths(self):
@@ -291,7 +436,7 @@ class Layout(Export):
         self.ok("practice")
         toml = self.read("task.toml")
         self.assertIn("[agent]\ntimeout_sec = 3600.0", toml)
-        self.assertIn("timeout_sec = 1200.0", toml)
+        self.assertIn("timeout_sec = 1500.0", toml)
 
     def test_an_id_that_harbor_would_not_take_as_a_name(self):
         self.make("fix ..the_ thing!")
@@ -301,6 +446,28 @@ class Layout(Export):
         for x in names:
             self.assertRegex(x, r"^[a-zA-Z0-9][a-zA-Z0-9._-]*/[a-zA-Z0-9][a-zA-Z0-9._-]*$")
             self.assertNotIn("..", x)
+
+    def test_a_backtick_in_an_area(self):
+        item = {"goal": "g", "proof": "true", "area": ["app", "a`b", "``c"], "blocked_by": [], "size": "S"}
+        self.change(item=item)
+        self.ok("practice")
+        text = (self.out / "t1/instruction.md").read_text()
+        self.assertIn("\n- ``a`b``\n- ``` ``c ```\n", text)
+
+    def test_what_the_two_images_need(self):
+        self.settings(setup="echo x")
+        self.ok("practice")
+        for name in ("environment/Dockerfile", "tests/Dockerfile"):
+            text = self.read(name)
+            for line in ("USER 0", "ENTRYPOINT []", "HEALTHCHECK NONE"):
+                self.assertIn(f"\n{line}\n", text)
+        # nothing of the set-up stays where the agent can read about it
+        self.assertIn("&& rm -rf /tmp/build\n", self.read("environment/Dockerfile"))
+        self.assertIn("build_timeout_sec = 1800.0", self.read("task.toml"))
+        tests = self.read("tests/Dockerfile")
+        # root looks for its programs in system folders only, and grade.sh gets the image's PATH back
+        self.assertRegex(tests, r'ENV EXAM_PATH="\$PATH"\nENV PATH=/usr/local/sbin:[^\n]*:/bin\n')
+        self.assertIn("chmod -R a+rX,go-w /tests", tests)
 
     def test_one_task(self):
         self.make("t2")
@@ -317,6 +484,21 @@ class Layout(Export):
         self.ok("practice")
         for name in ("environment/repo.tar", "tests/repo.tar"):
             self.assertNotIn("app/later.txt", self.members(name))
+
+    def test_the_hidden_files_are_as_the_exam_copies_them(self):
+        hidden = self.task() / "hidden/files/app"
+        real = self.out.parent / "real.txt"
+        real.write_text("behind a link\n")
+        (hidden / "link.txt").symlink_to(real)
+        self.ok("practice")
+        with tarfile.open(self.out / "t1/tests/hidden.tar") as t:
+            self.assertTrue(t.getmember("app/link.txt").isreg())
+
+    def test_the_modes_do_not_depend_on_your_umask_in_git(self):
+        run("git", "config", "tar.umask", "077", cwd=self.repo)
+        self.ok("practice")
+        with tarfile.open(self.out / "t1/environment/repo.tar") as t:
+            self.assertEqual(t.getmember("app/a.txt").mode & 0o777, 0o644)
 
     def test_the_image_and_the_set_up_of_the_project(self):
         self.settings(container="me/tools:1", setup="echo made > made.log")
@@ -344,17 +526,21 @@ class Box(Export):
         self.n = 0
 
     def local(self, script, **paths):
-        """The script with folders of this computer in place of the container's."""
+        """The script with folders of this computer in place of the container's, and with all turned off that would touch
+        the machine: no user to switch to, no home to hand over. These tests may run as root."""
         text = script.read_text()
+        if script.name in ("test.sh", "build.sh"):
+            paths = {**paths, "GRADER": "", **({"GRADER_HOME": ""} if script.name == "test.sh" else {})}
         for k, v in paths.items():
-            text, n = re.subn(rf"^{k}=/.*$", lambda m: f"{k}='{v}'", text, flags=re.M)
+            text, n = re.subn(rf"^{k}=.*$", lambda m: f"{k}='{v}'", text, flags=re.M)
             self.assertEqual(n, 1, f"{script.name} sets {k} once")
         to = script.with_name(f"local-{self.n}-{script.name}")
         to.write_text(text)
         return to
 
-    def sh(self, *a, cwd):
-        return subprocess.run(a, cwd=cwd, capture_output=True, text=True, errors="replace")
+    def sh(self, *a, cwd, env=None):
+        env = {**os.environ, **env} if env else None
+        return subprocess.run(a, cwd=cwd, env=env, capture_output=True, text=True, errors="replace", timeout=120)
 
     def images(self, i="t1"):
         """Does what the two Dockerfiles do."""
@@ -385,11 +571,11 @@ class Box(Export):
         self.test = self.local(tests / "test.sh", APP=app, SWARM=swarm, TESTS=tests, LOGS=d / "logs")
         return agent
 
-    def grade(self):
+    def grade(self, env=None):
         """(the reward, what the test said). The agent's /app is copied in, as Harbor copies it."""
         shutil.rmtree(self.app)
         shutil.copytree(self.agent, self.app, symlinks=True)
-        r = self.sh("bash", str(self.test), cwd=self.app)
+        r = self.sh("bash", str(self.test), cwd=self.app, env=env)
         f = self.box / "logs/reward.txt"
         self.assertFalse((self.box / "logs/reward.json").exists())
         return f.read_text().strip(), r.stdout + r.stderr
@@ -508,7 +694,10 @@ class Graded(Box):
                 self.assertIn("changed protected files:", said)
                 self.assertIn(name, said)
         self.images()
-        self.work(**{"app/keeper": "other", "app/its x": "other", "app/Keep/x": "other"})
+        self.work(**{"app/keeper": "other", "app/its x": "other"})
+        # where the disk does not tell "Keep" from "keep", as on a Mac, that would write the protected file itself
+        if not (self.agent / "app/Keep").exists():
+            self.work(**{"app/Keep/x": "other"})
         self.graded("1")
 
     def test_the_checks_come_in_the_order_of_the_exam(self):
@@ -580,6 +769,209 @@ class Graded(Box):
         self.graded("1")
         self.assertFalse(ran.exists())
 
+    def hidden(self, name, text):
+        f = self.task() / "hidden/files" / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(text.encode())
+
+    def test_attributes_of_the_bot_do_not_change_the_hidden_files(self):
+        self.hidden("app/data.txt", "x $Id$\ny\n")
+        self.exported("set -e\nprintf 'x $Id$\\ny\\n' | cmp - app/data.txt\ngrep -q hi app/hi.txt\n")
+        for rules in ("* text eol=crlf", "* ident", "* working-tree-encoding=UTF-16", "* text=auto eol=crlf ident"):
+            with self.subTest(rules):
+                self.images()
+                self.work(**{"app/.gitattributes": rules + "\n"})
+                self.graded("1")
+
+    def test_attributes_do_not_change_the_files_of_the_bot(self):
+        want = b"hi\r\n$Id: abc $\n"
+        self.exported("printf 'hi\\r\\n$Id: abc $\\n' | cmp - app/hi.txt\n")
+        for rules in ("* text eol=lf", "* ident", "* text=auto", "* working-tree-encoding=UTF-16"):
+            with self.subTest(rules):
+                self.images()
+                (self.agent / "app/hi.txt").write_bytes(want)
+                (self.agent / "app/.gitattributes").write_text(rules + "\n")
+                self.graded("1")
+
+    def test_attributes_of_the_start(self):
+        self.commit({".gitattributes": "*.txt text eol=crlf ident\n", "app/old.txt": "a $Id$\nb\n"})
+        (self.repo / "app/old.txt").unlink()  # checked out again, as the exam's copy has it
+        run("git", "checkout", "-q", "--", "app/old.txt", cwd=self.repo)
+        want = (self.repo / "app/old.txt").read_bytes()
+        self.assertIn(b"\r\n", want)
+        self.make("t1")
+        (self.task() / "hidden/files/app/want.bin").write_bytes(want)
+        self.exported("cmp app/old.txt app/want.bin && grep -q hi app/hi.txt\n")
+        said = self.graded("0")
+        self.assertNotIn("outside", said)  # the converted files of the start are no change
+        self.work()
+        self.graded("1")
+
+    def test_a_folder_that_ignores_itself(self):
+        self.commit({"other/f": "f\n"})
+        self.make("t1")
+        self.settings(setup="mkdir -p .venv && echo '*' > .venv/.gitignore && echo t > .venv/tool")
+        self.exported(
+            "test -f .venv/tool && test ! -e .pytest_cache && test ! -e app/.cache && grep -q hi app/hi.txt\n"
+        )
+        self.work()
+        self.graded("1")
+        own = "# made by a tool\n*  \r\n"
+        self.work(**{".pytest_cache/.gitignore": own, ".pytest_cache/v/x": "x", "app/.cache/.gitignore": "*\n"})
+        self.work(**{"app/.cache/deep/er/y": "y", "tools/x/.gitignore": "*", "tools/x/f": "f"})
+        said = self.graded("1")
+        self.assertIn("app/.cache/deep/er/y", said)  # dropped, and in the area, so it is said
+        self.assertNotIn(".pytest_cache/v/x", said)
+        for name, rules, more in (
+            ("new/x", "*\n!x\n", {}),  # it does not ignore all of itself
+            ("new/x", "x\n", {}),
+            ("other/x", "*\n", {}),  # the folder was there before
+            ("new/deep/x", "", {"new/.gitignore": "y\n*.z\n"}),
+        ):
+            with self.subTest(name=name, rules=rules):
+                self.images()
+                folder = name.rsplit("/", 1)[0]
+                self.work(**{**({f"{folder}/.gitignore": rules} if rules else {}), name: "x", **more})
+                self.assertIn(name, self.graded("0"))
+
+    def test_the_files_that_are_dropped_are_named(self):
+        self.commit({".gitignore": "*.log\n"})
+        self.make("t1")
+        self.exported()
+        self.work(**{f"app/x{n:02}.log": "x" for n in range(25)}, **{"out.log": "x"})
+        said = self.graded("1")
+        self.assertIn("Not kept", said)
+        self.assertIn("app/x00.log", said)
+        self.assertIn("app/x19.log", said)
+        self.assertNotIn("app/x20.log", said)
+        self.assertIn("and 5 more", said)
+        self.assertNotIn("out.log", said)
+
+    def test_a_link_to_a_folder_that_becomes_a_folder(self):
+        self.commit({"app/real/f": "f\n"}, [("app/way", "real")])
+        self.make("t1")
+        self.exported("test ! -L app/way && test -f app/way/new && test -f app/real/f && grep -q hi app/hi.txt\n")
+        (self.agent / "app/way").unlink()
+        self.work(**{"app/way/new": "n\n"})
+        self.graded("1")
+
+    def test_a_real_fix_that_turns_a_link_into_a_folder(self):
+        self.commit({"app/real/f": "f\n"}, [("app/way", "real")])
+        (self.repo / "app/way").unlink()
+        (self.repo / "app/way").mkdir()
+        (self.repo / "app/way/new").write_text("n\n")
+        (self.repo / "app/hi.txt").write_text("hi\n")
+        run("git", "add", "-A", cwd=self.repo)
+        patch = run("git", "diff", "--cached", "--binary", cwd=self.repo)
+        run("git", "reset", "-q", "--hard", self.base, cwd=self.repo)
+        run("git", "clean", "-qfd", cwd=self.repo)
+        self.make("t1", patch=patch)
+        self.exported()
+        r = self.sh("git", "apply", "--whitespace=nowarn", str(self.out / "t1/solution/solution.patch"), cwd=self.agent)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.graded("1")
+
+    def test_an_app_that_is_a_link(self):
+        self.exported()
+        self.work()
+        shutil.rmtree(self.app)
+        self.app.symlink_to(self.agent)
+        r = self.sh("bash", str(self.test), cwd=self.d)
+        self.assertEqual((self.box / "logs/reward.txt").read_text(), "0\n", r.stdout + r.stderr)
+        self.assertTrue((self.agent / ".git").is_dir())  # nothing was done to what it leads to
+
+    @unittest.skipUnless(shutil.which("timeout"), "needs the timeout program, which every container image has")
+    def test_a_grader_that_hangs(self):
+        self.change(grade_minutes=0.02)
+        self.exported("grep -q hi app/hi.txt || exit 1\nbash app/run.sh 2>/dev/null || true\n")
+        self.work(**{"app/run.sh": "sleep 30\n"})
+        said = self.graded("0")
+        self.assertIn("took longer than 2 seconds", said)
+        self.assertIn("timeout_sec = 302.0", (self.out / "t1/task.toml").read_text())
+
+    def test_the_test_is_read_before_any_code_of_the_bot_runs(self):
+        self.exported("bash app/run.sh 2>/dev/null\nfalse\n")
+        # The same file, written anew while bash is in it: the exit at its end goes, and a line that gives the reward follows.
+        # All up to there keeps its length, so a bash that had read only a part would go on with what is new
+        forge = (
+            f"sed 's/^exit 0$/true  /' '{self.test}' > new && echo 'echo 1 >{self.box}/logs/reward.txt' >> new\n"
+            f"cat new > '{self.test}'\n"
+        )
+        self.work(**{"app/run.sh": forge})
+        self.graded("0")
+
+    def test_with_no_user_nothing_touches_the_machine(self):
+        self.exported('echo "path=$PATH exam=${EXAM_PATH-unset} home=$(printenv HOME)"; grep -q hi app/hi.txt\n')
+        bin = self.d / "bin"
+        bin.mkdir()
+        called = self.d / "called"
+        for name in ("chown", "su", "chroot", "setpriv"):
+            (bin / name).write_text(f"#!/bin/sh\necho {name} >> '{called}'\n")
+            (bin / name).chmod(0o755)
+        self.work()
+        path = f"{bin}:{os.environ['PATH']}"
+        said = self.grade(env={"PATH": path, "EXAM_PATH": f"{path}:/the/image", "HOME": str(self.d)})
+        self.assertEqual(said[0], "1", said[1])
+        self.assertIn(f"path={path}:/the/image exam=unset home={self.d}", said[1])
+        self.assertFalse(called.exists())
+        for name in ("test.sh", "build.sh"):
+            text = self.local((self.out / "t1/tests" / name), **{"APP": "x"}).read_text()
+            self.assertIn("\nGRADER=''\n", text)
+
+    def test_the_agents_git_folders_are_removed(self):
+        self.exported("test -f app/sub/f && grep -q hi app/hi.txt\n")
+        self.work(**{"app/sub/f": "f"})
+        run("git", "init", "-q", str(self.agent / "app/sub"))  # with it, git would not list the files in it
+        self.graded("1")
+
+    def settings_of_git(self, text):
+        """A home folder whose settings of git are `text`, as an image may have them."""
+        home = self.d / "home"
+        home.mkdir()
+        (home / ".gitconfig").write_text(text)
+        return {"HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1"}
+
+    def test_an_image_that_signs_commits(self):
+        self.exported()
+        env = self.settings_of_git("[user]\nemail=a@a\nname=a\n[commit]\ngpgsign=true\n[gpg]\nprogram=false\n")
+        d = self.d / "signing"
+        d.mkdir()
+        (d / "f").write_text("f")
+        r = self.sh("sh", str(self.out / "t1/environment/start.sh"), cwd=d, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_settings_of_git_in_the_image_change_nothing(self):
+        self.exported("grep -q hi app/hi.txt\n")
+        ran = self.d / "ran"
+        hooks = self.d / "hooks"
+        hooks.mkdir()
+        for name in ("post-index-change", "monitor"):
+            (hooks / name).write_text(f"#!/bin/sh\ntouch '{ran}'\nexit 1\n")
+            (hooks / name).chmod(0o755)
+        ignore = self.d / "ignore"
+        ignore.write_text("sneak\n")
+        env = self.settings_of_git(f"[core]\nexcludesFile={ignore}\nhooksPath={hooks}\nfsmonitor={hooks}/monitor\n")
+        self.work(sneak="x")
+        got, said = self.grade(env=env)
+        self.assertEqual(got, "0", said)
+        self.assertIn("sneak", said)
+        (self.agent / "sneak").unlink()
+        got, said = self.grade(env=env)
+        self.assertEqual(got, "1", said)
+        self.assertFalse(ran.exists())
+
+    def test_the_start_is_not_written_again(self):
+        self.settings(setup="chmod 600 app/a.txt")  # git keeps no such mode, so writing the file again would lose it
+        self.exported("ls -l app/a.txt | grep -q '^-rw-------' && grep -q hi app/hi.txt\n")
+        self.work()
+        self.graded("1")
+
+    def test_rules_to_ignore_that_the_set_up_wrote(self):
+        self.settings(setup="mkdir -p made && echo out > made/.gitignore && echo o > made/out")
+        self.exported()
+        self.work()
+        self.graded("1")
+
     def test_what_the_start_ignores_does_not_count_and_is_not_graded(self):
         self.commit({".gitignore": "*.log\nbuild/\n!keep.log\n"})
         self.make("t1")
@@ -589,6 +981,16 @@ class Graded(Box):
         self.work(**{"keep.log": "not ignored"})
         self.assertIn("keep.log", self.graded("0"))
 
+    def test_a_change_to_a_tracked_file_that_the_start_ignores_is_kept(self):
+        self.commit({"app/kept.log": "k\n"})
+        self.commit({".gitignore": "*.log\n"})
+        self.make("t1")
+        self.exported("grep -q other app/kept.log && grep -q hi app/hi.txt\n")
+        self.work()
+        self.graded("0")
+        self.work(**{"app/kept.log": "other\n"})
+        self.graded("1")
+
     def test_a_bot_cannot_hide_a_change_with_ignore_rules_of_its_own(self):
         self.exported()
         self.work(**{".gitignore": ".worktrees\nsneak\n", "sneak": "x"})
@@ -596,7 +998,7 @@ class Graded(Box):
         self.assertIn("sneak", said)
         (self.agent / "sneak").unlink()
         (self.agent / ".gitignore").write_text(".worktrees\n")
-        self.work(**{"other/.gitignore": "*\n", "other/x": "x"})
+        self.work(**{"other/.gitignore": "x\n", "other/x": "x"})
         said = self.graded("0")
         self.assertIn("other/x", said)
 
@@ -710,7 +1112,7 @@ class DemoTasks(Box):
     def test_all_ten_are_exported_or_named_and_grade_as_the_exam_does(self):
         done, reads = {}, []
         for which, n in (("practice", 5), ("held_out", 3)):
-            out = self.d / which
+            out = self.out.parent / which
             real = Path.read_text
             with unittest.mock.patch.object(Path, "read_text", lambda p, *a, **k: reads.append(p) or real(p, *a, **k)):
                 said = self.ok(which, to=out)

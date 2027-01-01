@@ -72,8 +72,10 @@ jobs:
         env:
           REAL_IMAGE: python@sha256:6a5147c10864953ec4f0bfb231392018cf6eef451f6226a1355f8009864d4a31
       - run: |
-          python -m venv "$RUNNER_TEMP/harbor" && "$RUNNER_TEMP/harbor/bin/pip" install -q harbor==0.32.0
-          docker pull -q "$REAL_IMAGE" && HARBOR="$RUNNER_TEMP/harbor/bin/harbor" python -B tests/test_real_harbor.py -v
+          python -m venv "$RUNNER_TEMP/harbor" && "$RUNNER_TEMP/harbor/bin/pip" install -q pip==26.1
+          # the date also holds still what Harbor needs, so a new release of one of those cannot turn this job red
+          "$RUNNER_TEMP/harbor/bin/pip" install -q --uploaded-prior-to 2026-12-29T00:00:00Z harbor==0.32.0
+          HARBOR="$RUNNER_TEMP/harbor/bin/harbor" python -B tests/test_real_harbor.py -v  # the image is there from the step before
         env:
           REAL_IMAGE: python@sha256:6a5147c10864953ec4f0bfb231392018cf6eef451f6226a1355f8009864d4a31
   browser:
