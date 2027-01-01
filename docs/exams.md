@@ -306,7 +306,7 @@ swarm exam harbor practice --to ~/harbor-tasks --image python:3.12          # ev
 swarm exam harbor practice export-csv --to ~/one-task --image python:3.12   # one task
 ```
 
-Only you can run it, from a terminal. It needs Harbor 0.32.0 and Docker with Compose to use what it writes. Harbor needs Python 3.12 or newer, so install it in a place of its own: `pip install harbor==0.32.0`.
+Only you can run it, from a terminal. `--to` names a new or empty folder in a folder that exists, outside `~/.hermes` and the repos of all your projects. It needs Harbor 0.32.0 and Docker with Compose to use what it writes. Harbor needs Python 3.12 or newer, so install it in a place of its own: `pip install harbor==0.32.0`.
 
 **Prove the export first.** With Docker running:
 
@@ -315,34 +315,42 @@ harbor run -p ~/harbor-tasks -a oracle   # applies the real fix: every task must
 harbor run -p ~/harbor-tasks -a nop      # does nothing: every task must get 0
 ```
 
-If the second one gives a task 1, its hidden tests pass without any work in that image, so do not use the task there. On the demo, both gave that for all 8 exported tasks, with the `python:3.12` image on Linux. No model was run on them. A project of your own may need more in its image.
+If the second one gives a task 1, its hidden tests pass without any work in that image, so do not use the task there. On the demo, both gave that for all 8 exported tasks, with `python:3.12`, with `python:3.12-slim` and git added, and with `python:3.12-alpine` and git and bash added, on Linux. No model was run on them. A project of your own may need more in its image.
 
-**The folder is private.** It holds your code, the hidden tests and the answers.
+**Keep the export private.** It holds your code, the hidden tests and the answers.
+
+- Delete it, or move it to another computer, before your next exam. The bots work as you and could read it. The exam fails a run whose commands name an export or `hidden.tar`, but it cannot see every way of reading one.
+- `harbor run` writes a `jobs` folder into the folder that you are in. It holds the agent's copy of your code and what the tests printed, so it is as private as the export.
+- Harbor sends usage data unless you set `HARBOR_TELEMETRY=off` [38]. Its source names the fields. They include the names of agents, models and model providers, how many tasks ran, token counts, cost, the mean reward, the kinds of errors, the command and the names of its flags, the operating system and an id of the installation. We saw no code or task text among them.
 
 **Which tasks go.** Tasks of kind `build` that `swarm exam check` calls fair. Every other task is named with the reason:
 
 - another kind, or a task with `"expect"`, such as one where stopping is right
 - a task that is graded in a browser
-- a `grade.sh` that uses `$RESULT` or `$SWARM_ROOT`
+- a `grade.sh` that uses `$RESULT`, `$SWARM_ROOT`, `$HOME` or `~/`, outside lines that are only a comment
 - a link in the repo that leads out of it
-- a real fix that deletes a test or changes a `protected` file, as it could only get 0
-- a `grade.sh`, a set-up command or a card text that names a folder of your computer. The repo's own folder in the card text is written as `/app`
+- a real fix that could only get 0: it deletes a test, changes a `protected` file, or adds a file that the repo's ignore rules name
+- a hidden file, a `grade.sh`, a set-up command or a card text that names a folder of your computer. The task's own repo in the card text is written as `/app`. A card text that names another repo of the project leaves the task out too
+- a path in `area` or `protected` that holds a line break, a value of the wrong type in `task.json`, or git taking too long
 
-**The image.** `--image` wins. Without it the project's [container image](configuration.md#run-proofs-and-checks-in-a-container) is used. It needs bash, git and the usual tools such as `cp`, `rm` and `find`, and what your tests need. The set-up command runs while the image is built: `container.setup` if the project has one, else `setup`. Everything in the container runs as root.
+**The image.** `--image` wins. Without it the project's [container image](configuration.md#run-proofs-and-checks-in-a-container) is used. It needs bash, git, `su`, `timeout` and the usual tools such as `cp`, `rm`, `find`, `chown` and `stat`, in system folders such as `/usr/bin`, and what your tests need. What the image has in `/app` is removed, so packages that it keeps there are gone. The set-up command runs while the image is built: `container.setup` if the project has one, else `setup`. A server that it starts is gone when the agent starts.
 
-**How a task is graded.** In a container of its own, so the agent cannot change the tools that grade it. Only `/app` goes there. There, git folders of the agent are removed unread. Three checks of the swarm come first, in the order of the exam. Each gives 0, and the output names the files:
+**How a task is graded.** In a container of its own, so the agent cannot change the tools that grade it. `/app` is copied there. Harbor also copies what the agent left in `/logs/artifacts`, which the test does not read. Git folders of the agent are removed unread, and no `.gitattributes` converts a file. Three checks of the swarm come first, in the order of the exam. Each gives 0, and the output names the files:
 
 1. a change outside the item's `area` and `also_allowed`
 2. a deleted or renamed test, which is any file with `test` or `spec` in its path
 3. a change to a `protected` file
 
-The agent need not commit, unlike a bot in the exam. Files that the ignore rules of the start name do not count, and are not carried over, so what the agent installed in them is not used either. Then the hidden files are laid over, and `grade.sh` decides.
+The agent need not commit, unlike a bot in the exam. New files that the ignore rules of the start name are not carried over, so what the agent installed in them is not used either. The same holds for a new folder whose own `.gitignore` holds `*` and no `!`, as tools make for their caches. The output names the dropped files that lie in the area.
+
+Then the hidden files are laid over, and `grade.sh` decides. It runs as a user without rights (id 54321), so the agent's code that it runs cannot write the reward. `/app` and `/root` are handed to that user, and `HOME` stays `/root`. A `grade.sh` that writes into system folders, such as a `pip install` into the system's Python, fails there, and the oracle shows it. After it, every process of that user is ended. It gets `grade_minutes`. Then it gets 0, and Harbor waits 5 minutes longer than that for the whole test.
 
 **What does not carry over:**
 
 - The cheat check. Nothing reads what the agent ran, and `forbid` does nothing. The network is open, as Harbor leaves it, so that an agent can reach its model. An agent can reach anything else too, such as a public copy of your repo with the fix in it.
+- Out of time is not a fail. Harbor grades an agent that ran out of time, so finished work can get 1. The exam fails it.
 - The weekly limit of 60 runs.
 - The card's extras: project memory, lessons and the notes on small faults. The agent gets the goal, the proof, the area, the `protected` paths, that tests stay, the decisions in `notes` and `rules.md`.
-- Empty folders, and links that lead out of `/app`.
+- Empty folders, links that lead out of `/app`, and links with an absolute path, also one to `/app`. The agent is told to make links relative.
 
-**Limits.** The hidden tests run the agent's code, so code that is written to cheat a test runner can fake a pass. A set-up that writes a different file each time, outside what git ignores, fails every run: the oracle shows it. Only tried with Docker on Linux.
+**Limits.** The hidden tests run the agent's code, so code that is written to cheat a test runner can fake a pass. The user without rights is no wall against an image in which any user can become root, such as with `sudo` without a password for everyone. A set-up that writes a different file each time, outside what git ignores, fails every run: the oracle shows it. Only tried with Docker on Linux, with Harbor run by root.

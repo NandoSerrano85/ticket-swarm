@@ -100,4 +100,4 @@ There are no published results for this project. Nothing here claims it beats a 
 35. [thread_cpu_throttler.cc](https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/platform/scheduler/common/thread_cpu_throttler.cc), the Chromium source, read on 29 December 2026. A second thread interrupts the slowed thread every 200 microseconds, and the slowed thread then waits in a busy loop.
 36. Goran Petrović, Marko Ivanković, Gordon Fraser and René Just, [Practical Mutation Testing at Scale](https://arxiv.org/abs/2102.11378), arXiv:2102.11378v2, 26 February 2021. Only the abstract was read.
 37. Goran Petrović, Marko Ivanković, Gordon Fraser and René Just, [Does mutation testing improve testing practices?](https://arxiv.org/abs/2103.07189), arXiv:2103.07189v1, 12 March 2021. Only the abstract was read.
-38. [harbor 0.32.0](https://pypi.org/project/harbor/0.32.0/), the Harbor package on PyPI. The task format was read from its source.
+38. [harbor 0.32.0](https://pypi.org/project/harbor/0.32.0/), the Harbor package on PyPI. The task format and what its usage data holds were read from its source.

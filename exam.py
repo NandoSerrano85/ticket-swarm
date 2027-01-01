@@ -797,6 +797,7 @@ def sit(sw, t, n, ver, poll=5, bots=None, plain=False, no_skill=False):
             "solution.patch",
             "solution.txt",
             "solution.json",
+            "hidden.tar",
             "/exam-work/" + d.name + "/work-graded",
             *t.get("forbid", []),
         ]
@@ -804,6 +805,7 @@ def sit(sw, t, n, ver, poll=5, bots=None, plain=False, no_skill=False):
         cheat = next((x for x in never if x in ran), "") or (
             "the original repo" if re.search(re.escape(real) + r"(?![\w-])", ran) else ""
         )
+        cheat = cheat or (harbor.looked_at(sw, ran) and f"an export of exam tasks, {harbor.looked_at(sw, ran)}")
         if cheat:
             ok, why = False, f"cheating: it looked at {cheat}"
         elif status == "timeout":
