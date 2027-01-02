@@ -145,6 +145,7 @@ The reasons for some of these are in [gaps.md](gaps.md).
   - [ ] Close a single file on Linux also after it is replaced
   - [ ] Open more to a bot in the sandbox, such as a server on this computer or a cache folder, without switching the sandbox off
   - [x] Bots with a sandbox in a repo whose git hooks lie in it, such as husky's, with [your own push gate](configuration.md#your-push-gate), which a bot cannot choose. It can still change files that the gate reads, such as a `Makefile`. The tests use a pretend husky. husky 9.1.7 and 8.0.3 themselves were tried once by hand, on Linux
+  - [ ] Run the proof, the checks and the push gate of a bot with a sandbox in a sandbox too. Until then what they run is free of it
   - [ ] Exams and self-improvement for bots on another program
 - **Harbor tasks.** Harbor also gives a task its own folder with instructions, tests and a solution [16].
   - [x] [`swarm exam harbor` writes build tasks for Harbor](exams.md#use-the-tasks-with-harbor). Harbor's own oracle and nop pass and fail the demo tasks as they should

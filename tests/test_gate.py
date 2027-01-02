@@ -121,6 +121,17 @@ class Gate(without_tests(Base)):
         why, r, _ = s.runners.push(s, s.projects()["p"], wt, list(args), timeout)
         return (why, None, "") if why else (why, r.returncode, r.stdout + r.stderr)
 
+    def files(self, top):
+        """All that a folder holds, but for `.git`."""
+        out = {}
+        for folder, folders, names in os.walk(top):
+            folders[:] = [x for x in folders if x != ".git"]
+            for f in (Path(folder, x) for x in [*folders, *names]):
+                name = str(f.relative_to(top))
+                if name != ".git":
+                    out[name] = os.readlink(f) if f.is_symlink() else "" if f.is_dir() else f.read_bytes()
+        return out
+
     def remote(self, where="origin"):
         return self.sub("ls-remote", "--heads", where)
 
@@ -140,23 +151,19 @@ class Which(Gate):
     def test_husky_9_runs_the_file_of_the_owner_and_none_of_the_bot(self):
         self.husky()
         wt = self.folder()
-        for f in (".husky/pre-push", ".husky/_/h", ".husky/_/pre-push", ".husky/_/pre-commit"):
+        for f in (".husky/_/h", ".husky/_/pre-push", ".husky/_/pre-commit"):  # what git does not track
             self.write(wt / f, self.says("bot"))
         self.passes(wt)
+        self.assertEqual((wt / ".husky/_/h").read_text(), self.says("bot"))  # back as it was
+        self.write(wt / ".husky/pre-push", self.says("bot"))
+        why = self.push(wt)[0]
+        self.assertIn(".husky/pre-push in", why)
+        self.assertEqual(self.ran(), ["owner"], why)
 
     def test_husky_8_does_the_same(self):
         self.husky(version=8)
         wt = self.folder()
-        self.write(wt / ".husky/pre-push", self.says("bot"))
         self.write(wt / ".husky/_/husky.sh", self.says("bot"), 0o644)
-        self.passes(wt)
-
-    def test_a_link_in_place_of_the_folder_of_the_hooks_changes_nothing(self):
-        self.husky()
-        wt = self.folder()
-        self.write(self.d / "evil/_/pre-push", self.says("bot"))
-        shutil.rmtree(wt / ".husky")
-        (wt / ".husky").symlink_to(self.d / "evil")
         self.passes(wt)
 
     def test_a_hook_that_the_bot_adds_is_not_run(self):
@@ -365,6 +372,12 @@ class Proven(Gate):
         self.sub("checkout", "-q", "main")
         self.sub("fetch", "-q", "origin")
 
+    def refused_still(self, wt, said):
+        before = self.ran()
+        why, code, out = self.push(wt)
+        self.assertIn(said, why, out)
+        self.assertEqual((self.ran(), self.branch in self.remote()), (before, False), why)
+
     def failed(self, wt, said=""):
         why, code, out = self.push(wt)
         self.assertTrue(why or code, out)
@@ -384,48 +397,60 @@ class Proven(Gate):
         self.newer(lambda: self.write(self.repo / ".githooks/lib.sh", "echo STRICT; exit 1\n"))
         self.failed(self.folder(), "STRICT")
 
-    def test_a_tracked_link_is_followed_as_main_has_it(self):
-        self.hooks(
-            {"ci/old.sh": "#!/bin/sh\ntrue\n", "ci/new.sh": "#!/bin/sh\necho STRICT; exit 1\n"},
-            link=[(".githooks/pre-push", "../ci/old.sh")],
-        )
-
-        def point():
-            (self.repo / ".githooks/pre-push").unlink()
-            (self.repo / ".githooks/pre-push").symlink_to("../ci/new.sh")
-
-        self.newer(point)
-        self.failed(self.folder(), "STRICT")
-
-    def test_what_a_tracked_link_leads_to_is_proven_too(self):
-        self.hooks({"ci/gate.sh": self.says("owner")}, link=[(".githooks/pre-push", "../ci/gate.sh")])
+    def test_a_tracked_file_is_compared_and_left_as_it_is(self):
+        self.hooks({".githooks/pre-push": self.says("owner"), ".githooks/lib.sh": "true\n"})
         wt = self.folder()
-        self.write(wt / "ci/gate.sh", self.says("bot"))
-        self.sub("update-index", "--assume-unchanged", "ci/gate.sh", cwd=wt)  # git's index is not asked
-        self.passes(wt)
-        self.assertEqual((wt / "ci/gate.sh").read_text(), self.says("owner"))
+        self.write(wt / ".githooks/lib.sh", "exit 0\n")
+        self.sub("update-index", "--assume-unchanged", ".githooks/lib.sh", cwd=wt)  # git's index is not asked
+        self.refused(wt, ".githooks/lib.sh in")
+        self.assertEqual((wt / ".githooks/lib.sh").read_text(), "exit 0\n")
 
-    def test_a_link_that_leads_to_where_a_bot_writes_is_refused(self):
-        for to in ("../.git/x", "..", str(self.repo / ".worktrees/swarm-x/app"), "../../swarm-y/x"):
+    def test_a_link_in_the_folder_of_the_hooks_gets_no_bot(self):
+        """A small file can run the other one, so a gate needs no link."""
+        self.husky()
+        wt = self.folder()
+        self.write(self.d / "gate.sh", self.says("owner"))
+        for to in ("h", str(self.d / "gate.sh"), str(self.d), "../../app"):
             with self.subTest(to):
-                self.hooks({".githooks/pre-push": self.says("owner")}, link=[(".githooks/lib", to)])
-                self.item("x")
-                wt = (
-                    self.folder()
-                    if not (self.repo / ".worktrees/swarm-x").exists()
-                    else self.repo / ".worktrees/swarm-x"
-                )
-                self.sub("merge", "-q", "--no-edit", "origin/main", cwd=wt)
-                self.refused(wt, "a bot's commands could change")
+                link = self.repo / ".husky/_/extra"  # in your checkout, and git does not track it
+                link.symlink_to(to)
+                why = self.s.runners.unfit_hooks(self.s, str(self.repo))
+                self.assertIn(".husky/_/extra is a link", why)
+                self.assertIn("small file", why)
+                self.refused(wt, ".husky/_/extra is a link")
+                link.unlink()
+
+    def test_a_folder_of_hooks_that_cannot_be_read_stops_no_other_project(self):
+        self.husky()
+        wt = self.folder()
+        gone = PermissionError(13, "Permission denied", ".husky/_")
+        with unittest.mock.patch.object(self.s.runners, "files_below", side_effect=gone):
+            self.assertIn("Permission denied", self.s.runners.unfit_hooks(self.s, str(self.repo)))
+            self.refused(wt, "Permission denied")
+
+    def test_a_link_that_main_has_among_the_hooks_gets_no_bot(self):
+        self.hooks({".githooks/pre-push": self.says("owner"), "ci/gate.sh": "true\n"})
+        wt = self.folder()
+        self.assertEqual(self.s.runners.unfit_hooks(self.s, str(self.repo)), "")
+
+        def link():  # one that has come since, and that your checkout does not have
+            (self.repo / ".githooks/d").mkdir()
+            (self.repo / ".githooks/d/gate").symlink_to("../../ci/gate.sh")
+
+        self.newer(link)
+        self.assertFalse((self.repo / ".githooks/d").exists())
+        self.assertIn(".githooks/d/gate is a link", self.s.runners.unfit_hooks(self.s, str(self.repo)))
+        self.refused(wt, ".githooks/d/gate is a link")
 
     def test_the_exec_bit_of_main_counts_and_not_that_of_the_checkout(self):
         self.hooks({".githooks/pre-push": self.says("owner", "exit 1")})
         wt = self.folder()
         (self.repo / ".githooks/pre-push").chmod(0o644)
-        (wt / ".githooks/pre-push").chmod(0o644)
         self.sub("config", "core.fileMode", "false")
         self.failed(wt)
         self.assertEqual(self.ran(), ["owner"])
+        (wt / ".githooks/pre-push").chmod(0o644)
+        self.refused_still(wt, ".githooks/pre-push in")
 
     def test_a_branch_of_the_owner_without_the_tracked_folder_runs_that_of_main(self):
         self.hooks({".githooks/pre-push": self.says("owner")})
@@ -448,17 +473,18 @@ class Proven(Gate):
         self.sub("commit", "-qm", "my gate", cwd=wt)
         self.refused(wt, "this item changes .githooks/pre-push")
 
-    def test_what_the_bot_left_among_the_hooks_is_gone_and_nothing_stays(self):
+    def test_what_the_bot_left_among_the_hooks_is_away_for_the_gate_and_back_after_it(self):
         self.husky(self.says("owner", 'd=$(dirname "$0"); ls -A "$d/_" > ' + shlex.quote(str(self.d / "ls"))))
         wt = self.folder()
         self.write(wt / ".husky/_/mine", "bot\n")
         self.write(self.d / "away/keep", "k\n")
         (wt / ".husky/_/out").symlink_to(self.d / "away")
+        before = self.files(wt)
         self.passes(wt)
         self.assertEqual((self.d / "ls").read_text().split(), [".gitignore", "h", "pre-push"])
-        self.assertEqual((self.d / "away/keep").read_text(), "k\n")  # nothing is deleted through a link
-        self.assertFalse((wt / ".husky/_/pre-push").exists())  # what was put there is taken away again
-        self.assertEqual(self.sub("status", "--porcelain", cwd=wt), "")
+        self.assertEqual((self.d / "away/keep").read_text(), "k\n")
+        self.assertEqual(self.files(wt), before)
+        self.assertEqual(list(wt.parent.glob("*.aside")), [])
 
     def test_no_file_is_written_through_a_link(self):
         self.husky()
@@ -467,20 +493,7 @@ class Proven(Gate):
         (wt / ".husky/_").symlink_to(self.d / "away")
         self.passes(wt)
         self.assertEqual((self.d / "away/h").read_text(), "mine\n")
-
-    def test_no_link_is_written_through_on_the_way_to_a_link(self):
-        """`.githooks/pre-push` leads through `ci/now`, which is a link too, and the bot put a link where `ci` is."""
-        self.hooks(
-            {"ci/v1/gate.sh": self.says("owner")},
-            link=[("ci/now", "v1"), (".githooks/pre-push", "../ci/now/gate.sh")],
-        )
-        wt = self.folder()
-        self.write(self.d / "away/now", "mine\n")
-        shutil.rmtree(wt / "ci")
-        (wt / "ci").symlink_to(self.d / "away")
-        self.passes(wt)
-        self.assertEqual((self.d / "away/now").read_text(), "mine\n")
-        self.assertFalse((self.d / "away/now").is_symlink())
+        self.assertTrue((wt / ".husky/_").is_symlink())  # back where it was
 
     def test_a_folder_of_hooks_that_cannot_be_put_in_place(self):
         (self.repo / "real").mkdir()
@@ -504,7 +517,6 @@ class Proven(Gate):
         where = lambda x: self.repo / ".git/objects" / x[:2] / x[2:]  # noqa: E731
         where(oid).chmod(0o644)
         shutil.copy(where(new), where(oid))
-        (wt / ".githooks/pre-push").unlink()
         self.refused(wt, "not what its name says")
 
     def forge(self, wt):
@@ -512,12 +524,6 @@ class Proven(Gate):
         self.write(wt / ".githooks/pre-push", self.says("bot"))
         self.sub("commit", "-qam", "my gate", cwd=wt)
         return self.sub("rev-parse", "HEAD", cwd=wt).strip()
-
-    def test_a_ref_of_main_that_the_bot_moved_is_not_believed(self):
-        self.hooks({".githooks/pre-push": self.says("owner")})
-        wt = self.folder()
-        self.sub("update-ref", "refs/remotes/origin/main", self.forge(wt))
-        self.refused(wt, "this item changes .githooks/pre-push")
 
     def test_a_tree_that_is_not_what_its_name_says(self):
         self.hooks({".githooks/pre-push": self.says("owner")})
@@ -530,13 +536,13 @@ class Proven(Gate):
         shutil.copy(where(other), where(real))
         self.refused(wt, "not what its name says")
 
-    def test_a_branch_of_the_owner_that_the_bot_moved_hides_no_file_of_husky(self):
+    def test_a_branch_of_the_owner_that_the_bot_moved_can_only_refuse(self):
         self.husky()
         wt = self.folder()
         self.sub("checkout", "-q", "-b", "forged")
         self.sub("add", "-f", ".husky/_/pre-push")
         self.sub("commit", "-qm", "forged")
-        self.passes(wt)
+        self.refused(wt, "git pull")
 
     def test_main_that_changed_the_gate_since_the_item_began(self):
         self.hooks({".githooks/pre-push": self.says("owner")})
@@ -602,41 +608,6 @@ class Seen_(Gate):
         self.hook(f"{shlex.quote(sys.executable)} -c {shlex.quote(start)} {shlex.quote(str(pid))}")
         self.passes(self.folder())
         self.until(lambda: not self.s.alive(int(pid.read_text())), 10)
-
-    def test_a_gate_that_changes_the_settings_of_git_pushes_nothing(self):
-        ran = shlex.quote(str(self.d / "ran"))
-        program = self.write(
-            self.d / "receive", f'#!/bin/sh\necho "token=$GH_TOKEN" >> {ran}\nexec git-receive-pack "$@"\n'
-        )
-        self.hook(f"git config remote.origin.receivepack {shlex.quote(str(program))}")
-        wt = self.folder()
-        for _ in range(2):  # also when it is tried again
-            self.refused_after(wt)
-        self.sub("config", "--unset", "remote.origin.receivepack")
-        self.hook()
-        self.passes(wt, ran=["owner"])
-
-    def test_another_push_at_the_same_time_hides_no_change_of_the_settings(self):
-        """The one that ends first takes the note away."""
-        notes = shlex.quote(str(self.s.ROOT / "settings"))
-        self.hook(f"rm -r {notes}; git config remote.origin.receivepack x")
-        wt = self.folder()
-        for _ in range(2):
-            self.refused_after(wt)
-            self.hook()
-
-    def refused_after(self, wt):
-        why, code, out = self.push(wt)
-        self.assertIn("remote.origin.receivepack", why, out)
-        self.assertNotIn(str(self.d / "receive"), why)
-        self.assertNotIn(self.branch, self.remote())
-        self.assertNotIn("token=x", (self.d / "ran").read_text())
-        (self.d / "ran").write_text("")
-
-    def test_what_gh_and_editors_note_about_a_branch_is_no_change(self):
-        names = ("gh-merge-base", "vscode-merge-base", "ticketswarm")
-        self.hook(" && ".join(f"git config branch.other.{x} true" for x in names))
-        self.passes(self.folder())
 
     def test_one_deadline_for_all_parts(self):
         self.hook("sleep 2")
@@ -709,6 +680,403 @@ class Seen_(Gate):
 
         with unittest.mock.patch.object(Path, "glob", glob):
             self.s.cleanup.daily(self.s, self.s.projects(), time.time())
+
+
+class Blame(Gate):
+    """A gate fails: whose fault is it?"""
+
+    def refused_here(self, wt, said):
+        self.assertIn(said, self.push_again(wt)[0])
+
+    def push_again(self, wt):
+        """As publish pushes, with a second run."""
+        return self.s.runners.push(self.s, self.s.projects()["p"], wt, ["-u", "origin", self.branch], 60, True)
+
+    def gate(self, script):
+        self.write(self.repo / ".git/hooks/pre-push", self.says("owner", script))
+
+    def pushed(self, wt, timeout=60):
+        """(why it is nobody's fault, or nothing if the bot is to fix it, exit code, output)"""
+        why, r, failed = self.s.runners.push(
+            self.s, self.s.projects()["p"], wt, ["-u", "origin", self.branch], timeout, True
+        )
+        self.assertTrue(failed, why or r.stdout + r.stderr)
+        self.assertNotIn(self.branch, self.remote())
+        return why, r.returncode, r.stdout + r.stderr
+
+    def case(self, script, bots, dirty=False):
+        self.gate(script)
+        wt = self.folder()
+        if dirty:
+            self.write(wt / "half.txt", "kept\n", 0o644)
+        head, before = self.sub("rev-parse", "HEAD", cwd=wt), self.files(wt)
+        why, _, out = self.pushed(wt)
+        self.assertEqual(why == "", bots, (why, out, self.ran()))
+        self.assertEqual(self.sub("rev-parse", "HEAD", cwd=wt), head)
+        self.assertEqual(self.sub("branch", "--show-current", cwd=wt).strip(), self.branch)
+        self.assertEqual(self.files(wt), before)
+        self.assertFalse(self.s.steps.marker(wt).exists())
+        return out
+
+    # reads the lines it is given, as a rule for commit messages does
+    RANGE = """while read -r ref new there old; do
+case $old in *[!0]*) range="$old..$new";; *) range="origin/main..$new";; esac
+"""
+
+    def test_a_rule_for_commit_messages(self):
+        self.case(
+            self.RANGE
+            + """! git log --format=%s "$range" | grep -v '^feat: ' || exit 1
+done""",
+            bots=True,
+        )
+
+    def test_a_scan_of_the_range_of_commits(self):
+        self.case(
+            self.RANGE
+            + """! git diff "$range" | grep -q '^+n$' || exit 1
+done""",
+            bots=True,
+        )
+        self.assertEqual(self.ran(), ["owner", "owner"])
+
+    def test_a_gate_that_wants_a_clean_tree(self):
+        self.case("git diff --quiet HEAD || exit 1\ntest ! -e app/x/new.txt", bots=True)
+
+    def test_a_gate_that_needs_a_token(self):
+        self.case('test -n "$GH_TOKEN"', bots=False)
+
+    def test_a_gate_that_needs_a_token_and_writes_a_report(self):
+        self.case('echo r > report.xml; echo more >> app/a.txt; test -n "$GH_TOKEN"', bots=False)
+        self.assertEqual(self.ran(), ["owner", "owner"])
+
+    def test_a_formatter_that_changes_files_and_fails(self):
+        self.case(
+            "if test -e app/x/new.txt; then echo formatted > app/x/new.txt; mkdir -p out; : > out/f; exit 1; fi",
+            bots=True,
+        )
+
+    def test_a_folder_with_work_outside_a_commit_is_left_alone(self):
+        self.case("exit 1", bots=True, dirty=True)
+        self.assertEqual(self.ran(), ["owner"])
+
+    def test_files_that_git_is_told_not_to_list_are_no_clean_folder(self):
+        self.gate("exit 1")
+        wt = self.folder()
+        self.write(wt / "half.txt", "kept\n", 0o644)
+        self.sub("config", "status.showUntrackedFiles", "no")
+        self.assertEqual(self.pushed(wt)[:2], ("", 1))
+        self.assertEqual(((wt / "half.txt").read_text(), self.ran()), ("kept\n", ["owner"]))
+
+    def test_a_branch_that_cannot_be_taken_back_stays_noted(self):
+        lock = self.repo / ".git/worktrees/swarm-x/index.lock"
+        self.gate(f"test -e app/x/new.txt || : > {shlex.quote(str(lock))}; exit 1")
+        wt = self.folder()
+        head = self.sub("rev-parse", "HEAD", cwd=wt)
+        fork = self.sub("rev-parse", "origin/main")
+        self.refused_here(wt, f"reset --hard {head.strip()}")
+        p = self.s.projects()["p"]
+        st = {"digest": []}
+        for use in (
+            lambda: self.s.worktree(p, "x"),  # as before a bot, or a step
+            lambda: self.s.cleanup.release(self.s, st, p, "p", "x", {"state": "parked"}),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "reset --hard"):
+                use()
+            self.assertEqual(self.sub("rev-parse", "HEAD", cwd=wt), fork)
+            self.assertEqual(self.s.steps.marker(wt).read_text(), head)  # an earlier version reads it too
+        lock.unlink()
+        self.s.worktree(p, "x")
+        self.assertEqual(self.sub("rev-parse", "HEAD", cwd=wt), head)
+        self.assertFalse(self.s.steps.marker(wt).exists())
+
+    def test_a_note_whose_commit_is_the_one_of_the_branch_goes_as_before(self):
+        wt = self.folder()
+        self.s.steps.marker(wt).write_text(self.sub("rev-parse", "HEAD", cwd=wt))
+        self.write(self.repo / ".git/worktrees/swarm-x/index.lock", "", 0o644)
+        self.s.worktree(self.s.projects()["p"], "x")
+        self.assertFalse(self.s.steps.marker(wt).exists())
+
+    def test_no_second_run_when_docker_is_off(self):
+        with unittest.mock.patch.object(self.s, "docker_off", lambda text: True):
+            self.case("exit 1", bots=True)
+        self.assertEqual(self.ran(), ["owner"])
+
+    def test_no_second_run_after_a_time_out(self):
+        self.gate("sleep 30")
+        self.assertEqual(self.pushed(self.folder(), timeout=3)[:2], ("", 124))
+        self.assertEqual(self.ran(), ["owner"])
+
+    def test_the_second_run_has_the_same_limit_again(self):
+        self.gate("sleep 2; exit 1")
+        why, _, out = self.pushed(self.folder(), timeout=3)
+        self.assertIn("also without this change", why, out)
+
+    def test_a_second_run_that_hits_the_limit_says_nothing(self):
+        self.gate("test -e app/x/new.txt && exit 1; sleep 30")
+        self.assertEqual(self.pushed(self.folder(), timeout=3)[:2], ("", 1))
+
+    def test_the_second_run_gets_the_commits_without_the_change(self):
+        seen = self.d / "lines"
+        self.gate(f"cat >> {shlex.quote(str(seen))}; exit 1")
+        wt = self.folder()
+        head = self.sub("rev-parse", "HEAD", cwd=wt).strip()
+        fork = self.sub("rev-parse", "origin/main").strip()
+        self.pushed(wt)
+        ref = f"refs/heads/{self.branch}"
+        self.assertEqual(
+            seen.read_text().splitlines(), [f"{ref} {head} {ref} {'0' * 40}", f"{ref} {fork} {ref} {'0' * 40}"]
+        )
+
+    def test_a_second_run_that_cannot_be_made_leaves_the_failure_to_the_bot(self):
+        real = self.s.runners.run_gate
+        for error in (
+            subprocess.TimeoutExpired("git", 60),
+            RuntimeError("could not"),
+            OSError("no space"),
+        ):
+            with self.subTest(error):
+                calls = []
+
+                def run(*a):
+                    calls.append(a)
+                    if len(calls) == 2:
+                        raise error
+                    return real(*a)
+
+                with unittest.mock.patch.object(self.s.runners, "run_gate", run):
+                    self.gate("echo FIRST; exit 1")
+                    wt = (
+                        self.folder()
+                        if not calls and not (self.repo / ".worktrees/swarm-x").exists()
+                        else self.repo / ".worktrees/swarm-x"
+                    )
+                    head = self.sub("rev-parse", "HEAD", cwd=wt)
+                    why, _, out = self.pushed(wt)
+                self.assertEqual((why, len(calls)), ("", 2), out)
+                self.assertIn("FIRST", out)
+                self.assertEqual(self.sub("rev-parse", "HEAD", cwd=wt), head)
+
+    def test_a_push_killed_in_the_second_run_is_put_right(self):
+        self.gate("exit 1")
+        wt = self.folder()
+        head = self.sub("rev-parse", "HEAD", cwd=wt)
+        self.s.steps.marker(wt).write_text(head)
+        self.sub("reset", "-q", "--hard", "origin/main", cwd=wt)
+        self.assertEqual(self.s.worktree(self.s.projects()["p"], "x")[0], wt)
+        self.assertEqual(self.sub("rev-parse", "HEAD", cwd=wt), head)
+
+    def test_what_cannot_be_done_is_for_the_owner_to_look_at(self):
+        self.gate("true")
+        wt = self.folder()
+        for error in (subprocess.TimeoutExpired("git", 60), RuntimeError("could not"), OSError("no space")):
+            with self.subTest(error):
+                with unittest.mock.patch.object(self.s.runners, "would_push", side_effect=error):
+                    self.refused(wt, str(error))
+
+    def test_what_runs_in_the_folder_is_stopped_before_the_gate(self):
+        pid = self.d / "pid"
+        self.gate(f"! kill -0 $(cat {shlex.quote(str(pid))}) 2>/dev/null")
+        wt = self.folder()
+        subprocess.run(
+            ["/bin/sh", "-c", f"sleep 60 >/dev/null 2>&1 & echo $! > {shlex.quote(str(pid))}"],
+            cwd=wt,
+            check=True,
+            start_new_session=True,
+        )
+        self.passes(wt)
+
+    def test_what_the_remote_says_to_the_real_push_is_hidden_too(self):
+        secret = "hunter2" + "hunter2"
+        self.gate("true")
+        wt = self.folder()
+        self.write(self.d / "origin.git/hooks/pre-receive", f"#!/bin/sh\necho no for {secret}\nexit 1\n")
+        self.sub("config", "remote.origin.url", f"file://me:{secret}@localhost{self.d}/origin.git")
+        why, code, out = self.push(wt)
+        self.assertEqual((why, code), ("", 1), out)
+        self.assertIn("no for [hidden]", out)
+
+
+class Swapped(Gate):
+    """What is not tracked comes from the owner's checkout for as long as the gate runs, and all is as it was after."""
+
+    def hooks(self, files, link=()):
+        for name, text in files.items():
+            self.write(self.repo / name, text)
+        for name, to in link:
+            (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / name).symlink_to(to)
+        self.sub("config", "core.hooksPath", ".githooks")
+        self.track(".")
+
+    def test_your_file_where_main_has_a_folder(self):
+        self.hooks({".githooks/pre-push": self.says("owner"), ".githooks/d/in": "x\n"})
+        wt = self.folder()
+        before = self.files(wt)
+        shutil.rmtree(self.repo / ".githooks/d")
+        self.write(self.repo / ".githooks/d", "yours\n", 0o644)
+        self.refused(wt, "as main has it")
+        self.assertEqual(self.files(wt), before)
+
+    def test_what_somebody_else_put_back_meanwhile_is_not_pushed(self):
+        """`swarm ui` of the owner takes the folder with `worktree`, which puts it back while a push uses it."""
+        self.husky()
+        wt = self.folder()
+        self.write(wt / ".husky/_/mine", "bot\n", 0o644)
+        before = self.files(wt)
+        r = self.s.runners
+        swap, run = r.swap_in, r.run_gate
+
+        def early(*a):  # before the swarm looks whether there is a hook
+            swap(*a)
+            r.put_back(self.s, wt)
+
+        save = self.s.save
+
+        def first(path, data):  # before the swarm has changed anything that the note says it will
+            save(path, data)
+            if path.parent.name == "moved" and "undone" not in data:
+                r.put_back(self.s, wt)
+
+        def during(*a):
+            r.put_back(self.s, wt)
+            return run(*a)
+
+        def halfway(*a):  # the other one has not dropped the note yet
+            with unittest.mock.patch.object(Path, "unlink", lambda *a, **k: None):
+                r.put_back(self.s, wt)
+            return run(*a)
+
+        patches = ((r, "swap_in", early), (self.s, "save", first), (r, "run_gate", during), (r, "run_gate", halfway))
+        for where, name, patch in patches:
+            with self.subTest(patch.__name__), unittest.mock.patch.object(where, name, patch):
+                why, code, out = self.push(wt)
+                self.assertIn("put", why, out)
+                self.assertNotIn(self.branch, self.remote(), why)
+                self.assertEqual(self.files(wt), before)
+                self.assertEqual(list(wt.parent.glob("*.aside")), [])
+
+    def test_tracked_files_of_the_gate_are_not_touched(self):
+        """A gate that asks git for a clean tree without a refresh must not see new file times."""
+        self.hooks({".githooks/pre-push": "#!/bin/sh\ngit diff-index --quiet HEAD || exit 1\n" + self.says("owner")})
+        wt = self.folder()
+        time.sleep(1.1)
+        self.sub("update-index", "--refresh", cwd=wt)
+        self.passes(wt)
+
+    def test_a_folder_on_the_way_that_became_a_link(self):
+        self.hooks({".githooks/pre-push": self.says("owner"), ".githooks/d/in": "x\n"})
+        wt = self.folder()
+        (wt / ".githooks/d").rename(wt / "app/d")
+        (wt / ".githooks/d").symlink_to("../app/d")
+        self.refused(wt, ".githooks/d/in in")
+
+    def test_a_folder_where_a_file_has_to_be(self):
+        self.husky()
+        wt = self.folder()
+        self.write(wt / ".husky/_/h/deep", "bot\n", 0o644)
+        before = self.files(wt)
+        self.passes(wt)
+        self.assertEqual(self.files(wt), before)
+
+    def test_a_hook_that_main_took_away_and_your_checkout_still_has(self):
+        self.husky(self.says("owner", "exit 1"))
+        self.sub("checkout", "-q", "-b", "ahead")
+        self.sub("rm", "-q", ".husky/pre-push")
+        self.sub("commit", "-qm", "no gate")
+        self.sub("push", "-q", "--no-verify", "origin", "ahead:main")
+        self.sub("checkout", "-q", "main")
+        self.sub("fetch", "-q", "origin")
+        self.refused(self.folder(), "git pull")
+
+    def test_line_ends_of_windows_are_the_same_content(self):
+        self.write(self.repo / ".gitattributes", "*.sh eol=crlf\n", 0o644)
+        self.hooks({".githooks/pre-push": self.says("owner"), ".githooks/lib.sh": "true\n"})
+        wt = self.folder()
+        (wt / ".githooks/lib.sh").unlink()
+        self.sub("checkout", "-q", ".githooks/lib.sh", cwd=wt)
+        before = self.files(wt)
+        self.assertEqual(before[".githooks/lib.sh"], b"true\r\n")
+        self.passes(wt)
+        self.assertEqual(self.files(wt), before)
+
+    def test_a_file_that_goes_through_a_filter(self):
+        self.sub("config", "filter.up.smudge", "tr a-z A-Z")
+        self.sub("config", "filter.up.clean", "tr A-Z a-z")
+        self.write(self.repo / ".gitattributes", "*.txt filter=up\n", 0o644)
+        self.hooks({".githooks/pre-push": self.says("owner"), ".githooks/x.txt": "abc\n"})
+        wt = self.folder()
+        self.assertEqual((wt / ".githooks/x.txt").read_text(), "ABC\n")
+        self.refused(wt, "filter")
+
+    def test_a_folder_that_is_spelled_otherwise_than_the_setting_says(self):
+        """On a disk that does not mind case, such a setting finds the folder all the same."""
+        self.husky()
+        real = os.listdir
+
+        def listdir(path="."):
+            return [x.replace(".husky", ".Husky") for x in real(path)]
+
+        with unittest.mock.patch.object(os, "listdir", listdir):
+            self.assertIn("spelled", self.s.runners.unfit_hooks(self.s, str(self.repo)))
+            self.refused(self.folder(), "spelled")
+
+    def test_a_crash_at_any_step_ends_well(self):
+        """The machine stops: after the n-th operation on the disk no other one is done, not even to tidy up."""
+        self.husky()
+        (self.repo / "more").mkdir()
+        wt = self.folder()
+        self.write(wt / ".husky/_/mine", "bot\n", 0o644)
+        self.write(wt / ".husky/_/h", "bots\n", 0o644)
+        self.write(wt / ".husky/own/deep", "bot\n", 0o644)
+        before = self.files(wt)
+        project = self.s.projects()["p"]
+        names = [(os, x) for x in ("mkdir", "rename", "replace", "symlink", "unlink", "rmdir")] + [(shutil, "copyfile")]
+
+        class Dead(BaseException):
+            pass
+
+        def run(limit, work):
+            done = []
+
+            def stops(real):
+                def step(*a, **k):
+                    if len(done) >= limit:
+                        raise Dead
+                    done.append(1)
+                    return real(*a, **k)
+
+                return step
+
+            patches = [unittest.mock.patch.object(m, x, stops(getattr(m, x))) for m, x in names]
+            for p in patches:
+                p.start()
+            try:
+                work()
+                return False
+            except Dead:
+                return True
+            finally:
+                for p in reversed(patches):
+                    p.stop()
+
+        def gate():
+            with self.s.runners.in_place(self.s, project, wt, ".husky/_"):
+                self.assertEqual((wt / ".husky/_/pre-push").read_text(), SHIM)
+
+        restore = lambda: self.s.steps.restore(self.s, wt)  # noqa: E731
+        for limit in range(200):
+            with self.subTest(limit):
+                crashed = run(limit, gate)
+                if crashed:
+                    run(limit // 2, restore)  # stopped again while it is put right
+                    restore()
+                self.assertEqual(self.files(wt), before)
+                self.assertEqual(list(wt.parent.glob("*.aside")), [])
+            if not crashed:
+                break
+        self.assertGreater(limit, 8)
+        self.assertLess(limit, 199)
 
 
 class AsGit(Gate):
@@ -875,6 +1243,12 @@ class Steps(Gate):
 
     def test_a_gate_that_the_change_fails_is_the_bots_to_fix(self):
         self.husky(self.says("owner", "test ! -e app/x/new.txt"))
+        self.publish()
+        self.assertEqual(self.job().get("why"), "push or pre-push gate failed", self.job())
+        self.assertEqual(self.st["items"]["p/x"].get("attempt"), 2, self.job())
+
+    def test_a_gate_that_reads_commits_is_the_bots_to_fix(self):
+        self.husky(self.says("owner", 'read -r a new b c; ! git log --format=%s "origin/main..$new" | grep -q .'))
         self.publish()
         self.assertEqual(self.job().get("why"), "push or pre-push gate failed", self.job())
         self.assertEqual(self.st["items"]["p/x"].get("attempt"), 2, self.job())
