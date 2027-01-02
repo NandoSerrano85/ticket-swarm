@@ -431,11 +431,10 @@ def do_publish(sw, project, i):
                     "waits": needs(sw, r),
                 },
             )
-    why = sw.runners.gate(sw, wt)
+    # the repo's own pre-push gate runs here and is never skipped
+    why, r = sw.runners.push(sw, p, wt, ["-u", "origin", branch], sw.PUBLISH_TIMEOUT)
     if why:
         return sw.save(out, {"ok": False, "why": why, "tail": "", "infra": True, "keep": True, "unpushed": True})
-    # the repo's own pre-push gate runs here and is never skipped
-    r = sw.sh(["git", "push", "-u", "origin", branch], cwd=wt, timeout=sw.PUBLISH_TIMEOUT)
     if r.returncode:
         return sw.save(
             out,
@@ -647,12 +646,10 @@ def do_merge(sw, project, i):
     main, sha, url = f"origin/{p.get('main', 'main')}", pub["sha"], pub["url"]
     no = lambda why, tail="", **k: sw.save(out, {"ok": False, "why": why, "tail": security.redact(tail)[-6000:], **k})  # noqa: E731
     if p.get("local"):
-        why = sw.runners.gate(sw, wt)
+        # refused unless it moves main straight forward
+        why, r = sw.runners.push(sw, p, wt, ["-q", "origin", f"{sha}:refs/heads/{p.get('main', 'main')}"], 300)
         if why:
             return no(why, infra=True, keep=True, unpushed=True)
-        r = sw.git(
-            wt, "push", "-q", "origin", f"{sha}:refs/heads/{p.get('main', 'main')}"
-        )  # refused unless it moves main straight forward
         if r.returncode:
             return no("main moved", r.stderr, stale=True)
         cleanup.stop_processes(sw, wt)

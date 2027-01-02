@@ -43,6 +43,7 @@ jobs:
       - run: python -B tests/test_harbor.py
       - run: python -B tests/test_runners.py
       - run: python -B tests/test_runners_codex.py
+      - run: python -B tests/test_gate.py
       - run: pip install ruff==0.17.8 && ruff check . && ruff format --check .
   owners-mac:  # all tests in one process, 256 open files at most, and a real `hermes` on the path that no test may call
     strategy:

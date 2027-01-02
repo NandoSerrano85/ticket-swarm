@@ -133,8 +133,9 @@ def sh(cmd, cwd=None, timeout=120):
         return subprocess.CompletedProcess(cmd, 127, "", str(e))
 
 
-def sh_alone(cmd, cwd, timeout):
-    """Run a project's own command without secrets, and end everything it started when it is done or out of time."""
+def sh_alone(cmd, cwd, timeout, more=None):
+    """Run a project's own command without secrets, and end everything it started when it is done or out of time.
+    `more` are variables that it gets besides."""
     # files and not pipes: a server left running would hold a pipe open, and we would wait for it until the time limit
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         try:
@@ -142,7 +143,7 @@ def sh_alone(cmd, cwd, timeout):
                 cmd,
                 shell=True,
                 cwd=cwd,
-                env=CLEAN_ENV,
+                env={**CLEAN_ENV, **(more or {})},
                 stdin=subprocess.DEVNULL,
                 stdout=out,
                 stderr=err,
