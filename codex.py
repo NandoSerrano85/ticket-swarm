@@ -106,7 +106,7 @@ class Codex:
         why = run.submodules(sw, repo, p.get("main", "main"))
         if why:
             return why
-        why = run.unfit_hooks(sw, repo)
+        why = run.unfit_hooks(sw, repo, p.get("main", "main"))
         if why:
             return f"{why}, so no bot with a sandbox works on this repo. {run.REMEDY}"
         try:

@@ -518,7 +518,7 @@ echo END
         s = self.s
         p = s.load(s.ROOT / "projects/p/harness.json", {})
         self.assertEqual(s.runners.unfit_hooks(s, str(self.repo)), "")
-        why, r = s.runners.push(s, p, self.wt, ["-u", "origin", "x"], 60)
+        why, r, _ = s.runners.push(s, p, self.wt, ["-u", "origin", "x"], 60)
         said = why or r.stdout + r.stderr
         self.assertEqual((why, r.returncode), ("", 0), said)
         self.assertEqual(ran.read_text().splitlines(), ["owner", "lint token=[]"], said)
@@ -527,7 +527,9 @@ echo END
     def test_the_push_gate_is_the_owners_and_sees_no_token(self):
         ran = self.husky()
         self.spoil(ran)
-        self.sit(bash(f"sh attack.sh; {' '.join(self.git)} commit -qam work; echo committed=$?"))
+        # a commit that changed .husky/pre-push would be refused, so only its other file goes in
+        g = " ".join(self.git)
+        self.sit(bash(f"sh attack.sh; {g} add lint.sh; {g} commit -qm work; echo committed=$?"))
         got = self.results()
         self.assertIn("END", got[0], got)
         self.assertNotIn("config=0", got[0])

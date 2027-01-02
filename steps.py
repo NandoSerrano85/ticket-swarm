@@ -431,10 +431,17 @@ def do_publish(sw, project, i):
                     "waits": needs(sw, r),
                 },
             )
+
     # the repo's own pre-push gate runs here and is never skipped
-    why, r = sw.runners.push(sw, p, wt, ["-u", "origin", branch], sw.PUBLISH_TIMEOUT)
+    def without():  # the folder as it was before this item, to see whether the item is why a gate fails
+        fork = sw.git(wt, "merge-base", f"origin/{p.get('main', 'main')}", "HEAD").stdout.strip()
+        changed = sw.git(wt, "diff", "--name-only", "--no-renames", "-z", fork, "HEAD").stdout.split("\0")
+        return undone(sw, wt, fork, [x for x in changed if x])
+
+    why, r, _ = sw.runners.push(sw, p, wt, ["-u", "origin", branch], sw.PUBLISH_TIMEOUT, without)
     if why:
-        return sw.save(out, {"ok": False, "why": why, "tail": "", "infra": True, "keep": True, "unpushed": True})
+        tail = security.redact(shorten(r.stdout + r.stderr)) if r else ""
+        return sw.save(out, {"ok": False, "why": why, "tail": tail, "infra": True, "keep": True, "unpushed": True})
     if r.returncode:
         return sw.save(
             out,
@@ -647,9 +654,12 @@ def do_merge(sw, project, i):
     no = lambda why, tail="", **k: sw.save(out, {"ok": False, "why": why, "tail": security.redact(tail)[-6000:], **k})  # noqa: E731
     if p.get("local"):
         # refused unless it moves main straight forward
-        why, r = sw.runners.push(sw, p, wt, ["-q", "origin", f"{sha}:refs/heads/{p.get('main', 'main')}"], 300)
+        why, r, failed = sw.runners.push(sw, p, wt, ["-q", "origin", f"{sha}:refs/heads/{p.get('main', 'main')}"], 300)
+        said = r.stdout + r.stderr if r else ""
+        if failed:  # the gate's words, and `main` has not moved
+            why = f"the pre-push gate failed, so nothing is merged: {security.redact(said.strip())[-300:]}"
         if why:
-            return no(why, infra=True, keep=True, unpushed=True)
+            return no(why, said, infra=True, keep=True, unpushed=True)
         if r.returncode:
             return no("main moved", r.stderr, stale=True)
         cleanup.stop_processes(sw, wt)
