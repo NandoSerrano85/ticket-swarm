@@ -166,6 +166,7 @@ For Python that could be `"setup": "python -m venv .venv && .venv/bin/pip instal
 | `network` | `true`: proofs and checks may use the network too. Then they can also send out what they can read |
 | `memory` | the most memory for one container, such as `4g`. No limit if not set |
 | `bots` | `true`: [the bots work in it too](#let-the-bots-work-in-the-container). Off if not set |
+| `gate` | `true` or `false`. `true`: [your push gate runs in it too](#your-push-gate). Off if not set |
 
 - **Every command gets a new copy** of the item's folder, and the copy goes away when the command ends. So nothing that a command writes is used outside, and a command also does not find what an earlier one wrote. If a check needs a build, put both in one command. Only the folders in `own` stay, until `setup` runs again or the item is over.
 - **What it can see:** that copy, with all that git ignores, such as `.env` files. And git's own folder of the repo, read-only, with a password in the address of a remote if there is one. Your other files are not there. Neither are your environment variables: write `CI=1 npm test` if a command needs one. There is one exception: if Docker's own settings name a proxy, Docker passes that on to `setup`, and with `"network": true` to the others too.
@@ -181,7 +182,7 @@ For Python that could be `"setup": "python -m venv .venv && .venv/bin/pip instal
 - **The planner, the builder and the checker are told** on their cards which image it is, and what is not there.
 - **It takes time and space:** each command waits for its copy. Large folders that git ignores are copied too. Name them in `own` if the container does not need them, and also if you cannot read them, such as the data of a database. The container then gets an empty folder there. 2 GB of disk have to stay free.
 - **Not for every Docker:** if Docker runs without root, or maps users in some other way, a container cannot write into the copy. Each step tries that first, and stops if it does not work.
-- **Not in the container:** the bots, unless you set `bots`. The project's own `setup`, the browser check with its build and server, `dependency_check`, the repo's git hooks, and exams. So this alone is not a sandbox: a bot can still run its code as you while it builds.
+- **Not in the container:** the bots, unless you set `bots`. The project's own `setup`, the browser check with its build and server, `dependency_check`, the repo's git hooks, and exams. With `gate` the `pre-push` hook [runs in the container](#your-push-gate) too. So this alone is not a sandbox: a bot can still run its code as you while it builds.
 
 It was tried with a real Docker on Linux: small Python programs, a virtual environment, and `npm ci` with one package from a file. Nobody has used it on a real project or on a Mac yet.
 
@@ -214,7 +215,7 @@ The image needs `bash` and `git` for this. The limits are the same as for a proo
 
 - The planner and the security officer. They read the code and are told not to run it.
 - The checker, for a change with screens, because it opens them in a browser.
-- The project's `setup`, the browser check with its build and server, `dependency_check`, the repo's git hooks for pushes and merges, and exams. Some of these run code that a bot wrote. If you use one of them, a bot can still get out that way.
+- The project's `setup`, the browser check with its build and server, `dependency_check`, the repo's git hooks for pushes and merges (with `"gate": true` the one for pushes [runs in the container](#your-push-gate)), and exams. Some of these run code that a bot wrote. If you use one of them, a bot can still get out that way.
 - Git, on the files that a bot left. If your own git settings name a filter or a diff program, a bot can write a `.gitattributes` that makes git run it on a file of its choice. Git LFS is such a filter.
 - What a bot writes on its card. If you have a chat follow a card, Hermes can send it files whose paths stand in the bot's summary.
 - Hermes itself. It holds your model keys and sends the model what the bot reads. A container shares the kernel with your computer, so a fault in Docker or in Linux is a way out too.
@@ -335,9 +336,9 @@ On Ubuntu a system setting can stop either sandbox from starting. Claude Code's 
 
 ### Your push gate
 
-Where a bot with a sandbox has worked in the folder of an item, your `pre-push` gate no longer runs as part of `git push`. The folder holds what the bot wrote, and a gate that runs `make lint` or `npm test` runs that. So the swarm runs the gate by itself, before the push, and then pushes with no hook. This holds for the push of the branch and, with `local`, for the push to `main`.
+Where a bot with a sandbox has worked in the folder of an item, your `pre-push` gate no longer runs as part of `git push`. The folder holds what the bot wrote, and a gate that runs `make lint` or `npm test` runs that. So the swarm runs the gate by itself, before the push, and then pushes with no hook. This holds for the push of the branch and, with `local`, for the push to `main`. With `"gate": true` in `container` it holds for every push of the project, also where no such bot worked, and the gate [runs in the container](#your-gate-in-the-container).
 
-**This is no sandbox.** What the gate, the proof and the project's checks run is no longer in the bot's sandbox. It runs as your user. It can change git's settings, and git starts the programs that they name later with your tokens. It can read your files, such as the login of `gh`, and on Linux the environment of the swarm's own process, which holds your tokens. Environment variables with `TOKEN`, `SECRET`, `PASSWORD`, `API_KEY`, `PRIVATE` or `CREDENTIAL` in their names are left out of the gate's own, as for your project's checks. That stops no program that looks for them.
+**Without `gate` this is no sandbox.** What the gate, the proof and the project's checks run is no longer in the bot's sandbox. It runs as your user. It can change git's settings, and git starts the programs that they name later with your tokens. It can read your files, such as the login of `gh`, and on Linux the environment of the swarm's own process, which holds your tokens. Environment variables with `TOKEN`, `SECRET`, `PASSWORD`, `API_KEY`, `PRIVATE` or `CREDENTIAL` in their names are left out of the gate's own, as for your project's checks. That stops no program that looks for them.
 
 **Which files run.** Yours. It depends on what `core.hooksPath` is:
 
@@ -351,7 +352,7 @@ Where a bot with a sandbox has worked in the folder of an item, your `pre-push` 
 
 **A bot cannot choose your gate, but it can change what the gate reads and runs.** It can change `package.json`, a `Makefile`, `lefthook.yml` or a script that one of them calls. List such files in `risky`, so that a checker reads a change to them before the gate runs, or in `protected`, so that no bot can change them. With husky and many other tools, a gate also runs programs from `node_modules` or a virtual environment of the item's folder. git ignores these, so no checker sees a change there, and neither `risky` nor `protected` does. This is so on Hermes too. The branch protection and the CI of your remote are the gate that a bot cannot reach.
 
-**What the gate gets.** The arguments, the lines on standard input, and `GIT_DIR`, `GIT_PREFIX`, `GIT_EXEC_PATH` and `PATH` as git gives them. The swarm takes these from a `git push --dry-run` just before, so your remote is connected to twice for a push, where it was once. This matters with a key that wants a touch each time. With several push URLs the gate runs once for each. With git 2.54 and newer, `pre-push` hooks from your settings run too, in git's order. One time limit holds for the whole push. The gate runs on your computer, also in a project with a [container](#run-proofs-and-checks-in-a-container). A gate that compares the work with `origin/main` by itself trusts a ref that the bot's code could have moved while the proof or the checks ran it.
+**What the gate gets.** The arguments, the lines on standard input, and `GIT_DIR`, `GIT_PREFIX`, `GIT_EXEC_PATH` and `PATH` as git gives them. The swarm takes these from a `git push --dry-run` just before, so your remote is connected to twice for a push, where it was once. This matters with a key that wants a touch each time. With several push URLs the gate runs once for each. With git 2.54 and newer, `pre-push` hooks from your settings run too, in git's order. One time limit holds for the whole push. The gate runs on your computer, also in a project with a [container](#run-proofs-and-checks-in-a-container), unless it [runs in it](#your-gate-in-the-container). A gate that compares the work with `origin/main` by itself trusts a ref that the bot's code could have moved while the proof or the checks ran it.
 
 **After it has run:**
 
@@ -362,7 +363,7 @@ Where a bot with a sandbox has worked in the folder of an item, your `pre-push` 
 
 **When it fails,** and the folder had no uncommitted files before, the swarm takes away what the gate left: changes to tracked files, and new files that git does not ignore. Then it runs the gate once more without the item's change. The branch is taken back to where it began, and the lines on standard input say so, as for a new branch. The second run has the same time limit again. There is none after a run that hit the limit.
 
-- If it fails again, no bot is to blame: the item is parked, its work is kept, and you are told. A gate that needs a token ends up here. It can read the token from a file, or use a git credential helper. With `"sandbox": false` your gate runs as before, and so does the bot, with no walls.
+- If it fails again, no bot is to blame: the item is parked, its work is kept, and you are told. A gate that needs a token ends up here. It can read the token from a file, or use a git credential helper. With `"sandbox": false` and no `gate`, your gate runs as before, and so does the bot, with no walls.
 - If it passes, or cannot be run, the bot has its next attempt, with the words of the first run.
 - With `local`, a gate that fails on the push to `main` parks the item at once.
 
@@ -382,7 +383,29 @@ Nothing is pushed, and you are told what to do, where the gate cannot be run as 
 
 As with git, a hook that is not executable is ignored, an empty `core.hooksPath` means no hooks, and a repo with no `pre-push` hook has no gate.
 
-A project where no bot with a sandbox has worked pushes as before.
+A project where no bot with a sandbox has worked pushes as before, unless it has `"gate": true`.
+
+#### Your gate in the container
+
+```json
+"container": {
+  "image": "my-app:dev",
+  "gate": true
+}
+```
+
+What a bot wrote for your gate, such as a `Makefile`, then does not run as you. The swarm runs the gate by itself, as above, in a new container like a check, and then pushes with no hook.
+
+- **Which files run** does not change. The copy of the item's folder is made while your files of the gate are in place. A hook that lies elsewhere on your computer is there too: that one file, read-only, at the same path.
+- **What it gets:** the arguments, the lines on standard input, and `GIT_DIR` and `GIT_PREFIX` as git gives them. `PATH` and git are those of the image. A URL in the arguments is given without its sign-in part. git's folder is there read-only, [with what your remote's address holds](#run-proofs-and-checks-in-a-container).
+- **What it can do** is [what a check can](#run-proofs-and-checks-in-a-container): no tokens, none of your other files, and no network unless `network` is `true`. What it writes goes away, but for the folders in `own`.
+- **It never runs outside instead.** If Docker is off, the image is gone or the container cannot start, nothing is pushed, and the work waits as for a proof.
+- **A gate that cannot work there fails.** It may need a network, a token, `docker` or a program that the image lacks, or upload something, as git-lfs does. Then it also fails without the change, so the item is parked and you are told. Only the one hook file is mounted from elsewhere. So a helper beside it is not there, and neither is a program that a `pre-push` command in your git settings names outside the repo.
+- **A hook that skips a step** when a program or a file is missing passes there without it. Look for such lines before you set `gate`.
+- **The second run, without the change,** has the folders in `own` as they were set up with the change.
+- **Only the `pre-push` gate.** Your other git hooks, such as those for a merge, run as before.
+
+It was tried with a real Docker on Linux, with a small `Makefile` that a hook calls, and a hook outside the repo. Nobody has used it on a real project or on a Mac.
 
 ### What a bot on Codex CLI can do
 

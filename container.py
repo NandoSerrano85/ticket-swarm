@@ -18,7 +18,7 @@ import security
 IMAGE = re.compile(r"[A-Za-z0-9][\w./:@-]*")  # and so never an option
 PART = re.compile(r"(?!\.\.?/|\.\.?$|\.git(/|$))[\w@.+-][\w@.+ -]*(/(?!\.\.?/|\.\.?$)[\w@.+-][\w@.+ -]*)*")
 LABEL = "ticketswarm"
-KEYS = {"image": str, "setup": str, "own": list, "network": bool, "memory": str, "bots": bool}
+KEYS = {"image": str, "setup": str, "own": list, "network": bool, "memory": str, "bots": bool, "gate": bool}
 PROCESSES = 4096  # for one container. Enough for a large test run, and too few to stop the computer
 SPARE = 2 * 2**30  # bytes that stay free on the disk
 # Docker's own settings can put these into every container, and there may be a password in them
@@ -46,6 +46,12 @@ def unset(p):
 def setting(p):
     c = {} if unset(p) else p["container"]
     return {"image": c} if isinstance(c, str) else c
+
+
+def gated(p):
+    """Whether the owner's push gate runs in the container too. A wrong value counts as yes, so that it stops the push."""
+    c = setting(p)
+    return isinstance(c, dict) and c.get("gate", False) is not False
 
 
 def wrong(p):
@@ -203,26 +209,27 @@ def remove(path):
         shutil.rmtree(path)
 
 
-def run(sw, p, cmd, folder, timeout, at=None, network=False):
-    """Like `sw.sh` for a command of the project. `at` is the path that the folder gets inside, if it is not its own."""
+def run(sw, p, cmd, folder, timeout, at=None, network=False, mounts=()):
+    """Like `sw.sh` for a command of the project. `at` is the path that the folder gets inside, if it is not its own.
+    `mounts` are more of them. `timeout` can be a function that says what is left of a limit for several commands."""
     if wrong(p):
         raise Stopped(wrong(p), "container")
     if not setting(p):
         return sw.sh(cmd, cwd=folder, timeout=timeout)
-    r = once(sw, p, cmd, folder, timeout, at, network)
+    r = once(sw, p, cmd, folder, timeout, at, network, mounts=mounts)
     if r.returncode in (137, 143):  # killed. If that was somebody else, it does not happen twice
-        r = once(sw, p, cmd, folder, timeout, at, network)
+        r = once(sw, p, cmd, folder, timeout, at, network, mounts=mounts)
     return r
 
 
-def once(sw, p, cmd, folder, timeout, at, network, empty=False):
+def once(sw, p, cmd, folder, timeout, at, network, empty=False, mounts=()):
     """Runs a command in a new container with a new copy of the folder, or with an empty folder."""
     c, at, to, name = setting(p), at or folder, box(folder), f"swarm-{uuid.uuid4().hex[:16]}"
     shared = sw.git(folder, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
     if not shared or not (folder / ".git").is_file():
         raise Stopped("this folder is not a worktree")
     # `.git` is read-only too, so that git in the container sees the real one
-    mounts = [(to, at, ""), (folder / ".git", at / ".git", ",readonly"), (shared, shared, ",readonly")]
+    mounts = [(to, at, ""), (folder / ".git", at / ".git", ",readonly"), (shared, shared, ",readonly"), *mounts]
     mounts += [(own(folder) / x, at / x, "") for x in c.get("own", [])]
     args = ["docker", "run", "--name", name, *limits(c, folder, mounts, network)]
     args += ["--env", "HOME=/tmp", "--workdir", str(at), "--entrypoint", "sh", c["image"], "-c", cmd]
@@ -241,7 +248,8 @@ def once(sw, p, cmd, folder, timeout, at, network, empty=False):
                 both(to, own(folder), x)
         except OSError as e:
             raise Stopped(f"could not prepare the folders for the container: {e.strerror or e}") from e
-        return ran(sw, name, sw.sh(shlex.join(args), cwd=folder, timeout=timeout))
+        left = timeout() if callable(timeout) else timeout  # the copy took some of it
+        return ran(sw, name, sw.sh(shlex.join(args), cwd=folder, timeout=left))
     finally:
         sw.sh(["docker", "rm", "-f", "-v", name], timeout=60)  # and the volumes that its image asks for
         with contextlib.suppress(OSError):  # the next command tries again, and says so if it cannot
@@ -302,8 +310,13 @@ def for_card(*projects):
             net = "a network" if c.get("network") else "no network"
             mine = f" {', '.join(c['own'])}: the container has its own, and keeps it." if c.get("own") else ""
             repo = f" of {p['repo_name']}" if p.get("repo_name") else ""
+            what = (
+                "The proof, the project's checks and the push gate"
+                if gated(p)
+                else "The proof and the project's checks"
+            )
             lines.append(
-                f"\nThe proof and the project's checks{repo} run in the Docker image {c['image']}, on Linux. Each one gets a new copy "
+                f"\n{what}{repo} run in the Docker image {c['image']}, on Linux. Each one gets a new copy "
                 f"of the folder, so it does not find what an earlier one wrote. There is {net}, no Docker, and none of the "
                 f"environment variables that you see. Git can be read there, and not written.{mine} A command that needs more "
                 "than that fails there, also if it passes for you.\n"

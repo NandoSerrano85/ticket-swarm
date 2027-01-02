@@ -211,6 +211,7 @@ def contained(kind):
                     "midway": x.midway,
                     "infra": True,
                     "keep": True,
+                    **({"unpushed": True} if kind == "merge" else {}),  # only its push can end here
                     **more,
                 }
                 return sw.save(sw.ROOT / "jobs" / f"{project}-{i}-{kind}.json", r)
@@ -666,6 +667,7 @@ def look_at_pr(sw, p, e):
     return ("green" if red == [] and v.get("statusCheckRollup") else ""), "", since
 
 
+@contained("merge")
 def do_merge(sw, project, i):
     """Merge exactly the commit that passed. Never overrides a rule the repo sets."""
     p, out = sw.at(sw.projects()[project], sw.items(project)[i]), sw.ROOT / "jobs" / f"{project}-{i}-merge.json"

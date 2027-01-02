@@ -48,7 +48,7 @@ if a[0] == "run":
     mounts = [dict(x.partition("=")[::2] for x in m.split(",")) for k, m in zip(a, a[1:]) if k == "--mount"]
     at = a[a.index("--workdir") + 1]
     where = next(m["source"] for m in mounts if m["target"] == at)
-    for m in mounts[3:]:  # folders that the container keeps
+    for m in (m for m in mounts[3:] if "readonly" not in m):  # folders that the container keeps
         inside = os.path.join(where, os.path.relpath(m["target"], at))
         os.rmdir(inside)
         os.symlink(m["source"], inside)
@@ -92,6 +92,8 @@ class Setting(without_tests(test_swarm.Base)):
             "node:22",
             "ghcr.io/me/app@sha256:ab",
             {"image": "x", "setup": "s", "own": ["a", "web/b", "web/bc"], "network": True, "memory": "4g"},
+            {"image": "x", "gate": True},
+            {"image": "x", "gate": False},
         ):
             self.assertEqual(c.wrong({"container": v}), "", v)
         for v, want in (
@@ -103,6 +105,9 @@ class Setting(without_tests(test_swarm.Base)):
             ({"image": ""}, "must name"),
             ({"image": "x", "netwrok": True}, "unknown"),
             ({"image": "x", "network": "none"}, "unknown"),
+            ({"image": "x", "gate": "yes"}, "wrong kind: gate"),
+            ({"image": "x", "gate": 1}, "wrong kind: gate"),
+            ({"image": "x", "gate": None}, "wrong kind: gate"),
             ({"image": "x", "own": "node_modules"}, "unknown"),
             ({"image": "x", "own": [1]}, "inside"),
             ({"image": "x", "own": ["a", "a/b/c"]}, "lies in another"),
@@ -655,6 +660,15 @@ class Run(Fake, without_tests(test_swarm.Base)):
         repos = {"a": {"repo": "/a"}, "b": {"repo": "/b", "container": {"image": "b:1", "network": True}}}
         self.assertIn("checks of b run in the Docker image b:1", plan({**p, "container": None, "repos": repos}))
         self.assertIn("There is a network", plan({**p, "container": None, "repos": repos}))
+
+    def test_the_cards_name_the_push_gate_only_if_it_runs_there(self):
+        self.make("x")
+        it = self.s.items("p")["x"]
+        for gate, named in ((True, True), (False, False)):
+            p = self.settings(container={"image": "app:dev", "gate": gate})
+            for t in (self.s.build_body(p, "p", "x", it, self.d, ""), self.s.check_card(p, "p", it, "abc", self.d)):
+                self.assertEqual("push gate" in t, named, t)
+        self.assertEqual(self.c.for_card(p), self.c.for_card(self.settings(container="app:dev")))
 
     def test_an_exam_runs_outside_and_its_cards_do_not_name_one(self):
         self.settings()

@@ -142,6 +142,8 @@ The reasons for some of these are in [gaps.md](gaps.md).
 - **Isolation.** Bots run as you, unless a project asks for a container.
   - [x] [Proofs and checks can run in a container](configuration.md#run-proofs-and-checks-in-a-container)
   - [x] [The builder, the checker and the reviewer can work in one](configuration.md#let-the-bots-work-in-the-container)
+  - [x] [Your push gate can run in one](configuration.md#your-gate-in-the-container), if you set `gate`. Tried with a real Docker on Linux and a small `Makefile`, not on a real project
+  - [ ] The browser check, `dependency_check` and the project's `setup`, and the other git hooks
   - [ ] Tried with real bots, and on a Mac
   - [ ] The planner, the officer, exams, and the checker of screens
 - **Other runners.** Hermes Agent is needed, and four bots can run on another program.
@@ -153,7 +155,7 @@ The reasons for some of these are in [gaps.md](gaps.md).
   - [ ] Close a single file on Linux also after it is replaced
   - [ ] Open more to a bot in the sandbox, such as a server on this computer or a cache folder, without switching the sandbox off
   - [x] Bots with a sandbox in a repo whose git hooks lie in it, such as husky's, with [your own push gate](configuration.md#your-push-gate), which a bot cannot choose. It can still change files that the gate reads, such as a `Makefile`. The tests use a pretend husky. husky 9.1.7 and 8.0.3 themselves were tried once by hand, on Linux
-  - [ ] Run the proof, the checks and the push gate of a bot with a sandbox in a sandbox too. Until then what they run is free of it
+  - [ ] Run the proof, the checks and the push gate of a bot with a sandbox in a sandbox too. A [container](configuration.md#your-gate-in-the-container) does this if you ask for one. Without it what they run is free of the sandbox
   - [ ] Exams and self-improvement for bots on another program
 - **Harbor tasks.** Harbor also gives a task its own folder with instructions, tests and a solution [16].
   - [x] [`swarm exam harbor` writes build tasks for Harbor](exams.md#use-the-tasks-with-harbor). Harbor's own oracle and nop pass and fail the demo tasks as they should

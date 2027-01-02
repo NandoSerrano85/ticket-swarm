@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -120,6 +121,73 @@ class RealDocker(test_inside.Inside):
             self.assertFalse(out.exists(), spoil)
             self.assertEqual(self.s.git(self.repo, "rev-parse", "main").stdout, main)
             shutil.rmtree(self.wt / "app/sub", ignore_errors=True)
+
+
+@unittest.skipUnless(IMAGE, "needs REAL_IMAGE")
+class RealGate(test_inside.Inside):
+    """`"gate": true`: the owner's hook calls a Makefile that a bot wrote. The image needs `make` and `python3` too."""
+
+    def setUp(self):
+        super().setUp()
+        (self.bin / "docker").unlink()
+        self.addCleanup(tidy, self.wt)
+
+    def test_what_a_bot_wrote_for_the_gate_cannot_reach(self):
+        p = self.project(container={"image": IMAGE, "gate": True})
+        rules, login = self.s.home("p") / "rules.md", self.d / "home/.config/gh/hosts.yml"
+        login.parent.mkdir(parents=True)
+        login.write_text("private login\n")
+        for env in (self.s.ENV, self.s.CLEAN_ENV):
+            env["HOME"] = str(self.d / "home")
+        hook = self.repo / ".git/hooks/pre-push"
+        hook.write_text("#!/bin/sh\nexec make -s check\n")
+        hook.chmod(0o755)
+        self.item("x")
+        wt, branch = self.s.worktree(p, "x")
+        outside, objects = self.d / "outside", self.repo / ".git/objects/outside"
+        net = "python3 -c 'import socket; socket.create_connection((\"1.1.1.1\", 80), 5)'"
+        # a write may work on the container's own files. What counts is that none of them is seen outside
+        recipe = [f"(mkdir -p {x.parent} && echo x >> {x}) 2>/dev/null; true" for x in (outside, objects, rules)]
+        recipe += [f"! ({x}) 2>/dev/null" for x in (f"cat {rules} | grep be.kind", f"cat {login}", net)]
+        (wt / "Makefile").write_text(
+            "check:\n" + "".join(f"\t{x}\n" for x in [*recipe, 'test -z "$$(git status --porcelain)"', "echo TRIED"])
+        )
+        for x in (["add", "Makefile"], ["commit", "-qm", "gate"]):
+            self.s.git(wt, *x)
+        real, said = self.s.runners.container.run, []
+
+        def run(*a, **k):
+            said.append(real(*a, **k))
+            return said[-1]
+
+        with unittest.mock.patch.object(self.s.runners.container, "run", run):
+            why, r, _ = self.s.runners.push(self.s, p, wt, ["-u", "origin", branch], 300)
+        self.assertEqual((why, r.returncode), ("", 0), r.stdout + r.stderr)
+        self.assertEqual([x.stdout.splitlines()[-1] for x in said], ["TRIED"])  # the gate did get to its end
+        self.assertIn(branch, self.s.git(self.repo, "ls-remote", "--heads", "origin").stdout)
+        self.assertEqual(rules.read_text(), "be kind\n")
+        self.assertFalse(outside.exists() or objects.exists())
+        found = self.s.sh(["docker", "ps", "-aq", "--filter", f"label=ticketswarm={wt}"]).stdout
+        self.assertEqual(found, "")
+
+    def test_a_hook_that_lies_elsewhere_runs_too(self):
+        p = self.project(container={"image": IMAGE, "gate": True})
+        self.item("x")
+        wt, branch = self.s.worktree(p, "x")
+        hook = self.d / "my hooks/pre-push"
+        hook.parent.mkdir()
+        hook.write_text('#!/bin/sh\ntest -f /.dockerenv && echo "$0" >&2 && exit 3\n')
+        hook.chmod(0o755)
+        link = self.repo / ".git/hooks/pre-push"
+        for setting, made in (("config", str(hook.parent)), ("link", hook)):
+            with self.subTest(setting):
+                if setting == "config":
+                    self.s.git(self.repo, "config", "core.hooksPath", made)
+                else:
+                    self.s.git(self.repo, "config", "--unset", "core.hooksPath")
+                    link.symlink_to(made)
+                why, r, failed = self.s.runners.push(self.s, p, wt, ["origin", branch], 300)
+                self.assertEqual((why, failed, r.returncode), ("", True, 3), r.stderr)
 
 
 @unittest.skipUnless(IMAGE and importlib.util.find_spec("hermes_cli"), "needs REAL_IMAGE and hermes-agent")

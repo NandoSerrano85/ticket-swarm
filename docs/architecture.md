@@ -13,7 +13,7 @@ One scheduler, written in plain Python, runs every two minutes, and within secon
 | Verify | `steps.py`, `security.py` | The scan is clean, the proof passes, the proof fails with the change taken out, and the project's checks pass. If the project [asks for it](configuration.md#small-faults-in-changed-lines), small faults are tried too, and the checker hears which ones nothing noticed. For screens, the browser check too |
 | Review, if `code_review` is on | swarm-reviewer | A pass verdict from a bot that saw only the request, the rules and the diff |
 | Check | checker | A pass verdict that answers every security note. Risky changes need two. The verdict at the start counts, also in bold. Without one there, a fail outweighs a pass |
-| Publish | `steps.py` | Main is merged in, the proof passes again and the repo's own pre-push hook passes. Where a bot with a sandbox has worked, the swarm runs [your own gate](configuration.md#your-push-gate) by itself, without tokens, and then pushes with no hook |
+| Publish | `steps.py` | Main is merged in, the proof passes again and the repo's own pre-push hook passes. Where a bot with a sandbox has worked, the swarm runs [your own gate](configuration.md#your-push-gate) by itself, without tokens, and then pushes with no hook. With `"gate": true` in [`container`](configuration.md#your-gate-in-the-container) it does so for every push, and the gate runs in the container |
 | Review of the pull request, if `pr_review` is on | swarm-reviewer | It read the open pull request in depth. Code wrote what it found there as a comment that starts with `/swarm`, and a builder fixed it on the same pull request. With `"pr_review": 2` a new reviewer then reads it again |
 | Merge | you, or `steps.py` | CI is green, no review is required, and main has not moved since the last test |
 
@@ -110,7 +110,7 @@ It never touches your own worktrees, a branch it did not make, a branch with new
 | `budget.py` | Knows what a normal run costs, and when one is [stopped](configuration.md#stop-a-runaway-run) |
 | `runners.py` | Lets bots run on [Claude Code or Codex CLI](configuration.md#bots-on-claude-code-or-codex-cli): their cards, their processes and what they use |
 | `codex.py` | What is Codex CLI's own: its command, its sandbox, what its output means, and the commit by code |
-| `container.py` | Runs a project's proofs and checks [in a container](configuration.md#run-proofs-and-checks-in-a-container), if it names an image |
+| `container.py` | Runs a project's proofs and checks [in a container](configuration.md#run-proofs-and-checks-in-a-container), if it names an image, and its [push gate](configuration.md#your-gate-in-the-container) if asked |
 | `inside.py` | Lets bots [work in that container](configuration.md#let-the-bots-work-in-the-container). Hermes calls it in place of `docker`, and before each tool call. It also brings the builder's commits over |
 | `faults.py` | Puts [small faults](configuration.md#small-faults-in-changed-lines) into changed lines, to see if a test notices them |
 | `wake.py` | Notices finished work [between two regular passes](#when-something-finishes) |
