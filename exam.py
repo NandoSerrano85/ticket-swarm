@@ -153,6 +153,8 @@ def version(sw):
                 "intake.py",
                 "lessons.py",
                 "memory.py",
+                "gone.py",
+                "review.py",
                 "officer.py",
                 "security/checklist.md",
                 "steps.py",

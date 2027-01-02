@@ -14,6 +14,7 @@
   swarm.py memory <project>          what the project knows, with pending notes marked
   swarm.py remember <project> "..."  owner only: add something every bot should know about this project
   swarm.py forget <project> <n>      owner only: remove note n
+  swarm.py suggestion [accept|reject <project>]  owner only: a correction that keeps coming up, offered as a note
   swarm.py new <name> [repo path]    owner only: add a project, from the planner's proposal if there is one
   swarm.py on | off <project>        owner only: turn building on or off for one project
   swarm.py inbox <project> "..."     hand over product information or a request as plain text
@@ -55,9 +56,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import budget  # noqa: E402
 import cleanup  # noqa: E402
 import container  # noqa: E402
+import corrections  # noqa: E402
 import exam  # noqa: E402
 import faults  # noqa: E402
 import frontend  # noqa: E402
+import gone  # noqa: E402
 import improve  # noqa: E402
 import inside  # noqa: E402
 import intake  # noqa: E402
@@ -95,6 +98,7 @@ DOCKER = re.compile(
     r"docker (daemon|desktop|provider|api)|command not found: docker|docker\b[^\n]{0,40}\b(not (running|found)|isn.t running|is off)",
     re.I,
 )
+MARKED = None  # the marks on notes, during a pass that has looked for them. See gone.py
 LOGIN = re.compile(r"no usable login|LoggedOut|\b401\b|auth login", re.I)
 ENV = {**os.environ, "PATH": f"/opt/homebrew/bin:/usr/local/bin:{Path.home()}/.local/bin:" + os.environ.get("PATH", "")}
 # A bot can write in the git folder. There, a replacement ref or a line in `info/grafts` would change what the swarm reads of
@@ -266,6 +270,8 @@ def seal():
         ROOT / "security.py",
         ROOT / "officer.py",
         ROOT / "memory.py",
+        ROOT / "corrections.py",
+        ROOT / "gone.py",
         ROOT / "intake.py",
         ROOT / "exam.py",
         ROOT / "harbor.py",
@@ -664,6 +670,7 @@ def check_card(p, pr, it, sha, wt):
         + container.for_card(p)
         + memory.for_card(sys.modules[__name__], pr, it["area"])
         + lessons.for_card(p)
+        + review.for_card(p)
     )
     if p.get("auto"):
         text += "\nNobody reviews this after you. A pass is merged to main by code.\n"
@@ -784,6 +791,8 @@ def tick(st, now=None, dry=False, woken=False):
     if not dry:
         # what the pass did is kept before any bot starts, and what it has to say too, should it end in there
         save(ROOT / "state.json", {**st, "unsaid": st.get("unsaid", []) + said})
+        global MARKED
+        MARKED = None  # from here on they are read from the file, as every other program does
         said += runners.step(sys.modules[__name__], st, now)
     return said
 
@@ -800,6 +809,11 @@ def schedule(st, now, dry, woken):
         ]
     st["closing"] = []
     projs = projects()
+    if not dry:  # before any card is made in this pass
+        said += gone.check(sys.modules[__name__], st, projs)
+
+    def corrected(pr, i, e, source, texts):
+        said.extend(corrections.keep(sys.modules[__name__], st, pr, projs[pr], i, e, source, texts))
 
     def park(pr, i, e, why, infra=False, final=False, told=False, log=False, keep=False):
         """Stop an item. In an auto project a glitch is retried, a real failure goes back to the planner once, then it is set aside.
@@ -1114,10 +1128,12 @@ def schedule(st, now, dry, woken):
                 "fixed. Small things, if there are any, are in its comment."
             )
 
-    def reviewed(pr, i, e, it, text):
+    def reviewed(pr, i, e, it, text, rules):
         v = review.verdict(text)
         if not v:
             return park(pr, i, e, "the reviewer gave no verdict", infra=True)
+        if v == "FAIL":
+            corrected(pr, i, e, "review", [("", x) for x in rules])
         if e.get("reading") == "pr":
             return read_done(pr, i, e, it, text, v)
         e["reviews"] = e.get("reviews", 0) + 1
@@ -1407,12 +1423,15 @@ def schedule(st, now, dry, woken):
                         st["seal"] = seal()
                     said += lessons.finished(sys.modules[__name__], st, pr, p, i, e, text, now)
                     text = lessons.without(text)  # what is left may go on the pull request
+                    rules = []
+                    if e["state"] == "checking" and p.get("suggest_notes") is True:  # rules are for the owner only
+                        rules, text = review.rules(text), review.without_rules(text)
                     if e["state"] == "building":
                         if e.get("fixing"):
                             e["answer"] = security.redact(text or "").strip()[:4000]
                         e.update(state="verifying", pid=spawn("verify", pr, i))
                     elif e.get("reading"):
-                        reviewed(pr, i, e, it, text)
+                        reviewed(pr, i, e, it, text, rules)
                     elif review.verdict(text) == "PASS" and not answered(text, e.get("security") or []):
                         park(pr, i, e, "the checker passed it without answering all the security notes", infra=True)
                     elif review.verdict(text) == "PASS" and p.get("auto") and e.get("twice") and not e.get("second"):
@@ -1424,6 +1443,7 @@ def schedule(st, now, dry, woken):
                         save(ROOT / "jobs" / f"{pr}-{i}-check.json", {"sha": e.get("sha"), "text": text})
                         e.update(state="publishing", pid=spawn("publish", pr, i))
                     elif review.verdict(text) == "FAIL":
+                        corrected(pr, i, e, "checker", [("", x) for x in rules])
                         again(pr, i, e, it, "the checker found: " + text[:5000])
                     else:
                         park(pr, i, e, "the checker gave no verdict", infra=True)
@@ -1609,6 +1629,9 @@ def schedule(st, now, dry, woken):
             elif now - e.get("polled", 0) > 600:
                 e["polled"] = int(now)
                 s, why, heard = steps.look_at_pr(sys.modules[__name__], p, e)
+                wrote = e.pop("wrote", None)
+                if wrote:  # what the owner or another trusted author asked for
+                    corrected(pr, i, e, "comment", wrote)
                 deep, calm = e.get("deep") if st["quota_until"] <= now else "", s in ("", "unpaid", "green")
                 by_code = p.get("auto") and not p.get("review")
                 mine = e.get("deep") in ("due", "fix", "passed") or e.get("unrun") or e.get("verify_at")
@@ -1760,6 +1783,7 @@ def schedule(st, now, dry, woken):
             st["digest"] = []
 
         said += lessons.tick(sys.modules[__name__], st, now)
+        said += corrections.tick(sys.modules[__name__], st, now)
 
     # 2. start new items if there is room
     if st["quota_until"] > now:
@@ -1982,9 +2006,11 @@ def main(a):
         return officer.refresh(sys.modules[__name__])
     if cmd == "memory":
         n = memory.read(sys.modules[__name__], a[1])
+        marked = gone.marks(sys.modules[__name__], a[1])
         return print(
             "\n".join(
                 f"{k}. {x['note']}  [{x['by']}, {x['from']}{'' if x['kept'] else ', pending merge'}]"
+                f"{'  (' + gone.mark(x, marked) + ')' if gone.mark(x, marked) else ''}"
                 for k, x in enumerate(n, 1)
             )
             or "Nothing yet."
@@ -2130,6 +2156,7 @@ def main(a):
         "upgrade",
         "parallel",
         "improve",
+        "suggestion",
     ):
         sys.exit(f"unknown command: {cmd}")
     owner_only()
@@ -2169,6 +2196,8 @@ def main(a):
         upgrade.upgrade(sys.modules[__name__], st, "--back" in a)
     elif cmd == "improve":
         improve.command(me, st, a[1:])
+    elif cmd == "suggestion":
+        corrections.command(me, st, a[1:])
     elif cmd == "audit":
         if a[1] not in audited():
             sys.exit("security_audit is not on for that project")
@@ -2189,7 +2218,7 @@ def main(a):
         save(f, c)
         print("Added: " + x["check"])
     elif cmd == "remember":
-        memory.add(me, a[1], [" ".join(a[2:])], "owner", "you", kept=True)
+        memory.add(me, a[1], [memory.owners(a[2:])], "owner", "you", kept=True)
         print("Every bot will know this when it works on " + a[1])
     elif cmd == "forget":
         n = memory.read(me, a[1])

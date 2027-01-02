@@ -127,6 +127,14 @@ Built, and off by default. A separate bot reads each change and is told nothing 
 - [x] Where code merges, nothing merges before that review, and a pull request it could not read is left to the owner
 - [ ] First scores published
 
+### 10. Better notes in a project's memory
+Built, and off by default. Nobody has measured whether it helps. How it works is in [self-improvement.md](self-improvement.md#better-notes-in-a-projects-memory).
+
+- [x] The same correction for three requests makes one suggestion, and nothing reaches a card until the owner accepts it
+- [x] Only trusted authors' comments are kept
+- [x] A note whose files are gone is left off the cards, marked and never deleted
+- [ ] Tried with real bots
+
 ## Later
 
 The reasons for some of these are in [gaps.md](gaps.md).

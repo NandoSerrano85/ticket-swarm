@@ -694,6 +694,7 @@ class Exams(Loop):
             with self.subTest(f):
                 a, b = self.sit({"file": f, "old": "", "new": new})
                 self.assertEqual((a["bot"], b["bot"]), ("builder", "builder-trial"))
+                new = "default: big" if key == "config" else new  # the folder that it names can have "big" in its name
                 self.assertNotIn(new, a[key])
                 self.assertIn(new, b[key])
                 (self.home / "eval/results/runs.jsonl").unlink()

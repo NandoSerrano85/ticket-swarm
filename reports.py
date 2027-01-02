@@ -8,6 +8,7 @@ import statistics
 import time
 from pathlib import Path
 
+import corrections
 import inside
 import review
 import runners
@@ -472,6 +473,8 @@ def status(sw, st, room=None):
             )
             lines += [f"    {n} held up by {b}" for b, n in k["blockers"]]
         lines += [f"  New work is on hold: {why}" for _, why in sw.holds(st, pr, p, found, time.time())]
+        if corrections.waiting(sw, st, pr):
+            lines.append("  A suggested note waits for you: `swarm suggestion`")
         for i in found:
             e = st["items"].get(f"{pr}/{i}", {})
             note = bad.get(i) or e.get("why") or e.get("url") or ""

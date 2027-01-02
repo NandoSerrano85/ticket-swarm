@@ -7,7 +7,8 @@ Each project lives in `~/.hermes/swarm/projects/<name>/`. After changing a file 
 | `harness.json` | repo, checks, limits and where work comes from |
 | `rules.md` | what bots must know about this project, under 8,000 characters |
 | `inbox/` | drop a `.md` file here to ask for something |
-| `memory.md` | what the bots have learned; change it with `swarm remember` and `swarm forget` |
+| `memory.md` | what the bots have learned; change it with `swarm remember` and `swarm forget`. A note that [names a file which is gone](self-improvement.md#notes-that-name-a-file-which-is-gone) is marked there |
+| `corrections.json` | the `RULE:` lines of checkers and reviewers and what you asked to have fixed, not protected against a bot's changes. What [keeps coming up](self-improvement.md#corrections-that-keep-coming-up) is offered to you as a note |
 
 ## harness.json
 
@@ -36,6 +37,8 @@ Each project lives in `~/.hermes/swarm/projects/<name>/`. After changing a file 
 | `local` | `true` for a repo with a plain git remote and no GitHub. It is merged automatically |
 | `security_audit` | weekly audit by the officer |
 | `lessons` | `false`: this project's bots are not asked [what slowed them down](self-improvement.md#problems-that-bots-report), and nothing they say about it is kept. On if not set |
+| `suggest_notes` | `true`: checkers and reviewers are asked for a `RULE:` line, their lines and what you ask to have fixed are kept, and a [correction that keeps coming up](self-improvement.md#corrections-that-keep-coming-up) is offered to you as a note. Off if not set |
+| `check_notes` | `true`: a note that [names a file which is gone](self-improvement.md#notes-that-name-a-file-which-is-gone) is marked, and left off the cards where it is clear. Off if not set |
 | `frontend` | rarely needed. Changes to screens are recognised and checked without it. It overrides how, and `false` turns that off. See [Frontend work](frontend.md) |
 
 ## Where work comes from
