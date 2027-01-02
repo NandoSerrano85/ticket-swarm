@@ -3,6 +3,7 @@
 It runs on its own after a scheduler pass, and holds the scheduler's lock so that nothing starts on what it is removing.
 Nothing that exists only here is thrown away at once: see `release`."""
 
+import contextlib
 import hashlib
 import os
 import re
@@ -406,17 +407,23 @@ def sweep(sw, st, now=None, only=""):
 def daily(sw, projs, now):
     for board in {*(p["board"] for p in projs.values()), "swarm-security", "swarm-exam"}:
         sw.sh(["hermes", "kanban", "--board", board, "gc"])  # its old logs and events
+
+    def older(f, days):
+        with contextlib.suppress(FileNotFoundError):  # something that works just now may take it away
+            return now - f.stat().st_mtime > days * DAY
+        return False
+
     found = [*(sw.ROOT / "submodules").glob("*"), *(sw.ROOT / "filtered").glob("*")]
     for f in found:  # what was found in a commit of `main`. Asked again if still needed
-        if now - f.stat().st_mtime > 30 * DAY:
+        if older(f, 30):
             f.unlink(missing_ok=True)
     for f in (sw.ROOT / "jobs").glob("*"):  # cards and logs of planning and audits
-        if f.suffix in (".md", ".log") and now - f.stat().st_mtime > 30 * DAY:
+        if f.suffix in (".md", ".log") and older(f, 30):
             f.unlink(missing_ok=True)
     for d in sw.ROOT.glob("gate-*"):  # left by a push that was killed. It can hold the URL of the remote
-        if now - d.stat().st_mtime > DAY:
+        if older(d, 1):
             shutil.rmtree(d, ignore_errors=True)
     if not sw.exam.running(sw):  # left by an exam that was killed
         for d in (sw.HERMES / "exam-work").glob("*"):
-            if d.is_dir() and now - d.stat().st_mtime > DAY:
+            if d.is_dir() and older(d, 1):
                 shutil.rmtree(d, ignore_errors=True)

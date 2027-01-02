@@ -305,7 +305,7 @@ echo END
         s = self.s
         p = s.load(s.ROOT / "projects/p/harness.json", {})
         self.assertEqual(s.runners.unfit_hooks(s, str(self.repo)), "")
-        why, r = s.runners.push(s, p, self.wt, ["-u", "origin", "x"], 60)
+        why, r, _ = s.runners.push(s, p, self.wt, ["-u", "origin", "x"], 60)
         said = why or r.stdout + r.stderr
         self.assertEqual((why, r.returncode), ("", 0), said)
         self.assertEqual(ran.read_text().splitlines(), ["owner", "lint token=[]"], said)
@@ -319,6 +319,15 @@ echo END
         self.assertIn("END", got[0], got)
         self.assertNotIn("config=0", got[0])
         self.assertFalse(ran.exists(), "the gate ran before the push")
+        # code has committed what the bot left, and a change to the gate is for the owner to push
+        p = self.s.load(self.s.ROOT / "projects/p/harness.json", {})
+        why = self.s.runners.push(self.s, p, self.wt, ["-u", "origin", "x"], 60)[0]
+        self.assertIn("this item changes .husky/", why)
+        self.assertFalse(ran.exists(), why)
+        run("git", "rm", "-rq", "--cached", ".husky/_", cwd=self.wt)
+        run("git", "checkout", "-q", "main", "--", ".husky/pre-push", cwd=self.wt)
+        run("git", "commit", "-qm", "the gate as it was", cwd=self.wt)
+        (self.wt / ".husky/pre-push").write_text(f"echo bot >> '{ran}'\n")  # on the disk alone
         self.gate(ran)
 
     # ---------- the work ----------
