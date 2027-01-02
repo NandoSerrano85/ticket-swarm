@@ -14,6 +14,7 @@
   swarm.py memory <project>          what the project knows, with pending notes marked
   swarm.py remember <project> "..."  owner only: add something every bot should know about this project
   swarm.py forget <project> <n>      owner only: remove note n
+  swarm.py suggestion [accept|reject <project>]  owner only: a correction that keeps coming up, offered as a note
   swarm.py new <name> [repo path]    owner only: add a project, from the planner's proposal if there is one
   swarm.py on | off <project>        owner only: turn building on or off for one project
   swarm.py inbox <project> "..."     hand over product information or a request as plain text
@@ -800,6 +801,11 @@ def schedule(st, now, dry, woken):
         ]
     st["closing"] = []
     projs = projects()
+    if not dry:  # before any card is made in this pass
+        said += memory.check(sys.modules[__name__], st, projs)
+
+    def corrected(pr, i, source, *texts):
+        said.extend(memory.correction(sys.modules[__name__], st, pr, projs[pr], i, source, texts))
 
     def park(pr, i, e, why, infra=False, final=False, told=False, log=False, keep=False):
         """Stop an item. In an auto project a glitch is retried, a real failure goes back to the planner once, then it is set aside.
@@ -1118,6 +1124,8 @@ def schedule(st, now, dry, woken):
         v = review.verdict(text)
         if not v:
             return park(pr, i, e, "the reviewer gave no verdict", infra=True)
+        if v == "FAIL":
+            corrected(pr, i, "review", text)
         if e.get("reading") == "pr":
             return read_done(pr, i, e, it, text, v)
         e["reviews"] = e.get("reviews", 0) + 1
@@ -1424,6 +1432,7 @@ def schedule(st, now, dry, woken):
                         save(ROOT / "jobs" / f"{pr}-{i}-check.json", {"sha": e.get("sha"), "text": text})
                         e.update(state="publishing", pid=spawn("publish", pr, i))
                     elif review.verdict(text) == "FAIL":
+                        corrected(pr, i, "checker", text)
                         again(pr, i, e, it, "the checker found: " + text[:5000])
                     else:
                         park(pr, i, e, "the checker gave no verdict", infra=True)
@@ -1609,6 +1618,9 @@ def schedule(st, now, dry, woken):
             elif now - e.get("polled", 0) > 600:
                 e["polled"] = int(now)
                 s, why, heard = steps.look_at_pr(sys.modules[__name__], p, e)
+                wrote = e.pop("wrote", None)
+                if wrote:  # what the owner or another trusted author asked for
+                    corrected(pr, i, "you", *wrote)
                 deep, calm = e.get("deep") if st["quota_until"] <= now else "", s in ("", "unpaid", "green")
                 by_code = p.get("auto") and not p.get("review")
                 mine = e.get("deep") in ("due", "fix", "passed") or e.get("unrun") or e.get("verify_at")
@@ -1760,6 +1772,7 @@ def schedule(st, now, dry, woken):
             st["digest"] = []
 
         said += lessons.tick(sys.modules[__name__], st, now)
+        said += memory.tick(sys.modules[__name__], st, now)
 
     # 2. start new items if there is room
     if st["quota_until"] > now:
@@ -1985,6 +1998,7 @@ def main(a):
         return print(
             "\n".join(
                 f"{k}. {x['note']}  [{x['by']}, {x['from']}{'' if x['kept'] else ', pending merge'}]"
+                f"{'  (' + memory.mark(x) + ')' if x.get('gone') else ''}"
                 for k, x in enumerate(n, 1)
             )
             or "Nothing yet."
@@ -2130,6 +2144,7 @@ def main(a):
         "upgrade",
         "parallel",
         "improve",
+        "suggestion",
     ):
         sys.exit(f"unknown command: {cmd}")
     owner_only()
@@ -2169,6 +2184,8 @@ def main(a):
         upgrade.upgrade(sys.modules[__name__], st, "--back" in a)
     elif cmd == "improve":
         improve.command(me, st, a[1:])
+    elif cmd == "suggestion":
+        memory.command(me, st, a[1:])
     elif cmd == "audit":
         if a[1] not in audited():
             sys.exit("security_audit is not on for that project")

@@ -634,6 +634,7 @@ def look_at_pr(sw, p, e):
             if (c.get("user") or {}).get("login") in who and c.get("created_at", "") > since:
                 text.append(f"{c.get('path')}:{c.get('line') or c.get('original_line') or '?'}: {c.get('body')}")
     if any(x.strip() for x in text):
+        e["wrote"] = [x for x in text if x.strip()]  # swarm.py takes it off at once, and keeps it as corrections
         heard = max([x["createdAt"] for x in said] + [x["submittedAt"] for x in reviews])
         why = "The reviewer asked for changes:\n- " + "\n- ".join(x for x in text if x.strip())
         return "fix", security.redact(why)[:6000], heard

@@ -166,11 +166,11 @@ def alike(a, b):
     return bool(x and y) and (same_start(a) == same_start(b) or 2 * len(x & y) >= max(len(x), len(y)))
 
 
-def groups(rows):
+def groups(rows, like=alike):
     """Rows about one problem together, the one on most items first. Each is compared with a group's first line, so a group never drifts."""
     out = []
     for r in rows:
-        home = next((g for g in out if alike(g[0]["text"], r["text"])), None)
+        home = next((g for g in out if like(g[0]["text"], r["text"])), None)
         home.append(r) if home else out.append([r])
     return sorted(out, key=lambda g: (-items(g), -len(g)))
 
