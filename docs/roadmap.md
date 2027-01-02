@@ -128,7 +128,7 @@ Built, and off by default. A separate bot reads each change and is told nothing 
 - [ ] First scores published
 
 ### 10. Better notes in a project's memory
-Built, and on. Nobody has measured whether it helps. How it works is in [self-improvement.md](self-improvement.md#better-notes-in-a-projects-memory).
+Built, and off by default. Nobody has measured whether it helps. How it works is in [self-improvement.md](self-improvement.md#better-notes-in-a-projects-memory).
 
 - [x] The same correction for three requests makes one suggestion, and nothing reaches a card until the owner accepts it
 - [x] Only trusted authors' comments are kept

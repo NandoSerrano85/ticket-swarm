@@ -1424,7 +1424,7 @@ def schedule(st, now, dry, woken):
                     said += lessons.finished(sys.modules[__name__], st, pr, p, i, e, text, now)
                     text = lessons.without(text)  # what is left may go on the pull request
                     rules = []
-                    if e["state"] == "checking" and p.get("lessons", True):  # rules are for the owner only
+                    if e["state"] == "checking" and p.get("suggest_notes") is True:  # rules are for the owner only
                         rules, text = review.rules(text), review.without_rules(text)
                     if e["state"] == "building":
                         if e.get("fixing"):

@@ -36,8 +36,9 @@ Each project lives in `~/.hermes/swarm/projects/<name>/`. After changing a file 
 | `max_open_prs` | while this many of its pull requests are waiting, the project starts nothing new (5 if not set). One that is being fixed or merged does not count. If this is not a number, nothing new starts either. 0 or less and fractions work as in `max_builders`. You are told when it happens, and `swarm status` says so for as long as it lasts |
 | `local` | `true` for a repo with a plain git remote and no GitHub. It is merged automatically |
 | `security_audit` | weekly audit by the officer |
-| `lessons` | `false`: this project's bots are not asked [what slowed them down](self-improvement.md#problems-that-bots-report), and nothing they say about it is kept. Also their cards ask for no `RULE:` line and no [correction is kept or suggested](self-improvement.md#corrections-that-keep-coming-up). On if not set |
-| `check_notes` | `false`: notes that [name a file which is gone](self-improvement.md#notes-that-name-a-file-which-is-gone) are neither marked nor left off the cards. On if not set |
+| `lessons` | `false`: this project's bots are not asked [what slowed them down](self-improvement.md#problems-that-bots-report), and nothing they say about it is kept. On if not set |
+| `suggest_notes` | `true`: checkers and reviewers are asked for a `RULE:` line, their lines and what you ask to have fixed are kept, and a [correction that keeps coming up](self-improvement.md#corrections-that-keep-coming-up) is offered to you as a note. Off if not set |
+| `check_notes` | `true`: a note that [names a file which is gone](self-improvement.md#notes-that-name-a-file-which-is-gone) is marked, and left off the cards where it is clear. Off if not set |
 | `frontend` | rarely needed. Changes to screens are recognised and checked without it. It overrides how, and `false` turns that off. See [Frontend work](frontend.md) |
 
 ## Where work comes from

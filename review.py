@@ -53,8 +53,8 @@ def request(sw, project, e):
 
 
 def for_card(p):
-    """`"lessons": false` in a project's harness.json takes the invitation off its cards."""
-    return INVITE if p.get("lessons", True) else ""
+    """The invitation, if the project's harness.json says `"suggest_notes": true`."""
+    return INVITE if p.get("suggest_notes") is True else ""
 
 
 def rules(text):

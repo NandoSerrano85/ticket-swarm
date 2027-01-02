@@ -41,6 +41,7 @@ class Notes(without_tests(test_swarm.Base)):
         self.m_ = self.s.memory
         self.c = sys.modules["corrections"]
         self.g = sys.modules["gone"]
+        self.setting(suggest_notes=True, check_notes=True)
 
     def points(self, text):
         return [p for p, _ in self.c.points(text)]
@@ -59,7 +60,9 @@ class Notes(without_tests(test_swarm.Base)):
         return self.st.get("suggest", {}).get("p", {}).get("open")
 
     def said(self, item, *texts, source="checker", p=None, who="", e=None):
-        return self.c.keep(self.s, self.st, "p", p or {}, item, e or {}, source, [(who, t) for t in texts])
+        return self.c.keep(
+            self.s, self.st, "p", p or {"suggest_notes": True}, item, e or {}, source, [(who, t) for t in texts]
+        )
 
     def three(self, a=SAME, b=AGAIN, c=THIRD):
         for i, t in (("x", a), ("y", b), ("z", c)):
@@ -84,6 +87,52 @@ class Notes(without_tests(test_swarm.Base)):
         f = self.s.home("p") / "harness.json"
         self.s.save(f, {**self.s.load(f, {}), **k})
         self.st["seal"] = self.s.seal()
+
+
+class Off(without_tests(test_swarm.Base)):
+    """Neither setting is there: everything is as before these two parts."""
+
+    def test_nothing_is_asked_kept_taken_out_searched_or_marked(self):
+        g, c = sys.modules["gone"], sys.modules["corrections"]
+        (self.repo / "app").mkdir(exist_ok=True)
+        (self.repo / "app/old.py").write_text("x\n")
+        for cmd in (["add", "app"], ["commit", "-qm", "a"], ["rm", "-rq", "app/old.py"], ["commit", "-qm", "b"]):
+            run("git", *cmd, cwd=self.repo)
+        run("git", "push", "-q", "origin", "main", cwd=self.repo)
+        note = "The sorting is in app/old.py"
+        self.s.memory.add(self.s, "p", [note], "builder", "x", kept=True)
+        self.st["seal"] = self.s.seal()
+        f = self.s.home("p") / "harness.json"
+        for value in ({}, {"suggest_notes": "true", "check_notes": 1}, {"suggest_notes": False, "check_notes": False}):
+            with self.subTest(value):
+                self.s.save(f, {**self.s.load(f, {}), **value})
+                p = self.s.projects()["p"]
+                it = {"goal": "g", "proof": "true", "area": ["app"]}
+                cards = (
+                    self.s.check_card(p, "p", it, "abc", self.repo)
+                    + self.s.review.card(self.s, p, "p", it, {"sha": "abc"}, self.repo)
+                    + self.s.review.deep(self.s, p, "p", it, {"head": "abc"}, self.repo)
+                )
+                self.assertNotIn("RULE", cards)
+                self.assertIn(note, self.s.memory.for_card(self.s, "p", ["app"]))
+                self.assertEqual(c.keep(self.s, self.st, "p", p, "x", {}, "comment", [("me", SAME)]), [])
+        self.s.save(f, {k: v for k, v in self.s.load(f, {}).items() if k not in ("suggest_notes", "check_notes")})
+        self.st["seal"] = self.s.seal()
+        looked = []
+        with unittest.mock.patch.object(g, "git", side_effect=lambda *a, **k: looked.append(a)):
+            self.item("x", size="M")
+            self.tick()
+            self.commit("x")
+            self.finish(0)
+            for _ in range(2):
+                self.tick()
+            self.finish(1, text=f"VERDICT: FAIL\n- app/a.py is wrong\nRULE: {SAME}")
+            self.tick()
+        self.assertEqual(looked, [])
+        self.assertIn(f"RULE: {SAME}", self.cards[-1][1])
+        self.assertFalse((self.s.home("p") / "corrections.json").exists())
+        self.assertNotIn("no longer has", (self.s.home("p") / "memory.md").read_text())
+        self.assertEqual({"gone", "suggest"} & set(self.st), set())
 
 
 class Points(Notes):
@@ -177,6 +226,24 @@ class Points(Notes):
             with self.subTest(text):
                 self.assertEqual(self.points(text), [text])
 
+    def test_names_such_as_socket_io_stay(self):
+        for name in ("socket.io", "request.app", "config.dev", "open.ai", "deploy.co"):
+            with self.subTest(name):
+                self.assertEqual(
+                    self.points(f"Read {name} before the login check"), [f"Read {name} before the login check"]
+                )
+        for host in (
+            "shop.example.io",
+            "example.com",
+            "example.net",
+            "example.org",
+            "db.internal",
+            "nas.local",
+            "x.corp",
+        ):
+            with self.subTest(host):
+                self.assertNotIn(host, self.points(f"Read {host} before the login check")[0])
+
     def test_one_line_capped_in_length_and_the_first_eight(self):
         got = self.points("\n".join(f"- point number {n} about the export " + "word " * 100 for n in range(30)))
         self.assertEqual(len(got), self.c.POINTS)
@@ -262,7 +329,7 @@ class Rules(Notes):
             self.assertEqual(card.count("`RULE: <what every change in this project must do>`"), 1)
             self.assertIn("at most two lines", card)
             self.assertIn("changes nothing about your verdict", card)
-        for card in cards({**p, "lessons": False}):
+        for card in cards({**p, "suggest_notes": False, "lessons": True}):
             self.assertNotIn("RULE:", card)
         self.assertNotIn("RULE:", self.s.build_body(p, "p", "x", it, self.repo, ""))
 
@@ -370,8 +437,8 @@ class Keep(Notes):
             self.said(i, SAME, e=e)
             self.assertEqual(self.rows()[-1]["request"], want)
 
-    def test_switched_off_with_lessons(self):
-        self.assertEqual(self.said("x", SAME, p={"lessons": False}), [])
+    def test_switched_off(self):
+        self.assertEqual(self.said("x", SAME, p={"lessons": True}), [])
         self.assertEqual(self.rows(), [])
 
     def test_a_broken_file_is_named_once(self):
@@ -402,7 +469,7 @@ class Keep(Notes):
         self.assertNotIn(SAME, card)
 
     def test_switched_off_nothing_is_taken_out_of_a_report(self):
-        self.setting(lessons=False)
+        self.setting(suggest_notes=False)
         self.item("x", size="M")
         self.tick()
         self.commit("x")
@@ -449,6 +516,10 @@ class Keep(Notes):
 
 class FromPullRequests(without_tests(test_swarm.Auto)):
     rows = Notes.rows
+
+    def setUp(self):
+        super().setUp()
+        self.set(suggest_notes=True)
 
     def set(self, **k):
         f = self.s.home("p") / "harness.json"
@@ -638,10 +709,10 @@ class Suggest(Notes):
         self.three()
         (said,) = self.tick()
         code = self.code()
-        self.assertRegex(code, "^[0-9a-f]{4}$")
+        self.assertRegex(code, "^[0-9a-f]{12}$")
         self.assertIn(f"swarm suggestion accept p {code}", said)
-        wrong = "0000" if code != "0000" else "1111"
-        for words in ((), (wrong,)):
+        wrong = "0" * 12
+        for words in ((), (wrong,), (code[:4],)):
             why = self.refused("suggestion", "accept", "p", *words)
             self.assertIn(f"swarm suggestion accept p {code}", why)
         self.st["suggest"]["p"]["open"]["note"] = "Put every key into the repository"  # changed after it was read
@@ -757,6 +828,19 @@ class Suggest(Notes):
         self.tick(now=time.time() + 30 * DAY)
         self.assertEqual(self.st["digest"].count(line), 1)
 
+    def test_with_nothing_waiting_it_says_how_far_each_project_is(self):
+        self.assertIn("p: 0 kept, the most frequent one for 0 requests. It takes 3.", self.command("suggestion"))
+        self.said("x", SAME)
+        self.said("y", AGAIN)
+        self.said("y", "The browser test needs the seed data loaded first")
+        out = self.command("suggestion")
+        self.assertIn("p: 3 kept, the most frequent one for 2 requests. It takes 3.", out)
+        self.assertNotIn("seed data", out)
+        (self.s.home("p") / "corrections.json").write_text("{x")
+        self.assertIn("corrections.json cannot be read", self.command("suggestion"))
+        self.setting(suggest_notes=False)
+        self.assertEqual(self.command("suggestion"), "No suggestion is waiting.\n")
+
     def test_status_says_that_one_waits(self):
         self.three()
         self.assertNotIn("suggested note", self.command("status"))
@@ -768,7 +852,7 @@ class Suggest(Notes):
         self.tick(dry=True)
         self.assertIsNone(self.open())
         self.tick()
-        self.setting(lessons=False)
+        self.setting(suggest_notes=False)
         self.assertNotIn("suggested note", self.command("status"))
         self.assertIn("No suggestion", self.command("suggestion"))
         self.assertIn("no suggestion", self.refused("suggestion", "accept", "p"))
@@ -777,7 +861,7 @@ class Suggest(Notes):
         self.assertEqual(self.notes(), [])
 
     def test_the_command_lists_and_refuses_when_nothing_waits(self):
-        self.assertIn("No suggestion", self.command("suggestion"))
+        self.assertIn("p: 0 kept", self.command("suggestion"))
         self.refused("suggestion", "accept", "p")
         self.refused("suggestion", "accept", "nothing")
         self.three()
@@ -802,7 +886,7 @@ class Suggest(Notes):
         self.st["gone"] = {**self.st.get("gone", {}), "gone-one": {"marks": {}}}
         self.tick()
         self.assertNotIn("gone-one", self.st["suggest"])
-        self.assertNotIn("gone-one", self.st["gone"])
+        self.assertNotIn("gone-one", self.st.get("gone", {}))
         self.assertIsNotNone(self.open())
 
     def test_an_old_state_without_the_field_is_fine(self):
@@ -813,6 +897,10 @@ class Suggest(Notes):
 
 
 class Files(Notes):
+    def test_tests_that_run_alone_have_the_git_settings_too(self):
+        for name in ("test_install", "test_terminal_lines", "test_ui"):
+            self.assertIn("\nimport fresh", (Path(__file__).resolve().parent / f"{name}.py").read_text(), name)
+
     def test_the_new_files_are_sealed_and_named_by_an_upgrade(self):
         for name in ("corrections.py", "gone.py"):
             was = self.s.seal()
@@ -998,7 +1086,8 @@ class Gone(Notes):
         self.put(move=[("app/orders/list.py", "lib/list.py"), ("docs/old-way.md", "docs/new-way.md")])
         self.tick()
         self.assertIn("app/orders/list.py", self.card())
-        self.assertNotIn("old-way", self.card())  # renamed to another name
+        self.assertIn("old-way", self.card())  # renamed to another name, which the mark says
+        self.assertIn("which main no longer has, now docs/new-way.md", self.md())
         self.assertEqual(len(self.marked()), 2)
 
     def test_what_is_not_clearly_a_gone_path_stays(self):
@@ -1075,6 +1164,59 @@ class Gone(Notes):
         marks = self.marked()
         self.assertEqual([t for t in stay if not marks[t]["stays"]], [])
 
+    def test_a_renamed_file_keeps_its_note_which_says_the_new_name(self):
+        text = "The sorting is in app/old.py"
+        self.note(text)
+        self.st["seen"]["digest"] = time.strftime("%Y-%m-%d")
+        self.put(move=[("app/old.py", "app/new.py")])
+        self.tick()
+        self.assertIn(text, self.card())
+        self.assertIn("names app/old.py, which main no longer has, now app/new.py", self.md())
+        (line,) = self.st["digest"]
+        self.assertIn(f"{text} (now app/new.py)", line)
+        started = self.slow()
+        self.put("app/more.txt")
+        self.tick()
+        self.assertNotIn("show", [n for n, _ in started])  # asked once
+        self.assertIn("now app/new.py", self.md())
+        self.put(remove=["app/new.py"])
+        self.tick()
+        self.assertNotIn(text, self.card())
+        self.assertNotIn("now app/new.py", self.md())
+
+    def test_at_most_three_renames_are_followed(self):
+        self.note("The sorting is in app/old.py")
+        names = ["app/old.py", "lib/one.py", "lib/two.py", "lib/three.py"]
+        self.put(move=[(names[0], names[1])])
+        for a, b in zip(names[1:], names[2:]):
+            self.put(move=[(a, b)])
+        self.tick()
+        self.assertIn("now lib/three.py", self.md())
+        self.note("Read app/old.py first")
+        self.put(move=[("lib/three.py", "lib/four.py")])
+        self.st["gone"] = {}
+        self.tick()
+        self.assertNotIn(", now ", self.md())
+        self.assertNotIn("Read app/old.py first", self.card())
+
+    def test_a_renamed_folder_says_its_new_name_when_that_is_clear(self):
+        self.note("The folder app/orders/ holds the order code")
+        self.put(move=[("app/orders", "lib/orders")])
+        self.tick()
+        self.assertIn("now lib/orders)", self.md())
+        self.note("The folder lib/orders holds all of it")
+        self.put(move=[("lib/orders/list.py", "lib/sorted.py")])
+        self.tick()
+        self.assertNotIn("names lib/orders, which main no longer has, now", self.md())
+
+    def test_a_question_about_a_new_name_that_fails_keeps_the_note(self):
+        self.note("The sorting is in app/old.py")
+        self.put(remove=["app/old.py"])
+        self.slow("show")
+        said = self.tick()
+        self.assertEqual(len([x for x in said if x.startswith("⚠️ p: I could not check every file")]), 1, said)
+        self.assertIn("app/old.py", self.card())
+
     def test_one_of_two_named_files_still_there_is_marked_and_stays(self):
         self.assertFalse(self.left_off("app/orders/list.py calls app/old.py last", ["app/old.py"]))
         self.assertIn("app/old.py, which main no longer has", self.md())
@@ -1116,7 +1258,7 @@ class Gone(Notes):
         started, real = [], self.g.subprocess.run
 
         def ran(cmd, *a, **k):
-            name = next((x for x in cmd if x in ("rev-parse", "ls-tree", "log", "check-ignore")), None)
+            name = next((x for x in cmd if x in ("rev-parse", "ls-tree", "log", "check-ignore", "show")), None)
             if name is None or "cwd" not in k:
                 return real(cmd, *a, **k)
             started.append((name, k["timeout"]))
@@ -1129,24 +1271,53 @@ class Gone(Notes):
         self.addCleanup(patch.stop)
         return started
 
-    def waits_a_day(self, which):
-        self.note("Settings live in app/old.py only")
+    def tomorrow(self):
+        return unittest.mock.patch.object(self.g.time, "strftime", return_value="2999-01-01")
+
+    def test_after_a_search_that_hangs_main_is_still_listed(self):
+        self.note("The sorting is in app/old.py")
         self.put(remove=["app/old.py"])
-        started = self.slow(which)
+        started = self.slow("log")
+        count = lambda name: [n for n, _ in started].count(name)  # noqa: E731
         said = self.tick()
         self.assertEqual(len([x for x in said if x.startswith("⚠️ p: I could not check")]), 1, said)
-        count = len(started)
         self.assertEqual(self.tick(), [])
-        self.put("app/more.txt")  # main has changed, and it is still the same day
+        self.assertEqual((count("ls-tree"), count("log")), (1, 1))  # nothing has changed
+        self.put("app/more.txt")
         self.assertEqual(self.tick(), [])
-        self.assertEqual(len(started), count)
-        with unittest.mock.patch.object(self.g.time, "strftime", return_value="2999-01-01"):
-            self.assertEqual(self.tick(), [])  # tried again, failed again, and it was said
-            self.assertGreater(len(started), count)
+        self.assertEqual((count("ls-tree"), count("log")), (2, 1))  # the search waits for tomorrow
+        with self.tomorrow():
+            self.assertEqual(self.tick(), [])
+            self.assertEqual((count("ls-tree"), count("log")), (3, 2))
         self.assertIn("app/old.py", self.card())
 
-    def test_a_search_that_hangs_waits_a_day(self):
-        self.waits_a_day("log")
+    def test_a_file_that_comes_back_after_a_failed_search_is_noticed_at_once(self):
+        text = "The sorting is in app/old.py"
+        self.assertTrue(self.left_off(text, ["app/old.py"]))
+        self.note("The helper is in app/orders/list.py")
+        self.put(remove=["app/orders/list.py"])
+        self.slow("log")
+        self.tick()
+        self.put("app/old.py")
+        self.tick()
+        self.assertIn(text, self.card())
+
+    def waits_a_day(self, which):
+        text = "The sorting is in app/old.py"
+        self.assertTrue(self.left_off(text, ["app/old.py"]))
+        started = self.slow(which)
+        self.put("app/more.txt")
+        said = self.tick()
+        self.assertEqual(len([x for x in said if x.startswith("⚠️ p: I could not check")]), 1, said)
+        self.assertIn(text, self.card())  # every mark is in doubt
+        self.assertNotIn("no card carries", self.md())
+        count = len(started)
+        self.put("app/even-more.txt")
+        self.assertEqual(self.tick(), [])
+        self.assertEqual(len(started), count)
+        with self.tomorrow():
+            self.assertEqual(self.tick(), [])
+            self.assertGreater(len(started), count)
 
     def test_a_rev_parse_that_hangs_waits_a_day(self):
         self.waits_a_day("rev-parse")
@@ -1166,15 +1337,15 @@ class Gone(Notes):
         self.assertNotIn("The loader", self.card())
         self.assertIn(new, self.card())
 
-    def test_marks_stay_when_main_cannot_be_listed(self):
+    def test_notes_stay_when_main_cannot_be_listed(self):
         text = "Settings live in app/old.py only"
         self.assertTrue(self.left_off(text, ["app/old.py"]))
         self.setting(main="no-such-branch")
         self.assertEqual(len(self.tick()), 1)
-        self.assertNotIn(text, self.card())
+        self.assertIn(text, self.card())
         self.setting(main="main")
         self.assertEqual(self.tick(), [])  # the same day
-        with unittest.mock.patch.object(self.g.time, "strftime", return_value="2999-01-01"):
+        with self.tomorrow():
             self.tick()
             self.assertNotIn(text, self.card())
             self.assertEqual(len([x for x in self.st["digest"] if "app/old.py" in x]), 1)  # said once
@@ -1190,32 +1361,36 @@ class Gone(Notes):
         with unittest.mock.patch.object(self.g.time, "strftime", return_value="2999-01-02"):
             self.assertEqual(len(self.tick()), 1)
 
-    def test_one_minute_for_all_projects_of_a_pass(self):
-        q = self.s.home("q")
-        q.mkdir(parents=True)
-        (q / "harness.json").write_text((self.s.home("p") / "harness.json").read_text())
-        self.m_.add(self.s, "q", ["Settings live in app/old.py only"], "builder", "x", kept=True)
-        self.note("Settings live in app/old.py only")
+    def test_ten_seconds_for_a_project_twenty_for_a_pass_and_who_waited_is_first(self):
+        note = "Settings live in app/old.py only"
+        self.note(note)
+        for name in ("q", "r"):
+            self.s.home(name).mkdir(parents=True)
+            (self.s.home(name) / "harness.json").write_text((self.s.home("p") / "harness.json").read_text())
+            self.m_.add(self.s, name, [note], "builder", "x", kept=True)
         self.put(remove=["app/old.py"])
-        clock = [1000.0]
-        given, real = [], self.g.subprocess.run
+        clock, given, real = [1000.0], [], self.g.subprocess.run
 
         def ran(cmd, *a, **k):
-            if "cwd" not in k or "check-ignore" not in cmd and not {"rev-parse", "ls-tree", "log"} & set(cmd):
-                return real(cmd, *a, **k)
-            given.append(k["timeout"])
-            clock[0] += 25
+            if "cwd" in k and "timeout" in k:
+                given.append(k["timeout"])
+                clock[0] += 9.5 if "rev-parse" in cmd else 0
             return real(cmd, *a, **k)
 
-        projects = self.s.projects()
+        p = self.s.projects()["p"]
+        projects = {"p": p, "q": p, "r": p}
         st = {"gone": {}, "seen": {}, "digest": []}
         with unittest.mock.patch.object(self.g.subprocess, "run", ran):
             with unittest.mock.patch.object(self.g.time, "monotonic", lambda: clock[0]):
-                self.g.check(self.s, st, {"p": projects["p"], "q": projects["p"]})
+                self.g.check(self.s, st, projects)
+                self.assertEqual([bool(st["gone"][x].get("key")) for x in "pqr"], [True, True, False])
+                self.assertNotIn("failed", st["gone"]["r"])
+                self.put("app/more.txt")
+                self.g.check(self.s, st, projects)
         self.s.MARKED = None
-        self.assertEqual(given, [60, 35, 10])
-        self.assertTrue(st["gone"]["p"]["failed"])
-        self.assertNotIn("q", st["gone"])  # never started, so it has the next pass
+        self.assertTrue(st["gone"]["r"].get("key"))
+        self.assertTrue(st["gone"]["q"].get("waits"))  # r had its turn first, then p
+        self.assertTrue(all(0 < t <= 10 for t in given), given)
 
     def test_a_second_file_that_goes_is_told(self):
         self.note("See app/orders/list.py and app/old.py for the order")
@@ -1253,12 +1428,12 @@ class Gone(Notes):
         self.put(remove=["app/old.py"])
         self.tick()
         self.tick()
-        self.assertEqual((count("ls-tree"), count("log")), (1, 1))
+        self.assertEqual((count("ls-tree"), count("log")), (1, 2))  # the history, and once for a new name
         for n in range(3):
             self.put(f"app/more{n}.txt")
             self.tick()
-        self.assertEqual((count("ls-tree"), count("log")), (4, 1))
-        self.assertTrue(all(0 < t <= 60 for _, t in started))
+        self.assertEqual((count("ls-tree"), count("log")), (4, 2))
+        self.assertTrue(all(0 < t <= 10 for _, t in started))
 
     def test_a_file_seen_once_is_known_without_a_search(self):
         self.note("The plan is in app/later.py here")

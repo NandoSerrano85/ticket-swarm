@@ -4,6 +4,8 @@ import re
 import unittest
 from pathlib import Path
 
+import fresh  # noqa: F401  the git settings of the tests
+
 PROFILES = Path(__file__).resolve().parent.parent / "staged/profiles"
 BEFORE = {"builder": 2894, "checker": 2556}  # bytes, before the section was added
 MOST = 400
