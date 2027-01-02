@@ -9,6 +9,7 @@ python3 -B tests/test_score.py
 python3 -B tests/test_improve.py
 python3 -B tests/test_lessons.py
 python3 -B tests/test_lessons_wiring.py
+python3 -B tests/test_notes.py
 python3 -B tests/test_review.py
 python3 -B tests/test_demo.py
 python3 -B tests/test_demo_checker.py
