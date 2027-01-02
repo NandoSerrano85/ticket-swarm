@@ -16,6 +16,13 @@ MARK = "<!-- ticket-swarm: code review -->"  # on the swarm's own comment, so it
 WAITS = ("due", "fix", "fixing", "failed", "left")  # in these, code must not merge it
 MOST = 3  # reviews of one pull request, as many as there are rounds of fixes
 LIMIT = 20_000  # characters of what a review found. GitHub takes 65,536 in a comment
+INVITE = (  # for the checker and the code reviewer. What they write there is kept by corrections.py
+    "\nIf you fail this change and the same mistake could be made again in other work, you may add at most two lines "
+    "`RULE: <what every change in this project must do>`. Write a rule, not what went wrong, with no file, name, key or "
+    "person in it. Write none if there is no such rule. The line changes nothing about your verdict.\n"
+)
+# a line with the word VERDICT in it is never taken for a rule, so that taking rules off cannot change a verdict
+RULE = re.compile(r"^(?![^\n]*(?i:VERDICT))[ \t*_`#-]*RULE[*_`]*[ \t]*:[*_`]*(.*)\n?", re.M)
 
 
 def wanted(p):
@@ -45,6 +52,24 @@ def request(sw, project, e):
     return src if k and not k.startswith("retry-") and src.exists() else None
 
 
+def for_card(p):
+    """`"lessons": false` in a project's harness.json takes the invitation off its cards."""
+    return INVITE if p.get("lessons", True) else ""
+
+
+def rules(text):
+    """At most two rules of a summary. A bot that copies the example from its card has said nothing."""
+    found = (x.strip(" \t*_") for x in RULE.findall(text or ""))
+    return [x for x in found if len(x) > 8 and not re.match(r"\W*what every change", x)][:2]
+
+
+def without_rules(text):
+    """What goes to a builder, a pull request and a checker. The rules are for the owner. A fail that says nothing else keeps
+    them, because a builder has to know what is wrong."""
+    rest = RULE.sub("", text or "")
+    return text if verdict(text) == "FAIL" and not short(rest) else rest
+
+
 def card(sw, p, project, it, e, wt):
     """Only the request, the rules and the change. Test results, notes from other bots, what code noticed and earlier verdicts
     are left out, because each of them hints at what to think."""
@@ -55,6 +80,7 @@ def card(sw, p, project, it, e, wt):
         + f"\nProject rules: {p['rules']}\n\nThe code is in {wt}. Read the change with:\n\n"
         f"git diff origin/{p.get('main', 'main')}...{e['sha']}\n\n"
         "Do not change any file. Finish with kanban_complete and a summary that starts `VERDICT: PASS` or `VERDICT: FAIL`.\n"
+        + for_card(p)
     )
 
 
@@ -77,7 +103,7 @@ def deep(sw, p, project, it, e, wt):
         "fixed and that is only possible elsewhere, start its line with `OUTSIDE:`. The pull request is then left to a person.\n\n"
         "What you find is written on the pull request, and a builder fixes it there. Do not change any file. Finish with "
         "kanban_complete and a summary that starts `VERDICT: FAIL` if something must be fixed, or else `VERDICT: PASS`. After "
-        "either, list what you found, also the small things.\n"
+        "either, list what you found, also the small things.\n" + for_card(p)
     )
 
 

@@ -1,3 +1,5 @@
+# The tests use this file in place of the computer's own git settings (see fresh.py), so settings for all users, such as
+# a core.hooksPath, are not seen by them either.
 [maintenance]
 	auto = false
 [receive]
