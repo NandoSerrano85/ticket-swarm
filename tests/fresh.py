@@ -1,6 +1,7 @@
 """The harness modules are loaded once and shared by all tests. A fake that one test leaves in them would reach the next."""
 
 import importlib
+import os
 import sys
 from pathlib import Path
 
@@ -8,6 +9,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 NAMES = [f.stem for f in ROOT.glob("*.py") if f.stem not in ("swarm", "install")]
 LOADED = {m: dict(vars(m)) for m in map(importlib.import_module, NAMES)}
+
+# git tidies in the background after a commit or a push, and its lock file goes while a test copies or deletes the folder.
+# These settings take the place of the computer's own. Your `~/.gitconfig` still counts
+os.environ.setdefault("GIT_CONFIG_SYSTEM", str(ROOT / "tests/gitconfig"))
 
 
 def modules():
