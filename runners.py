@@ -30,6 +30,7 @@ import urllib.parse
 from pathlib import Path
 
 import codex
+import container
 import frontend
 import inside
 import review
@@ -1040,8 +1041,9 @@ def push(sw, p, wt, args, timeout, again=False):
     gate that fails is run once more without the change, to see whose fault it is.
 
     Where a bot with a sandbox has worked, the folder holds what the bot wrote, and a hook that runs `make` or `npm`
-    runs that. So the owner's pre-push gate runs by itself first, without tokens, and then the push runs no hook."""
-    if not seen_by_a_bot(sw, wt).exists():
+    runs that. So the owner's pre-push gate runs by itself first, without tokens, and then the push runs no hook. With
+    `"gate": true` in `container` it runs so too, wherever the bot worked, and in a container. That can raise `Stopped`."""
+    if not seen_by_a_bot(sw, wt).exists() and not container.gated(p):
         return "", sw.sh(["git", "push", *args], cwd=wt, timeout=timeout), False
     try:
         return gated_push(sw, p, wt, args, timeout, again)
@@ -1053,6 +1055,7 @@ def gated_push(sw, p, wt, args, timeout, again):
     end = time.monotonic() + timeout  # for all parts together
     left = lambda: max(1, end - time.monotonic())  # noqa: E731
     gate, file, folder = owners_gate(sw, p, wt)
+    boxed = container.gated(p)
     told, dry = would_push(sw, wt, args, left())  # this first, so that a `main` that moved is seen as that
     if dry.returncode:
         return "", hidden(dry, told), False
@@ -1076,8 +1079,15 @@ def gated_push(sw, p, wt, args, timeout, again):
         with in_place(sw, p, wt, folder):
             runs = file and os.path.isfile(os.path.join(wt, file)) and os.access(os.path.join(wt, file), os.X_OK)
             cmds = [*gate, *([shlex.quote(file)] if runs else [])]  # git ignores one that it cannot run
+            mounts = []
+            if boxed and cmds:
+                mounts = hook_mounts(sw, wt, file) if runs else []
+                container.begin(sw, p, wt)  # before the first run: is Docker there, and is nothing left running
             for call in calls if cmds else []:
-                r = run_gate(sw, wt, cmds, call, left())
+                if boxed:
+                    r = container.run(sw, p, boxed_gate(cmds, call), wt, left, mounts=mounts)
+                else:
+                    r = run_gate(sw, wt, cmds, call, left())
                 if r.returncode:
                     failed = r
                     break
@@ -1097,15 +1107,18 @@ def gated_push(sw, p, wt, args, timeout, again):
 
     failed = once(told, left)
     if failed:
-        failed.stderr += "\n(The swarm ran this pre-push gate by itself, without the tokens of your environment.)"
+        how = "in the container" if boxed else "without the tokens of your environment"
+        failed.stderr += f"\n(The swarm ran this pre-push gate by itself, {how}.)"
         swept()
         late = failed.returncode == 124
         if again and clean and not late and not sw.docker_off(failed.stdout + failed.stderr):
             if fails_without(sw, p, wt, head, told, once, timeout):
-                why = (
-                    "your pre-push gate fails also without this change, so no bot is to blame. It runs without the "
-                    "tokens of your environment. So nothing is pushed"
+                where = (
+                    "It ran in the container, with only what the image has"
+                    if boxed
+                    else "It runs without the tokens of your environment"
                 )
+                why = f"your pre-push gate fails also without this change, so no bot is to blame. {where}. So nothing is pushed"
                 swept()
                 return why, hidden(failed, told), True
             swept()
@@ -1172,6 +1185,31 @@ def run_gate(sw, wt, gate, call, timeout):
         env = {"GIT_PREFIX": "", "GIT_EXEC_PATH": exec_path, "PATH": path}
         env.update({"GIT_DIR": git_dir} if git_dir else {})
         return sw.sh_alone(f"rc=0\n{script}exit $rc", wt, timeout, env)
+
+
+def boxed_gate(gate, call):
+    """`run_gate` as one command for a container: git's folder and the arguments, and the lines on a pipe, so that no
+    file has to be mounted for them. The image has its own `PATH` and git. A URL loses what it holds to sign in with."""
+    name, url, git_dir, _, _, lines = (os.fsdecode(x) for x in call)
+    words = " ".join(shlex.quote(re.sub(r"://[^/?#]*@", "://", x)) for x in (name, url))
+    env = "export GIT_PREFIX=" + (f" GIT_DIR={shlex.quote(git_dir)}" if git_dir else "")
+    script = "".join(f"printf %s {shlex.quote(lines)} | {cmd} {words} || rc=$?\n" for cmd in gate)
+    return f"{env}\nrc=0\n{script}exit $rc"
+
+
+def hook_mounts(sw, wt, file):
+    """What a container needs besides, to run the hook `file`. One with a relative path is in the copy of the folder, and
+    one in git's own folder of hooks is there too. Any other file is mounted alone, read-only, at the same path."""
+    if not os.path.isabs(file):
+        return []
+    kept, real = os.path.join(common_folder(sw, wt), "hooks"), os.path.realpath(file)
+    there = within(file, kept)
+    if there and within(real, kept):
+        return []
+    at = real if there else file  # a link in git's folder leads to where it leads
+    if re.search(r'[,"\n]', real + at):
+        raise Unfit(f"your pre-push hook {file} has a comma or a quote in its path, and cannot be given to a container")
+    return [(real, at, ",readonly")]
 
 
 def owners_gate(sw, p, wt):

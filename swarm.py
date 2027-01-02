@@ -1350,7 +1350,7 @@ def schedule(st, now, dry, woken):
                 if is_back(pr, p, e):
                     e.pop("waits")
                     e["why"] = ""
-                    if e["state"] in ("preparing", "verifying"):
+                    if e["state"] in ("preparing", "verifying", "merging"):
                         e["pid"] = spawn(STEPS[e["state"]], pr, i)
                     elif e["state"] == "publishing":  # through the queue, so still one at a time in each repo
                         e.update(state="queued", queued=e.get("queued") or int(now))
@@ -1515,7 +1515,7 @@ def schedule(st, now, dry, woken):
                             f"Plan the smallest fix.\n\n{r.get('tail', '')}",
                         )
                         said.append(f"⚠️ {pr}: `{r['broken']}` fails on main itself. A fix is being planned first.")
-                elif not r["ok"] and kind == "merge":
+                elif not r["ok"] and kind == "merge" and "midway" not in r:  # else a container could not do its work
                     if r.get("unpaid"):  # nobody's fault. It waits as an open pull request and is looked at again
                         e.update(state="pr", unrun=True, polled=int(now), why=r["why"])
                         unpaid(pr, e, r["unpaid"])

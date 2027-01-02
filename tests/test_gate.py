@@ -13,6 +13,7 @@ import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_container import Fake  # noqa: E402
 from test_review import without_tests  # noqa: E402
 from test_runners import PASS, Base  # noqa: E402
 
@@ -1303,6 +1304,292 @@ class Steps(Gate):
                 why, code, out = self.push(wt, "-u", "origin", self.branch, timeout=77)
         self.assertEqual((why, code), ("", 0), out)
         self.assertEqual(done, [(["git", "push", "-u", "origin", self.branch], wt, self.s.ENV, 77)])
+
+
+# a hook that says where it runs: Docker is fake, and sets `INSIDE` in a container
+WHERE = 'echo "where=${INSIDE:-outside}" >> @OUT@'
+
+
+class Boxed(Fake, without_tests(Steps)):
+    """`"gate": true` in `container`: the gate runs in a container, like a check. Docker is fake, as in test_container.py."""
+
+    def setUp(self):
+        super().setUp()
+        Fake.fake(self)  # `fake` is the folder of the fake `claude` here
+        self.box()
+
+    def box(self, **k):
+        self.set(container={"image": "app:dev", "gate": True, **k})
+
+    def where(self, more=""):
+        """A hook that notes that it ran, and where."""
+        return self.says("owner", WHERE.replace("@OUT@", shlex.quote(str(self.d / "where"))) + "\n" + more)
+
+    def places(self):
+        f = self.d / "where"
+        return [x.split("=")[1] for x in f.read_text().split()] if f.exists() else []
+
+    def hook(self, more=""):
+        return self.write(self.repo / ".git/hooks/pre-push", self.where(more))
+
+    def nothing_pushed(self):
+        self.assertNotIn(self.branch, self.remote())
+
+    def mounts(self, call):
+        return [x for k, x in zip(call, call[1:]) if k == "--mount"]
+
+    def usual(self, wt):
+        """What every command in a container gets."""
+        git = os.path.realpath(self.repo / ".git")
+        return [
+            f"type=bind,source={wt}.box,target={wt}",
+            f"type=bind,source={wt}/.git,target={wt}/.git,readonly",
+            f"type=bind,source={git},target={git},readonly",
+        ]
+
+    def test_the_gate_runs_in_a_container_and_the_push_runs_no_hook(self):
+        self.husky(self.where())
+        for seen, i in ((True, "x"), (False, "y")):  # also where no bot with a sandbox has worked
+            with self.subTest(seen=seen):
+                wt = self.folder(i, seen=seen)
+                why, code, out = self.push(wt)
+                self.assertEqual((why, code), ("", 0), out)
+                self.assertIn(self.branch, self.remote())
+        self.assertEqual((self.ran(), self.places()), (["owner"] * 2, ["yes"] * 2))
+        self.assertEqual(len(self.calls()), 2)
+        a = self.calls()[-1]
+        self.assertEqual(self.mounts(a), self.usual(wt))
+        self.assertEqual([b for x, b in zip(a, a[1:]) if x == "--network"], ["none"])
+        self.assertEqual(a[-5:-2], ["--entrypoint", "sh", "app:dev"])
+
+    def test_without_the_gate_setting_all_is_as_before(self):
+        self.hook()
+        real = subprocess.run
+        for gate, i in (({}, "a"), ({"gate": False}, "b")):
+            with self.subTest(gate):
+                self.set(container={"image": "app:dev", **gate})
+                wt, done = self.folder(i, seen=False), []
+
+                def run(cmd, **k):
+                    done.append(cmd)
+                    return real(cmd, **k)
+
+                with unittest.mock.patch.object(subprocess, "run", run):
+                    why, code, out = self.push(wt)
+                self.assertEqual((why, code), ("", 0), out)
+                self.assertEqual(done, [["git", "push", "-u", "origin", self.branch]])
+        self.assertEqual(self.push(self.folder("c"))[:2], ("", 0))  # where a bot worked, the gate is outside
+        self.assertEqual(self.places(), ["outside"] * 3)
+        self.assertFalse((self.bin / "calls").exists())
+
+    def test_the_files_of_the_gate_are_yours_also_in_the_copy(self):
+        self.husky(self.where())
+        wt = self.folder()
+        for f in (".husky/_/h", ".husky/_/pre-push"):
+            self.write(wt / f, self.says("bot"))
+        self.passes(wt)
+        self.assertEqual(self.places(), ["yes"])
+        self.write(wt / ".husky/pre-push", self.says("bot"))
+        self.assertIn(".husky/pre-push in", self.push(wt)[0])
+
+    def test_what_the_gate_writes_stays_in_the_copy(self):
+        self.husky(self.where("echo x > wrote.txt; echo x >> app/a.txt"))
+        wt = self.folder()
+        before = self.files(wt)
+        self.passes(wt)
+        self.assertEqual(self.files(wt), before)
+
+    def test_the_gate_gets_the_arguments_the_lines_and_the_variables_of_git(self):
+        got = self.d / "got"
+        record = RECORD.replace("@OUT@", shlex.quote(str(got)))
+        self.write(self.repo / ".git/hooks/pre-push", record)
+        wt = self.folder()
+        subprocess.run(["git", "push", "--dry-run", "origin", self.branch], cwd=wt, env=self.s.ENV, capture_output=True)
+        git = got.read_text().splitlines()
+        got.unlink()
+        self.assertEqual(self.push(wt)[:2], ("", 0))
+        inside = got.read_text().splitlines()
+        inside = [x.replace(f"{wt}.box", str(wt)) for x in inside]  # Docker mounts the copy at the path of the folder
+        self.assertEqual(inside[:3], git[:3])  # how it is called, its arguments and its folder
+        self.assertEqual(inside[3].split(" exec=")[0], git[3].split(" exec=")[0])  # GIT_DIR and GIT_PREFIX
+        self.assertEqual(inside[5:], git[5:])  # the lines
+        script = self.calls()[-1][-1]
+        self.assertNotRegex(script, r"\bPATH=|GIT_EXEC_PATH")  # the image has its own
+        for m in self.mounts(self.calls()[-1]):
+            self.assertFalse(m.startswith(f"type=bind,source={self.s.ROOT}"), m)
+
+    def test_a_url_loses_its_sign_in_part(self):
+        secret = "hunter2" + "hunter2"
+        seen = self.d / "args"
+        self.hook(f'echo "$1 $2" >> {shlex.quote(str(seen))}')
+        wt = self.folder()
+        url = f"file://me:{secret}@localhost{self.d}/origin.git"
+        self.sub("config", "remote.origin.url", url)
+        self.assertEqual(self.push(wt)[:2], ("", 0))
+        self.assertEqual(seen.read_text().split(), ["origin", f"file://localhost{self.d}/origin.git"])
+        self.assertNotIn(secret, self.calls()[-1][-1])
+
+    def test_a_hook_by_a_whole_path_elsewhere_is_mounted_alone_and_read_only(self):
+        away = self.write(self.d / "away/pre-push", self.where())
+        self.sub("config", "core.hooksPath", str(away.parent))
+        wt = self.folder()
+        self.passes(wt)
+        self.assertEqual(self.places(), ["yes"])
+        self.assertEqual(
+            self.mounts(self.calls()[-1]), [*self.usual(wt), f"type=bind,source={away},target={away},readonly"]
+        )
+
+    def test_a_hook_in_the_git_folder_that_links_out_of_it_is_mounted_too(self):
+        away = self.write(self.d / "away/gate.sh", self.where())
+        (self.repo / ".git/hooks/pre-push").symlink_to(away)
+        wt = self.folder()
+        self.passes(wt)
+        self.assertEqual(
+            self.mounts(self.calls()[-1]), [*self.usual(wt), f"type=bind,source={away},target={away},readonly"]
+        )
+
+    def test_a_hook_that_docker_could_misread_is_for_you(self):
+        away = self.write(self.d / "a,b/pre-push", self.where())
+        self.sub("config", "core.hooksPath", str(away.parent))
+        why, _, _ = self.push(self.folder())
+        self.assertIn("cannot be given to a container", why)
+        self.assertIn("So nothing is pushed", why)
+        self.nothing_pushed()
+        self.assertEqual((self.ran(), self.calls()), ([], []))
+
+    def test_a_container_that_cannot_do_its_work_pushes_nothing_and_runs_nothing_outside(self):
+        self.hook()
+        wt = self.folder()
+        for flag, waits, said in (
+            ("off", "docker", "Docker is not running"),
+            ("no-image", "container", "is not on this computer"),
+            ("no-sh", "", "did not run to its end"),
+        ):
+            with self.subTest(flag):
+                self.flag(flag, text="no such file")
+                with self.assertRaises(self.c.Stopped) as x:
+                    self.push(wt)
+                self.assertEqual(x.exception.waits, waits)
+                self.assertIn(said, str(x.exception))
+                self.flag(flag, False)
+        for gate in ("yes", 0, None):
+            with self.subTest(gate=gate):
+                self.box(gate=gate)
+                with self.assertRaises(self.c.Stopped) as x:
+                    self.push(wt)
+                self.assertIn("gate", str(x.exception))
+        self.assertEqual(self.ran(), [])
+        self.nothing_pushed()
+
+    def test_a_gate_that_fails_runs_once_more_without_the_change_also_in_a_container(self):
+        self.hook("echo NEEDS-MORE; command -v no-such-program")
+        wt = self.folder()
+        why, r, failed = self.s.runners.push(self.s, self.s.projects()["p"], wt, ["origin", self.branch], 60, True)
+        self.assertTrue(failed)
+        self.assertIn("also without this change", why)
+        self.assertIn("It ran in the container", why)
+        self.assertNotIn("token", why + r.stderr)
+        self.assertIn("by itself, in the container", r.stderr)
+        self.assertEqual((self.places(), len(self.calls())), (["yes"] * 2, 2))
+        self.nothing_pushed()
+
+    def test_a_gate_that_the_change_fails_is_the_bots(self):
+        self.hook("test ! -e app/x/new.txt")
+        wt = self.folder()
+        why, r, failed = self.s.runners.push(self.s, self.s.projects()["p"], wt, ["origin", self.branch], 60, True)
+        self.assertEqual((why, failed, r.returncode), ("", True, 1))
+        self.assertIn("in the container", r.stderr)
+        self.nothing_pushed()
+
+    def kill_the_gate(self):
+        """Somebody kills its container, once: not the short try before it."""
+        real = self.c.begin
+        self.c.begin = lambda *a: (real(*a), self.flag("killed"))
+
+    def test_a_gate_that_is_killed_runs_once_more(self):
+        self.hook()
+        self.kill_the_gate()
+        self.passes(self.folder(), ran=("owner", "owner"))
+
+    def test_one_time_limit_holds_for_both_runs_of_a_killed_gate(self):
+        self.hook("sleep 3")
+        wt = self.folder()
+        self.kill_the_gate()
+        why, code, out = self.push(wt, timeout=5)
+        self.assertEqual((why, code), ("", 124), out)
+        self.nothing_pushed()
+
+    def test_publish_waits_for_docker_and_loses_no_attempt(self):
+        self.husky(self.where())
+        self.box()
+        self.publish()
+        wt = self.repo / ".worktrees/swarm-x"
+        self.assertEqual((self.job().get("ok"), self.places()), (True, ["yes"]), (self.job(), self.logs()))
+        real = self.c.begin
+        for flag, waits in (("off", "docker"), ("no-sh", "")):
+            with self.subTest(flag):
+                (self.d / "where").unlink(missing_ok=True)
+                before = self.remote()
+
+                def begin(*a, flag=flag):  # Docker goes away after the proof, before the gate
+                    self.c.begin = lambda *b: (self.flag(flag, text="no such file"), real(*b))
+
+                self.c.begin = lambda *a: (begin(), real(*a))
+                self.sub("commit", "-qm", "more", "--allow-empty", cwd=wt)
+                sha = self.sub("rev-parse", "HEAD", cwd=wt).strip()
+                self.s.save(self.s.ROOT / "jobs/p-x-verify.json", {"ok": True, "sha": sha})
+                self.s.do_publish("p", "x")
+                self.c.begin = real
+                job = self.job()
+                self.assertEqual((job["ok"], job["infra"], job["keep"], job["waits"]), (False, True, True, waits), job)
+                self.assertEqual((self.places(), self.remote()), ([], before))
+                self.flag(flag, False)
+
+    def local(self):
+        """A project with no GitHub, whose item is to be merged."""
+        self.husky(self.where())
+        self.box()
+        self.publish()
+        wt = self.repo / ".worktrees/swarm-x"
+        self.set(local=True, auto=True)
+        sha = self.sub("rev-parse", "HEAD", cwd=wt).strip()
+        self.s.save(self.s.ROOT / "jobs/p-x-publish.json", {"ok": True, "sha": sha, "url": "branch x"})
+        (self.d / "where").unlink()
+        spawned = []
+        self.s.spawn = lambda *a: spawned.append(a) or 0
+        self.st["items"]["p/x"].update(state="merging", pid=0)
+        return spawned
+
+    def test_the_push_to_main_waits_for_docker_and_goes_on_by_itself(self):
+        spawned = self.local()
+        before = self.remote()
+        self.flag("off")
+        self.s.do_merge("p", "x")
+        job = self.job("merge")
+        self.assertEqual((job["ok"], job["waits"], job["unpushed"]), (False, "docker", True), job)
+        self.assertEqual((self.places(), self.remote()), ([], before))
+        with unittest.mock.patch.object(self.s, "docker_up", lambda: False):
+            self.tick()
+        e = self.st["items"]["p/x"]
+        self.assertEqual((e["state"], e["why"]), ("merging", "waiting for Docker to start"))
+        self.flag("off", False)
+        self.tick()
+        self.assertIn(("merge", "p", "x"), spawned)
+        self.assertEqual(e["state"], "merging")
+        self.s.do_merge("p", "x")
+        self.assertTrue(self.job("merge").get("ok"), self.job("merge"))
+        self.assertEqual(self.places(), ["yes"])
+
+    def test_a_container_that_cannot_start_at_the_push_to_main_costs_no_builder(self):
+        self.local()
+        before = self.remote()
+        self.flag("no-sh", text="no such file")
+        self.s.do_merge("p", "x")
+        said = " ".join(self.tick())
+        e = self.st["items"]["p/x"]
+        self.assertEqual((e["state"], e["recheck"], e["attempt"]), ("parked", True, 1), e)
+        self.assertIn("x is not pushed: the container did not run", said)
+        self.assertEqual(self.remote(), before)
 
 
 if __name__ == "__main__":
