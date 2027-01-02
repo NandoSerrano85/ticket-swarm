@@ -97,7 +97,9 @@ It never touches your own worktrees, a branch it did not make, a branch with new
 | `frontend.py`, `ui-check.mjs` | Browser check of changed screens |
 | `security.py` | Pattern scan of every change |
 | `officer.py` | Security news, dependency checks and audits |
-| `memory.py` | Notes each project keeps. A repeated note is stored once, with a count. A [repeated correction](self-improvement.md#corrections-that-keep-coming-up) is offered to you as a note, and a note that [names a file which is gone](self-improvement.md#notes-that-name-a-file-which-is-gone) stays off the cards |
+| `memory.py` | Notes each project keeps. A repeated note is stored once, with a count |
+| `corrections.py` | A [repeated correction](self-improvement.md#corrections-that-keep-coming-up) is offered to you as a note |
+| `gone.py` | A note that [names a file which is gone](self-improvement.md#notes-that-name-a-file-which-is-gone) stays off the cards |
 | `review.py` | The optional [code review](bots.md#swarm-reviewer): what its card says and how its verdict is read |
 | `lessons.py` | [Problems that bots report](self-improvement.md#problems-that-bots-report), cleaned and grouped for the owner |
 | `exam.py` | Lays out, runs and grades exams |

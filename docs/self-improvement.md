@@ -94,12 +94,12 @@ Nothing else happens by itself. **Read a request before you pass it on:** code c
 
 ### Corrections that keep coming up
 
-What a checker or a reviewer fails, and what you ask for on a pull request, is fixed and then forgotten. So code keeps each such point, and when the same one comes up on three different items it asks you if every bot should know it.
+What a checker or a reviewer fails, and what you ask for on a pull request, is fixed and then forgotten. So code keeps each such point, and when the same one comes up for three different requests it asks you if every bot should know it.
 
-1. **Keep.** Points come from a failed check, from a failed code review, before the pull request or on it, and from your `/swarm` comments and change requests. Only authors that may start work count, as for any comment. Each point is stored with its item, its source (`checker`, `review` or `you`) and the time, in `corrections.json` in the project's folder. Known kinds of secrets are taken out. A point is one line of at most 240 characters, and only the newest 300 are kept. Nothing goes to `lessons.jsonl`, and no bot's card has them.
-2. **Split.** In a list, each entry is a point, with the indented lines below it. Without a list, each paragraph is one. Code blocks, quoted lines, `SECURITY:` and `REMEMBER:` lines, points marked `small` and lines such as "All tests pass" are left out.
-3. **Group.** Paths and line numbers are left out of the comparison. Two points are one problem if they have more than half of their words in common. One item counts once. A point with fewer than three telling words is not compared.
-4. **Ask.** You get the points, their items and the words a note would have. At most one new one a week for each project, one at a time, and never the same one twice.
+1. **Keep.** Points come from a failed check, from a failed code review, before the pull request or on it, and from `/swarm` comments and change requests of authors that may start work. Each point is stored with its item, the request behind it, who wrote it and the time, in `corrections.json` in the project's folder. Keys, passwords and addresses are hidden, and paths stay. A point is one line of at most 240 characters, and only the newest 300 are kept.
+2. **Split.** A list entry, a paragraph or a numbered finding with what is under it is a point. Left out are code blocks, tables, quoted lines, `SECURITY:`, `REMEMBER:` and `NOTE:` lines, ticked boxes, points marked `small`, what stands under a heading or an introduction that says what was checked or is fine, and points with fewer than three telling words.
+3. **Group.** Only the first sentence is compared, without paths. Two points are one problem if they share more than half of their words, do not just swap one or two words for others, and use the same words such as "no", "never", "before" and "after". One request counts once, also when it was planned again or in several parts.
+4. **Ask.** You get the points, their items, who wrote them and the words a note would have: those of the first point. At most one new one a week for each project, and one at a time. `swarm status` says that one waits.
 
 ```bash
 swarm suggestion                                  # what waits for you
@@ -108,14 +108,15 @@ swarm suggestion accept my-app "Write dates as ISO 8601"
 swarm suggestion reject my-app
 ```
 
-Only you can decide, from a terminal. An accepted note is your own note, the same as one from `swarm remember`. Before that, nothing reaches a card. The words are your own where you wrote one of the points, and else the first point. A note that would weaken a safeguard is not suggested, and the daily summary shows it. `"lessons": false` in a project's `harness.json` stops both the keeping and the asking.
+Only you can decide, from a terminal. An accepted note is your own note, the same as one from `swarm remember`. Before that, nothing reaches a card. Your own words are refused, not cut, if they are longer than a note. If a point was cut or has hidden parts, you are asked for your own words. A note that would weaken a safeguard is not suggested, and the daily summary shows it. `"lessons": false` in a project's `harness.json` stops the keeping and the asking, and takes back what waits. What was kept stays in `corrections.json`.
+
+`corrections.json` is not protected: a bot that can write the project's folder can put anything in it. So read the words before you accept them.
 
 **What it does not see:**
 
-- Several problems in one paragraph count as one point. In a text with a list, what is outside the list is lost. A table and headings without numbers are not read.
-- The same problem in other words often stays two. "Use ISO dates" and "the date format is wrong" are not joined.
-- Two problems with nearly the same words can be joined, such as "use tabs" and "do not use tabs". Read the quoted points before you accept.
-- A new plan gives an item a new id, so one job that was planned twice can count twice.
+- The same problem in other words mostly stays two. Of 15 invented pairs that say the same thing, which were not used to tune the comparison, 4 were joined. Of 15 invented pairs about different problems, none was. Nobody has measured it on real reviews.
+- It reads English. Other languages are split and compared poorly.
+- Text that is neither a list, a paragraph nor a numbered finding can be split wrongly. Read the quoted points before you accept.
 - What you write in a comment without `/swarm`, or on a pull request that is already merged, is not read.
 
 ### Notes that name a file which is gone
@@ -123,9 +124,9 @@ Only you can decide, from a terminal. An accepted note is your own note, the sam
 A note such as "the sorting is in `app/orders/list.py`" misleads once that file is gone. At the start of a pass code looks at the notes that name files:
 
 - A note is **left off the cards** when every path it names was once on `main` and is not there now.
-- It is only **flagged**, and stays on the cards, when it is your own note, when something else it names is still there, or when it says itself that the file is not wanted, with words such as "removed", "instead of" or "never create".
-- Nothing is deleted. `memory.md` and `swarm memory` mark it, the daily summary says it once, and `swarm forget` removes it. When the file comes back, so does the note.
+- It is only **flagged**, and stays on the cards, in every case of doubt: it is your own note, something else it names is still there, it has a word of denial or removal such as "no", "never", "removed", "obsolete" or "instead", a file with the same name is somewhere else on `main`, or it has another word like a path that code cannot read, such as a glob, `[slug]` or a command in backticks.
+- Nothing is deleted. `memory.md`, which the planner and the security officer read, and `swarm memory` show the mark. The daily summary gets one line for each project, and `swarm forget` removes a note. When the file comes back, so does the note.
 
-A path is a word with a slash or a known ending such as `.py`. Links, commands in backticks, globs and paths outside the repo are not looked at. A file that git ignores, a path that was never on `main` and a path that any repo of the project has are not gone. A bare name such as `list.py` is there while any folder has such a file. If git does not answer, every note stays, and git is asked again the next day or when `main` changes. Code goes by `main` as the swarm last fetched it, so the first card after a merge may still have the note. Exams leave off the same notes as real work.
+A path is a word with a slash or a known ending such as `.py`. A line number, a test name, bold and Markdown links around it are read past. A file that git ignores, a path that was never on `main` and a path that any repo of the project has are not gone. A bare name such as `list.py` is there while any folder has such a file. `main` is listed again only when it or the notes have changed, and the history is searched once for each path, for at most 60 seconds. If git does not answer, every note stays, you are told once, and git is asked again the next day. Code goes by `main` as the swarm last fetched it, so the first card after a merge may still have the note. Exams leave off the same notes as real work.
 
-It looks at names only. A note about a function that was removed from a file is not noticed. A library with the name of a file that you removed, such as `chart.js`, is taken for that file.
+`"check_notes": false` in a project's `harness.json` switches this off. It looks at names only. A note about a function that was removed from a file is not noticed. A library with the name of a file that you removed, such as `chart.js`, is taken for that file.

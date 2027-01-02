@@ -627,14 +627,19 @@ def look_at_pr(sw, p, e):
     ]
     text = [re.sub(r"^\s*/swarm\b\s*", "", x.get("body") or "") for x in [*said, *reviews]]
     where = re.match(r"https://github\.com/([^/]+/[^/]+)/pull/(\d+)", e["url"])
+    inline = []
     if reviews and where:
         r = sw.sh(["gh", "api", f"repos/{where[1]}/pulls/{where[2]}/comments?per_page=100"], cwd=p["repo"])
         who = {(x.get("author") or {}).get("login") for x in reviews}
         for c in json.loads(r.stdout or "[]") if r.returncode == 0 else []:
             if (c.get("user") or {}).get("login") in who and c.get("created_at", "") > since:
+                inline.append(c)
                 text.append(f"{c.get('path')}:{c.get('line') or c.get('original_line') or '?'}: {c.get('body')}")
     if any(x.strip() for x in text):
-        e["wrote"] = [x for x in text if x.strip()]  # swarm.py takes it off at once, and keeps it as corrections
+        # swarm.py takes it off at once, and keeps it as corrections, with who wrote it
+        by = [x.get("author") for x in [*said, *reviews]]
+        by += [c.get("user") for c in inline]
+        e["wrote"] = [[(a or {}).get("login") or "", x] for a, x in zip(by, text) if x.strip()]
         heard = max([x["createdAt"] for x in said] + [x["submittedAt"] for x in reviews])
         why = "The reviewer asked for changes:\n- " + "\n- ".join(x for x in text if x.strip())
         return "fix", security.redact(why)[:6000], heard
