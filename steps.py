@@ -112,9 +112,17 @@ def marker(wt):
 
 
 def restore(sw, wt):
-    """Put the bot's commit back if a check was killed while its change was taken out."""
+    """Put the folder and the bot's commit back if a check or a gate was killed while it had changed them. It raises
+    rather than leave the branch at another commit, where a bot would go on from and a later reset would take its work."""
+    sw.runners.put_back(sw, wt)
     if marker(wt).exists():
-        sw.git(wt, "reset", "-q", "--hard", marker(wt).read_text().strip())
+        to = marker(wt).read_text().strip()
+        failed = sw.git(wt, "reset", "-q", "--hard", to).returncode
+        if failed and sw.git(wt, "rev-parse", "HEAD").stdout.strip() != to:  # only `at_fork` moves the branch
+            raise RuntimeError(
+                f"git cannot put the branch in {wt} back on its commit. Delete the lock file that git names, if there "
+                f"is one, and run `git -C {wt} reset --hard {to}`"
+            )
         marker(wt).unlink()
 
 
@@ -138,6 +146,18 @@ def undone(sw, wt, base, files):
         for f in new() - before:  # only what the check itself just left behind
             if not f.endswith("/"):  # a nested repo is listed as a folder; leave it to fail the clean check
                 (wt / f).unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def at_fork(sw, wt, base):
+    """The branch itself at `base`, for a second run of a push gate. `restore` puts it back, also after a crash."""
+    marker(wt).write_text(sw.git(wt, "rev-parse", "HEAD").stdout)
+    try:
+        if sw.git(wt, "reset", "-q", "--hard", base).returncode:
+            raise RuntimeError("git cannot take the branch back for a second run")
+        yield
+    finally:
+        restore(sw, wt)
 
 
 def probe(sw, p, cmd, wt, timeout=None, at=None):
@@ -433,12 +453,7 @@ def do_publish(sw, project, i):
             )
 
     # the repo's own pre-push gate runs here and is never skipped
-    def without():  # the folder as it was before this item, to see whether the item is why a gate fails
-        fork = sw.git(wt, "merge-base", f"origin/{p.get('main', 'main')}", "HEAD").stdout.strip()
-        changed = sw.git(wt, "diff", "--name-only", "--no-renames", "-z", fork, "HEAD").stdout.split("\0")
-        return undone(sw, wt, fork, [x for x in changed if x])
-
-    why, r, _ = sw.runners.push(sw, p, wt, ["-u", "origin", branch], sw.PUBLISH_TIMEOUT, without)
+    why, r, _ = sw.runners.push(sw, p, wt, ["-u", "origin", branch], sw.PUBLISH_TIMEOUT, True)
     if why:
         tail = security.redact(shorten(r.stdout + r.stderr)) if r else ""
         return sw.save(out, {"ok": False, "why": why, "tail": tail, "infra": True, "keep": True, "unpushed": True})

@@ -305,7 +305,7 @@ On Ubuntu a system setting can stop either sandbox from starting. Claude Code's 
 - So that no bot can make them, the swarm also makes `.git/commondir` with `./` in it, which points git at the folder it uses anyway, and empty `.git/info/attributes` and `info/exclude`, if they are not there. It removes them again once no bot with a sandbox works in the repo, if they still say what it wrote. After a crash the next pass does it. While `commondir` is there, `git rev-parse --git-common-dir` gives the full path also at the top of your checkout. A script that compares it with `--git-dir` then takes your checkout for a linked worktree.
 - **Some of this lapses when you use git in your own checkout while a bot works.** git replaces a file when it writes it, and the sandbox closed only the old one. So after you pull or commit, that bot's commands could write `main`, and after a `git status` or `add` the index. A switch of branch does the same for `HEAD`. What was fetched from the remote stays closed.
 - A repo with **submodules** gets no bot with a sandbox: a bot's command could change the settings of a submodule, and git runs programs that such settings name, outside the sandbox. Cards wait and you are told.
-- A repo that keeps its **git hooks in its own files**, as husky does with `core.hooksPath`, can have a bot. The folder that the setting names has to be on `main` or in your checkout (husky: run `npm install` there). Where it is in neither, where it goes through `..`, `.git` or a link or is the whole repo, or where a hook folder leads into the git folder (but for git's own `hooks`) or into the folder of an item, no bot with a sandbox works on the repo. Cards wait and you are told. Your [push gate](#your-push-gate) says which hook then runs.
+- A repo that keeps its **git hooks in its own files**, as husky does with `core.hooksPath`, can have a bot. The folder that the setting names has to be on `main` or in your checkout (husky: run `npm install` there). Where it is in neither, where it goes through `..`, `.git` or a link, is the whole repo or is spelled otherwise than on the disk, where it holds a link, or where a hook folder leads into the git folder (but for git's own `hooks`) or into the folder of an item, no bot with a sandbox works on the repo. Cards wait and you are told. Your [push gate](#your-push-gate) says which hook then runs.
 - In such a repo, the swarm's own git commands in an item's folder run none of the hooks of that folder, which the bot could change. So your `commit-msg`, `post-checkout`, `post-merge` and other such hooks do not run for them, also not when the swarm merges `main` into the branch.
 - git 2.54 and newer also takes hooks from its settings (`hook.<name>.command`). A repo gets no bot with a sandbox where such a command, for an event that a git command of the swarm sets off, names a relative path, a file of the repo, or a path in an item's folder or in the git folder (but for its `hooks`). `pre-commit` and `post-commit` are no such events. A command with a whole path outside stops nothing. This looks at the words of the command: one such as `make lint`, which reads a file of the folder without naming it, is not seen. As a `pre-push` hook it runs as part of your push gate, without tokens. For another event it runs as before, with your environment.
 - A hook for another event than `pre-push` that the bot cannot change, such as a `post-checkout` in `.git/hooks`, still runs in the item's folder with your environment. If it reads a file of that folder and runs what the file names, as the tools that manage hooks do, it runs a bot's content with your tokens. That is so on Hermes too. Other programs which your own git settings name with a path inside the repo, such as a clean filter or a diff driver, are **not** protected.
@@ -334,41 +334,46 @@ On Ubuntu a system setting can stop either sandbox from starting. Claude Code's 
 
 Where a bot with a sandbox has worked in the folder of an item, your `pre-push` gate no longer runs as part of `git push`. The folder holds what the bot wrote, and a gate that runs `make lint` or `npm test` runs that. So the swarm runs the gate by itself, before the push, and then pushes with no hook. This holds for the push of the branch and, with `local`, for the push to `main`.
 
+**This is no sandbox.** What the gate, the proof and the project's checks run is no longer in the bot's sandbox. It runs as your user. It can change git's settings, and git starts the programs that they name later with your tokens. It can read your files, such as the login of `gh`, and on Linux the environment of the swarm's own process, which holds your tokens. Environment variables with `TOKEN`, `SECRET`, `PASSWORD`, `API_KEY`, `PRIVATE` or `CREDENTIAL` in their names are left out of the gate's own, as for your project's checks. That stops no program that looks for them.
+
 **Which files run.** Yours. It depends on what `core.hooksPath` is:
 
 - **Not set, or a whole path.** The same file that git would run, from where it lies. It need not be tracked.
-- **A path in the repo,** such as `.husky/_` or `.githooks`. The gate runs in the item's folder, by the path that git uses, so a hook that finds the repo through `$0` looks at the bot's work. Before it runs, the swarm makes the hooks folder there what it should be (for `_`, the folder above it too):
-  - What `main` tracks is written as `main` has it, with its executable bit. The swarm asks the remote which commit `main` is, and checks the content of each of git's objects against its name. A bot can write objects in your git folder, and what it wrote runs outside the sandbox in the proof and the checks. A tracked link is followed, and what it leads to is treated the same.
-  - What git does not track, such as the files that husky generates, is copied from your checkout, and taken away again after.
-  - Anything else in that folder of the item's folder is deleted.
+- **A path in the repo,** such as `.husky/_` or `.githooks`. The gate runs in the item's folder, by the path that git uses, so a hook that finds the repo through `$0` looks at the bot's work. Before it runs, the swarm looks at the hooks folder (for `_`, the folder above it):
+  - What git tracks must be as on `main`, in the item's commit and on the disk: a file with the same executable bit and content. Lines that end as on Windows count as the same. The swarm only compares these, and writes none of them. So a file that goes through a git filter, such as one of git-lfs or git-crypt, cannot be part of a gate.
+  - What git does not track, such as the files that husky generates, comes from your checkout. While the gate runs, the item's own are set aside. They are put back after, also after a crash.
+  - The folder may hold no link, on `main` or in your checkout: a repo with one gets no bot with a sandbox. Put a small file there that runs the other one.
 
-  So your checkout need not be up to date with `main`. It does need the generated files (husky: `npm install`).
+  Your checkout needs the generated files (husky: `npm install`). It need not be up to date with `main`, unless it still tracks a file of the gate that `main` has removed.
 
-**What the gate gets.** The arguments, the lines on standard input, and `GIT_DIR`, `GIT_PREFIX`, `GIT_EXEC_PATH` and `PATH` as git gives them. The swarm takes these from a `git push --dry-run` just before. With several push URLs it runs once for each. With git 2.54 and newer, `pre-push` hooks from your settings run too, in git's order. One time limit holds for the whole push. It runs on your computer, also in a project with a [container](#run-proofs-and-checks-in-a-container).
+**A bot cannot choose your gate, but it can change what the gate reads and runs.** It can change `package.json`, a `Makefile`, `lefthook.yml` or a script that one of them calls. List such files in `risky`, so that a checker reads a change to them before the gate runs, or in `protected`, so that no bot can change them. With husky and many other tools, a gate also runs programs from `node_modules` or a virtual environment of the item's folder. git ignores these, so no checker sees a change there, and neither `risky` nor `protected` does. This is so on Hermes too. The branch protection and the CI of your remote are the gate that a bot cannot reach.
 
-**What it does not get.** Environment variables with `TOKEN`, `SECRET`, `PASSWORD`, `API_KEY`, `PRIVATE` or `CREDENTIAL` in their names are left out, as for your project's checks. That is no sandbox. The gate runs as your user, so what the bot wrote can still read files on the disk, such as the login of `gh`. On Linux it can also read the environment of the swarm's own process, which holds your tokens.
-
-**A bot cannot choose your gate, but it can change what the gate reads:** `package.json`, a `Makefile`, `lefthook.yml`, `.pre-commit-config.yaml` or a script that one of them calls. List such files in `risky`, so that a checker reads a change to them before the gate runs, or in `protected`, so that no bot can change them. A gate that compares the work with `origin/main` by itself trusts a ref that the bot's code could have moved while the proof or the checks ran it.
+**What the gate gets.** The arguments, the lines on standard input, and `GIT_DIR`, `GIT_PREFIX`, `GIT_EXEC_PATH` and `PATH` as git gives them. The swarm takes these from a `git push --dry-run` just before, so your remote is connected to twice for a push, where it was once. This matters with a key that wants a touch each time. With several push URLs the gate runs once for each. With git 2.54 and newer, `pre-push` hooks from your settings run too, in git's order. One time limit holds for the whole push. The gate runs on your computer, also in a project with a [container](#run-proofs-and-checks-in-a-container). A gate that compares the work with `origin/main` by itself trusts a ref that the bot's code could have moved while the proof or the checks ran it.
 
 **After it has run:**
 
 - What is pushed is the commits that the gate was given, by their ids. A tag or a commit made after that does not go along.
 - If it moved `HEAD` or the branch, nothing is pushed.
-- If any of git's settings changed, as git reads them in that folder, nothing is pushed, and you are told which key, not its value. This also holds for later pushes of the project, until the settings are back, or you delete the file that the message names. Notes about a branch that the swarm, `gh` and editors write are not counted. What stays open: a program that your settings already name, `~/.ssh/config`, and any other file that your user can write.
 - The swarm ends what it finds still running from it. A program that has left the item's folder and started a session of its own is not found.
 - The output that the swarm keeps has the sign-in part of the remote's URL taken out.
 
-**When it fails,** and the folder has no uncommitted files, the swarm runs it once more with the item's change taken out, with a time limit of its own. If it fails then too, no bot is to blame: the item is parked, its work is kept, and you are told. A gate that needs a token ends up here. It can read the token from a file, or use a git credential helper. With `"sandbox": false` your gate runs as before, and so does the bot, with no walls. If it passes without the change, the bot has its next attempt. With `local`, a gate that fails on the push to `main` parks the item at once.
+**When it fails,** and the folder had no uncommitted files before, the swarm takes away what the gate left: changes to tracked files, and new files that git does not ignore. Then it runs the gate once more without the item's change. The branch is taken back to where it began, and the lines on standard input say so, as for a new branch. The second run has the same time limit again. There is none after a run that hit the limit.
 
-Your remote is connected to up to three times for a push, where it was once, and four times if `main` has moved on. This matters with a key that wants a touch each time.
+- If it fails again, no bot is to blame: the item is parked, its work is kept, and you are told. A gate that needs a token ends up here. It can read the token from a file, or use a git credential helper. With `"sandbox": false` your gate runs as before, and so does the bot, with no walls.
+- If it passes, or cannot be run, the bot has its next attempt, with the words of the first run.
+- With `local`, a gate that fails on the push to `main` parks the item at once.
 
 Nothing is pushed, and you are told what to do, where the gate cannot be run as git would run it:
 
 - The item changes a file of the gate. Push it or take it over by hand.
-- `main` has changed a file of the gate just now, after the swarm merged `main` into the branch. The next try merges it again, so there is nothing to do.
+- `main` has changed a file of the gate just now, after the swarm merged `main` into the branch. With `auto`, the next try merges it again by itself. Without, the item is parked until you run `swarm retry`.
+- A file of the gate is not on the disk as `main` has it.
+- Your checkout has a folder where `main` has a file or link in the gate, or the other way round.
+- Your checkout still tracks a file of the gate that `main` does not have. Run `git pull`.
 - husky 9 has a `.husky/pre-push`, and your checkout has no `.husky/_/pre-push`.
-- `core.hooksPath` goes through `..`, `.git` or a link, or names the whole repo.
-- The hook, its folder or a link in it leads to where a bot can write.
+- `core.hooksPath` goes through `..`, `.git` or a link, names the whole repo, or is spelled otherwise than the folder on the disk.
+- The hook or its folder leads to where a bot can write, or a relative hooks folder holds a link.
+- Something else put the item's folder back while the gate ran there, such as `swarm ui`.
 - A `pre-push` command in your settings names a file of the repo or of the git folder (but for its `hooks`).
 - git has other settings for hooks in the item's folder than in your checkout.
 

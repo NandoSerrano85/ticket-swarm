@@ -904,8 +904,28 @@ def owners_hooks(sw, repo, main="main"):
         r = ask_git(sw, repo, "ls-tree", "-z", f"origin/{main}", "--", path)
         if r.returncode:
             return "", f"git cannot say what origin/{main} has at {path} ({r.stderr.strip()[-200:]})"
-        if r.stdout.startswith("120000") or os.path.islink(os.path.join(repo, path)):
+        here = os.path.join(repo, path)
+        above, name = os.path.split(here)
+        if os.path.lexists(here) and name not in os.listdir(above):  # a disk that does not mind case
+            return (
+                "",
+                f"core.hooksPath is {named}, and {path} is spelled otherwise on the disk. Spell it as it is there",
+            )
+        if r.stdout.startswith("120000") or os.path.islink(here):
             return "", f"core.hooksPath is {named}, and {path} on the way is a link. Name the folder that it leads to"
+    top = top_of(folder)
+    said = ask_git(sw, repo, "ls-tree", "-r", "-z", f"origin/{main}", "--", top)
+    if said.returncode:
+        return "", f"git cannot say what origin/{main} has in {top} ({said.stderr.strip()[-200:]})"
+    link = next((x.split("\t", 1)[1] for x in said.stdout.split("\0") if x.startswith("120000")), "")
+    here = os.path.join(repo, top)
+    if not link and os.path.isdir(here):  # also what git does not track
+        link = next((os.path.relpath(x, repo) for x in files_below(here) if os.path.islink(x)), "")
+    if link:
+        return "", (
+            f"core.hooksPath is {named}, and {link} is a link. Your push gate may hold no link: in its place, put a "
+            "small file that runs the other one"
+        )
     # the loop ends with the folder itself
     if not r.stdout and not os.path.isdir(hooks):
         return "", (
@@ -921,7 +941,10 @@ def unfit_hooks(sw, repo, main="main"):
     items = os.path.join(repo, ".worktrees")
     any_ = os.path.join(items, "swarm-any")
     why = set_hooks_open(sw, repo, [repo, any_, items], [any_, items], lambda events: events - NOT_BY_CODE)
-    return why or owners_hooks(sw, repo, main)[1]
+    try:
+        return why or owners_hooks(sw, repo, main)[1]
+    except OSError as x:  # also a file that went away while the folder was read. The next pass looks again
+        return f"the git hooks of the repo cannot be read ({x})"
 
 
 def hook_settings(sw, at):
@@ -1011,27 +1034,25 @@ class Unfit(Exception):
     """Why the owner has to act before anything is pushed."""
 
 
-def push(sw, p, wt, args, timeout, without=None):
+def push(sw, p, wt, args, timeout, again=False):
     """`git push` with `args`, which name the remote and what goes there, from the folder of an item. Gives (why the
-    owner has to act first and nothing is pushed, what came of it, whether it was the gate that failed). `without`
-    takes the change out of the folder for as long as it is open, to see whose fault a failing gate is.
+    owner has to act first and nothing is pushed, what came of it, whether it was the gate that failed). With `again`, a
+    gate that fails is run once more without the change, to see whose fault it is.
 
     Where a bot with a sandbox has worked, the folder holds what the bot wrote, and a hook that runs `make` or `npm`
     runs that. So the owner's pre-push gate runs by itself first, without tokens, and then the push runs no hook."""
     if not seen_by_a_bot(sw, wt).exists():
         return "", sw.sh(["git", "push", *args], cwd=wt, timeout=timeout), False
     try:
-        return gated_push(sw, p, wt, args, timeout, without)
-    except (Unfit, OSError) as x:
+        return gated_push(sw, p, wt, args, timeout, again)
+    except (Unfit, OSError, RuntimeError, subprocess.SubprocessError) as x:
         return f"{x}. So nothing is pushed", None, False
 
 
-def gated_push(sw, p, wt, args, timeout, without):
+def gated_push(sw, p, wt, args, timeout, again):
     end = time.monotonic() + timeout  # for all parts together
     left = lambda: max(1, end - time.monotonic())  # noqa: E731
     gate, file, folder = owners_gate(sw, p, wt)
-    settings = git_settings(sw, wt)
-    unchanged(sw, p, settings)  # after an earlier run that changed them, or that was killed
     told, dry = would_push(sw, wt, args, left())  # this first, so that a `main` that moved is seen as that
     if dry.returncode:
         return "", hidden(dry, told), False
@@ -1048,43 +1069,46 @@ def gated_push(sw, p, wt, args, timeout, without):
         said = [ask_git(sw, wt, "rev-parse", "--symbolic-full-name", "HEAD").stdout]
         return said + [ask_git(sw, wt, "rev-parse", "--verify", "-q", x).stdout for x in names]
 
-    main = folder and main_of(sw, wt, p.get("main", "main"), left())
-
-    def once(left):
+    def once(calls, left):
+        """The first of the gate's runs that failed, or None."""
         sw.cleanup.stop_processes(sw, wt)  # nothing may change the files from here to the end of the gate
         before, failed = heads(), None
-        with in_place(sw, p, wt, folder, main):
+        with in_place(sw, p, wt, folder):
             runs = file and os.path.isfile(os.path.join(wt, file)) and os.access(os.path.join(wt, file), os.X_OK)
             cmds = [*gate, *([shlex.quote(file)] if runs else [])]  # git ignores one that it cannot run
-            if cmds:
-                sw.save(settings_note(sw, p), settings)
-            for call in told if cmds else []:
+            for call in calls if cmds else []:
                 r = run_gate(sw, wt, cmds, call, left())
                 if r.returncode:
                     failed = r
                     break
         sw.cleanup.stop_processes(sw, wt)
-        # what the gate runs is the bot's, and it must not choose what the next git command runs with your tokens
-        unchanged(sw, p, git_settings(sw, wt), settings)
         if heads() != before:
             raise Unfit("your pre-push gate moved HEAD or the branch that it was to check")
         return failed
 
-    failed = once(left)
+    head = ask_git(sw, wt, "rev-parse", "HEAD").stdout.strip()
+    status = sw.git(wt, "status", "--porcelain", "--untracked-files=normal")  # whatever a setting says
+    clean = not status.returncode and not status.stdout.strip()
+
+    def swept():  # what a gate that failed left, in a folder that held nothing outside its commit before
+        if clean:
+            sw.git(wt, "reset", "-q", "--hard", head)
+            sw.git(wt, "clean", "-q", "-f", "-d")
+
+    failed = once(told, left)
     if failed:
-        note = "\n(The swarm ran this pre-push gate by itself, without the tokens of your environment.)"
-        failed.stderr += note
-        clean = without and not sw.git(wt, "status", "--porcelain").stdout.strip()
-        if clean and not sw.docker_off(failed.stdout + failed.stderr):
-            again = time.monotonic() + timeout  # a time of its own
-            with without():
-                also = once(lambda: max(1, again - time.monotonic()))
-            if also:
+        failed.stderr += "\n(The swarm ran this pre-push gate by itself, without the tokens of your environment.)"
+        swept()
+        late = failed.returncode == 124
+        if again and clean and not late and not sw.docker_off(failed.stdout + failed.stderr):
+            if fails_without(sw, p, wt, head, told, once, timeout):
                 why = (
                     "your pre-push gate fails also without this change, so no bot is to blame. It runs without the "
                     "tokens of your environment. So nothing is pushed"
                 )
+                swept()
                 return why, hidden(failed, told), True
+            swept()
         return "", hidden(failed, told), True
     if not refs:
         return "", hidden(dry, told), False
@@ -1102,43 +1126,26 @@ def gated_push(sw, p, wt, args, timeout, without):
     return "", hidden(r, told), False
 
 
-def git_settings(sw, wt):
-    """{key: what it is set to, and where} of all that git reads there."""
-    r = ask_git(sw, wt, "config", "--list", "--show-origin", "-z")
-    if r.returncode:
-        raise Unfit(f"git cannot list its settings ({r.stderr.strip()[-200:]})")
-    said, out = r.stdout.split("\0")[:-1], {}
-    # what the swarm, `gh` and editors note about a branch, which may be while a gate runs. None of it names a program
-    notes = re.compile(rf"branch\..*\.(remote|merge|gh-merge-base|vscode-merge-base|{sw.cleanup.MARK})")
-    for origin, entry in zip(said[::2], said[1::2]):
-        key, _, value = entry.partition("\n")
-        if not notes.fullmatch(key):
-            what = hashlib.sha256(os.fsencode(f"{origin}\0{value}")).hexdigest()  # a value can be a password
-            out.setdefault(key, []).append(what)
-    return out
-
-
-def settings_note(sw, p):
-    repo = str(Path(p["repo"]).expanduser())
-    return sw.ROOT / "settings" / f"{hashlib.sha256(os.fsencode(repo)).hexdigest()[:32]}.json"
-
-
-def unchanged(sw, p, now, before=None):
-    """Nothing, if git's settings are what they were before a gate ran. The note of that stays until they are, so that
-    a push that is tried again does not take what a gate changed as it finds it. Right after a gate, `before` counts:
-    another push of the project can have taken the note away."""
-    note = settings_note(sw, p)
-    if before is None:
-        before = sw.load(note, None)
-    changed = [] if before is None else sorted(k for k in {*before, *now} if before.get(k) != now.get(k))
-    if not changed:
-        note.unlink(missing_ok=True)
-        return
-    sw.save(note, before)
-    raise Unfit(
-        f"git's settings changed while your pre-push gate ran ({', '.join(changed)[:300]}). Look with `git config "
-        f"--show-origin --list` and undo what you did not set. If you set it, delete {note}"
-    )
+def fails_without(sw, p, wt, head, told, once, timeout):
+    """Whether the gate fails also when the branch is where it began, and the lines that it is given say so, as for a new
+    branch. False too if that cannot be seen: then the bot has the failure, as it has without a second run."""
+    end = time.monotonic() + timeout  # the same limit again
+    try:
+        fork = ask_git(sw, wt, "merge-base", f"origin/{p.get('main', 'main')}", head).stdout.strip()
+        if not fork:
+            return False
+        calls = []
+        for call in told:
+            lines = (x.split(b" ") for x in call[5].splitlines())
+            lines = (b"%s %s %s %s\n" % (x[0], fork.encode(), x[2], b"0" * len(fork)) for x in lines)
+            calls.append((*call[:5], b"".join(lines)))
+        with sw.steps.at_fork(sw, wt, fork):
+            again = once(calls, lambda: max(1, end - time.monotonic()))
+        return bool(again) and again.returncode != 124
+    except (Unfit, OSError, RuntimeError, subprocess.SubprocessError):
+        if ask_git(sw, wt, "rev-parse", "HEAD").stdout.strip() != head:
+            raise  # the branch is not where it was
+        return False
 
 
 def would_push(sw, wt, args, timeout):
@@ -1216,24 +1223,7 @@ def owners_gate(sw, p, wt):
 
 
 # ---------- the files of a gate in a relative folder ----------
-@contextlib.contextmanager
-def in_place(sw, p, wt, folder, main):
-    """The folder of an item with the files of the owner's gate as they are to be, for as long as this is open. What
-    git does not track comes from the owner's checkout, and is taken away again."""
-    added = []
-    try:
-        if folder:
-            put_gate(sw, p, str(wt), folder, main, added)
-        yield
-    finally:
-        for path in reversed(added):
-            with contextlib.suppress(OSError):
-                if os.path.isdir(path) and not os.path.islink(path):
-                    os.rmdir(path)
-                else:
-                    os.unlink(path)
-
-
+# What is tracked is only compared. What is not tracked is changed for as long as the gate runs, and then put back.
 def kept_by_git(sw, at, kind, oid):
     """What git keeps under this name, if it is what the name says. A bot can write in the git folder."""
     r = subprocess.run(["git", "cat-file", kind, oid], cwd=at, env=sw.ENV, capture_output=True, timeout=60)
@@ -1255,17 +1245,16 @@ def entries(sw, at, oid):
     return out
 
 
-def tree(sw, at, commit, path, deep=True):
-    """{path: (mode, object)} of what `commit` has at `path`, and below it if `deep`. Each object on the way is checked,
-    so that what is said of a commit is so."""
-    found = ("040000", kept_by_git(sw, at, "commit", commit).split(b"\n", 1)[0].split()[1].decode())
-    for part in path.split("/"):
-        found = entries(sw, at, found[1]).get(part) if found[0] == "040000" else None
-        if not found:
-            return {}
-    if found[0] != "040000" or not deep:
-        return {path: found}
-    out, todo = {}, [(path, found[1])]
+def tree(sw, at, commit, path):
+    """{name: (mode, object)} of the files and links that `commit` has at `path` and below it. A file or link on the
+    way there is given instead. Each object is checked, so that what is said of a commit is so."""
+    mode, oid = "040000", kept_by_git(sw, at, "commit", commit).split(b"\n", 1)[0].split()[1].decode()
+    parts = path.split("/")
+    for n, part in enumerate(parts):
+        mode, oid = entries(sw, at, oid).get(part, ("", ""))
+        if mode != "040000":
+            return {"/".join(parts[: n + 1]): (mode, oid)} if mode else {}
+    out, todo = {}, [(path, oid)]
     while todo:
         folder, oid = todo.pop()
         for name, (mode, oid) in entries(sw, at, oid).items():
@@ -1276,25 +1265,146 @@ def tree(sw, at, commit, path, deep=True):
     return out
 
 
-def main_of(sw, wt, main, timeout):
-    """The commit that `main` is on the remote itself. The sandbox closes the ref that keeps it here, but the
-    proof and the checks run what a bot wrote outside the sandbox."""
-    ref = f"refs/heads/{main}"
-    r = sw.sh(["git", "ls-remote", "origin", ref], cwd=wt, timeout=timeout)
-    oid = next((x.split()[0] for x in r.stdout.splitlines() if x.split()[1:] == [ref]), "")
-    if not oid:
-        raise Unfit(f"origin does not say which commit {main} is, so your push gate cannot be proven")
-    if ask_git(sw, wt, "cat-file", "-e", f"{oid}^{{commit}}").returncode:
-        sw.sh(["git", "fetch", "-q", "origin", main], cwd=wt, timeout=timeout)
-    return oid
+def as_tracked(path, mode, data):
+    """Whether the disk has what git keeps. Lines that end as on Windows are the same content."""
+    if os.path.realpath(path) != path or not os.path.isfile(path):
+        return False  # or there is a link in it or on the way
+    if bool(os.stat(path).st_mode & stat.S_IXUSR) != (mode == "100755"):
+        return False
+    disk = Path(path).read_bytes()
+    return disk == data or disk.replace(b"\r\n", b"\n") == data
+
+
+def proven(sw, wt, head, main, top):
+    """The names of the tracked files of the gate. At `top`, `head` has what `main` has, and the disk of `wt` has it."""
+    want, have = tree(sw, wt, main, top), tree(sw, wt, head, top)
+    if want != have:
+        name = min(x for x in {*want, *have} if want.get(x) != have.get(x))
+        base = ask_git(sw, wt, "merge-base", main, head).stdout.strip()
+        if base and tree(sw, wt, base, top) == have:  # not the item's doing
+            raise Unfit(
+                f"main has changed {name} just now, and it is part of your push gate. Try the item again, which merges main"
+            )
+        raise Unfit(
+            f"this item changes {name}, which is part of your push gate, so the gate of `main` cannot check it. Push "
+            "the branch or take the change over by hand"
+        )
+    for name, (mode, oid) in want.items():
+        if not as_tracked(os.path.join(wt, name), mode, kept_by_git(sw, wt, "blob", oid)):
+            raise Unfit(
+                f"{name} in {wt} is not as main has it. A file that goes through a git filter, such as one of "
+                "git-lfs or git-crypt, cannot be part of a gate"
+            )
+    return set(want)
+
+
+def untracked(root, at, tracked):
+    """What is at `at` and holds nothing of `tracked`: files, links and folders, each as high up as can be."""
+    full = os.path.join(root, at)
+    if not os.path.lexists(full):
+        return []
+    folder, inside = os.path.isdir(full) and not os.path.islink(full), any(x.startswith(at + "/") for x in tracked)
+    if folder and at in tracked or inside and not folder:
+        raise Unfit(f"{full} is not a {'folder' if inside else 'file or link'}, as main has it")
+    if not inside:
+        return [] if at in tracked else [at]
+    return [y for name in sorted(os.listdir(full)) for y in untracked(root, f"{at}/{name}", tracked)]
+
+
+def moves(sw, wt):
+    """Where it is noted what `in_place` changes in a folder."""
+    return sw.ROOT / "moved" / seen_by_a_bot(sw, wt).name
+
+
+@contextlib.contextmanager
+def in_place(sw, p, wt, folder):
+    """For as long as this is open, the gate's place in an item's folder has the untracked files of the owner's checkout,
+    such as what husky generates, in place of the item's own. The tracked files are proven first, and stay. It raises if
+    somebody else has put the folder back meanwhile, because the gate may then not have run as it should."""
+    done, note = {}, moves(sw, wt)
+    try:
+        if folder:
+            swap_in(sw, p, os.path.realpath(wt), top_of(folder), note, done)
+        yield
+        if folder and sw.load(note, None) != done:
+            raise Unfit(f"something else put {wt} back while your push gate ran there, such as `swarm ui`")
+    finally:
+        put_back(sw, wt, done)
+
+
+def swap_in(sw, p, wt, top, note, done):
+    repo = os.path.realpath(Path(p["repo"]).expanduser())
+    main = p.get("main", "main")
+    head = ask_git(sw, wt, "rev-parse", "HEAD").stdout.strip()
+    main = ask_git(sw, wt, "rev-parse", f"origin/{main}^{{commit}}").stdout.strip()  # closed to a bot's sandbox
+    here = os.path.join(wt, top)
+    if os.path.realpath(os.path.dirname(here)) != os.path.dirname(here):
+        raise Unfit(f"there is a link on the way to {here}")
+    tracked = proven(sw, wt, head, main, top)
+    theirs = untracked(repo, top, tracked)
+    # what your checkout tracks and `main` does not have is gone from `main`, or so a bot made it look
+    still = set()
+    for asked in (("ls-files", "-z"), ("ls-tree", "-r", "-z", "--name-only", "HEAD")):
+        r = ask_git(sw, repo, *asked, "--", top)
+        if r.returncode:
+            raise Unfit(f"git cannot say what your checkout tracks ({r.stderr.strip()[-200:]})")
+        still |= set(r.stdout.split("\0"))
+    for full in (f for x in theirs for f in files_below(os.path.join(repo, x))):
+        name = os.path.relpath(full, repo)
+        if name in still:
+            raise Unfit(f"your checkout {repo} still tracks {name}, which main does not. Run `git pull` there")
+    mine = untracked(wt, top, tracked)
+    missing = dict.fromkeys(x for name in theirs for x in prefixes(name)[:-1] if not os.path.isdir(os.path.join(wt, x)))
+    aside = wt + ".aside"  # beside the folder, so that a move is one step
+    moved = [[os.path.join(wt, x), os.path.join(aside, str(n))] for n, x in enumerate(mine)]
+    added = [os.path.join(wt, x) for x in [*missing, *theirs]]
+    done.update(aside=aside, moved=moved, added=added)
+    sw.save(note, done)  # before the first change
+    os.makedirs(aside, exist_ok=True)
+    for path, to in moved:
+        os.rename(path, to)
+    for name in missing:
+        os.mkdir(os.path.join(wt, name))
+    for name in theirs:
+        here, there = os.path.join(repo, name), os.path.join(wt, name)
+        if os.path.isdir(here) and not os.path.islink(here):
+            shutil.copytree(here, there, symlinks=True)
+        else:
+            shutil.copy2(here, there, follow_symlinks=False)
+
+
+def put_back(sw, wt, done=None):
+    """Undoes what `in_place` did to a folder, also after a crash at any step of it or of this. `done` is what it did, if
+    it still knows: then this also works when somebody else was here first."""
+    note = moves(sw, wt)
+    done = sw.load(note, None) or done
+    if not done:
+        return
+
+    def remove(path):
+        if os.path.realpath(os.path.dirname(path)) != os.path.dirname(path):
+            raise RuntimeError(f"there is a link on the way to {path}. Put the folder right by hand, and delete {note}")
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+        elif os.path.lexists(path):
+            os.unlink(path)
+
+    sw.save(note, {**done, "undone": True})  # before the first change, so that who uses the folder sees it
+    # a path that was to be moved, and is not aside, still holds what the item had there
+    sources = {path for path, _ in done["moved"]}
+    for path in reversed(done["added"]):
+        if path not in sources:
+            remove(path)
+    for path, to in done["moved"]:
+        if os.path.lexists(to):
+            remove(path)
+            os.rename(to, path)
+    shutil.rmtree(done["aside"], ignore_errors=True)
+    note.unlink(missing_ok=True)
 
 
 def files_below(top):
-    """The files and links at `top` and below it. No link is followed."""
-    if os.path.islink(top) or os.path.isfile(top):
-        return [top]
-    if not os.path.isdir(top):
-        return []
+    """The files and links below the folder `top`. No link is followed."""
 
     def fail(x):
         raise x
@@ -1304,144 +1414,6 @@ def files_below(top):
         out += [os.path.join(folder, x) for x in files]
         out += [os.path.join(folder, x) for x in folders if os.path.islink(os.path.join(folder, x))]
     return out
-
-
-def put_file(wt, path, mode, data, added):
-    """This file in the folder of an item, with no link on the way and none written through. What is made where nothing
-    was is noted in `added`."""
-    at = wt
-    parts = path.split("/")
-    for part in parts[:-1]:
-        at = os.path.join(at, part)
-        if os.path.islink(at) or os.path.lexists(at) and not os.path.isdir(at):
-            os.unlink(at)
-        if not os.path.lexists(at):
-            os.mkdir(at)
-            added.append(at)
-    full = os.path.join(at, parts[-1])
-    new = not os.path.lexists(full)
-    if not new:
-        found = os.lstat(full).st_mode
-        if mode == "120000":
-            if stat.S_ISLNK(found) and os.readlink(full) == os.fsdecode(data):
-                return
-        elif stat.S_ISREG(found) and bool(found & stat.S_IXUSR) == (mode == "100755"):
-            if Path(full).read_bytes() == data:
-                return
-        if stat.S_ISDIR(found):
-            shutil.rmtree(full)
-    # a new file in place of the old one: writing into that could change a file that is linked to it
-    fd, made = tempfile.mkstemp(dir=at, prefix=".swarm-")
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
-    if mode == "120000":
-        os.unlink(made)
-        os.symlink(os.fsdecode(data), made)
-    else:
-        os.chmod(made, 0o755 if mode == "100755" else 0o644)
-    os.replace(made, full)
-    if new:
-        added.append(full)
-
-
-def put_gate(sw, p, wt, folder, main, added):
-    """Makes the files of the gate in `wt` what they are to be, before it runs there. What is tracked is taken from the
-    commit `main`, and the item must not have changed it. What git does not track, such as what husky generates, is
-    taken from the owner's checkout. Nothing else stays. A link leads to more, which is treated the same way."""
-    repo = str(Path(p["repo"]).expanduser())
-    items, common = os.path.join(repo, ".worktrees"), common_folder(sw, repo)
-    real, name_of_main = os.path.realpath(wt), p.get("main", "main")
-    head = ask_git(sw, wt, "rev-parse", "HEAD").stdout.strip()
-
-    def same(path, deep=True):
-        want, have = tree(sw, wt, main, path, deep), tree(sw, wt, head, path, deep)
-        other = sorted(x for x in {*want, *have} if want.get(x) != have.get(x))
-        if not other:
-            return want
-        base = ask_git(sw, wt, "merge-base", main, head).stdout.strip()
-        if base and tree(sw, wt, base, path, deep) == have:  # not the item's doing
-            raise Unfit(
-                f"{name_of_main} has changed {other[0]} just now, and it is part of your push gate. The next try "
-                f"merges {name_of_main} first"
-            )
-        raise Unfit(
-            f"this item changes {other[0]}, which is part of your push gate, so the gate of `{name_of_main}` cannot check "
-            "it. Push the branch or take the change over by hand"
-        )
-
-    def leads(path, data):
-        """Where the link `path` leads inside the repo, or None if it leads to a place that no checkout holds."""
-        to = os.fsdecode(data)
-        full = to if os.path.isabs(to) else os.path.join(real, os.path.dirname(path), to)
-        rest = [x for x in to.split("/") if x not in ("", ".")]
-        while rest and rest[0] == "..":
-            rest.pop(0)
-        name = os.path.relpath(os.path.normpath(full), real)
-        inside = not os.path.isabs(to) and name.split("/")[0] not in ("..", ".")
-        if (".." in rest) or (not inside and bot_writes(full, common, [items])) or name == "." or ".git" in rest:
-            raise Unfit(f"the link {path} of your push gate leads to {to}, which a bot's commands could change")
-        return name if inside else None
-
-    todo, seen = [top_of(folder)], set()
-    while todo:
-        at = todo.pop()
-        if at in seen:
-            continue
-        seen.add(at)
-        way = next(
-            (
-                x
-                for x in prefixes(at)[:-1]
-                if any(tree(sw, wt, c, x, False).get(x, ("",))[0] == "120000" for c in (main, head))
-            ),
-            "",
-        )
-        if way:  # a link on the way: prove it, then what it leads to
-            mode, oid = same(way, False)[way]
-            data = kept_by_git(sw, wt, "blob", oid)
-            put_file(wt, way, mode, data, [])
-            name = leads(way, data)
-            if name:
-                todo.append(name + at[len(way) :])
-            continue
-        tracked = same(at)
-        if any(os.path.islink(os.path.join(repo, x)) for x in prefixes(at)):
-            if not tracked:
-                raise Unfit(f"{at} in your checkout is a link, and {name_of_main} does not have it")
-        theirs = {}
-        if not tracked or not all(x == at for x in tracked):
-            # not as your checkout's branch or index say what is tracked: a bot can write both
-            for full in files_below(os.path.join(repo, at)):
-                name = os.path.relpath(full, repo)
-                if any(x == name or x.startswith(name + "/") or name.startswith(x + "/") for x in tracked):
-                    continue
-                found = os.lstat(full).st_mode
-                if stat.S_ISLNK(found):
-                    theirs[name] = ("120000", os.fsencode(os.readlink(full)))
-                elif stat.S_ISREG(found):
-                    theirs[name] = ("100755" if found & stat.S_IXUSR else "100644", Path(full).read_bytes())
-        files = {**{name: (mode, kept_by_git(sw, wt, "blob", oid)) for name, (mode, oid) in tracked.items()}, **theirs}
-        clear(wt, at, files)
-        for name, (mode, data) in sorted(files.items()):
-            put_file(wt, name, mode, data, added if name in theirs else [])
-            if mode == "120000":
-                to = leads(name, data)
-                if to:
-                    todo.append(to)
-
-
-def clear(wt, at, files):
-    """Takes away what lies at `at` in the folder of an item and is not one of `files`, and any link or file that is
-    where a folder has to be. Nothing is reached through a link."""
-    for path in prefixes(at):
-        full = os.path.join(wt, path)
-        if os.path.islink(full) or path != at and os.path.isfile(full):
-            if path not in files:
-                os.unlink(full)
-            return
-    for full in files_below(os.path.join(wt, at)):
-        if os.path.relpath(full, wt) not in files:
-            os.unlink(full)
 
 
 def hidden(r, told):

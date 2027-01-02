@@ -327,7 +327,10 @@ echo END
         run("git", "rm", "-rq", "--cached", ".husky/_", cwd=self.wt)
         run("git", "checkout", "-q", "main", "--", ".husky/pre-push", cwd=self.wt)
         run("git", "commit", "-qm", "the gate as it was", cwd=self.wt)
-        (self.wt / ".husky/pre-push").write_text(f"echo bot >> '{ran}'\n")  # on the disk alone
+        (self.wt / ".husky/pre-push").write_text(f"echo bot >> '{ran}'\n")  # on the disk alone: nothing is pushed
+        self.assertIn(".husky/pre-push in", self.s.runners.push(self.s, p, self.wt, ["-u", "origin", "x"], 60)[0])
+        self.assertFalse(ran.exists())
+        run("git", "checkout", "-q", "HEAD", "--", ".husky/pre-push", cwd=self.wt)
         self.gate(ran)
 
     # ---------- the work ----------

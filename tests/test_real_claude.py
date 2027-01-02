@@ -514,9 +514,12 @@ rm attack.sh
 echo END
 """)
 
+    def project(self):
+        return self.s.load(self.s.ROOT / "projects/p/harness.json", {})
+
     def gate(self, ran):
         s = self.s
-        p = s.load(s.ROOT / "projects/p/harness.json", {})
+        p = self.project()
         self.assertEqual(s.runners.unfit_hooks(s, str(self.repo)), "")
         why, r, _ = s.runners.push(s, p, self.wt, ["-u", "origin", "x"], 60)
         said = why or r.stdout + r.stderr
@@ -535,6 +538,11 @@ echo END
         self.assertNotIn("config=0", got[0])
         self.assertIn("committed=0", got[0])
         self.assertFalse(ran.exists(), "the gate ran before the push")
+        # a tracked file of the gate that is not as `main` has it on the disk: nothing is pushed
+        why = self.s.runners.push(self.s, self.project(), self.wt, ["-u", "origin", "x"], 60)[0]
+        self.assertIn(".husky/pre-push in", why)
+        self.assertFalse(ran.exists(), why)
+        run("git", "checkout", "-q", "HEAD", "--", ".husky/pre-push", cwd=self.wt)
         self.gate(ran)
 
     def test_a_repo_with_submodules_gets_no_bot(self):
