@@ -106,8 +106,7 @@ class Codex:
         why = run.submodules(sw, repo, p.get("main", "main"))
         if why:
             return why
-        items = os.path.join(repo, ".worktrees")
-        why = run.open_hooks(sw, repo, os.path.join(items, "swarm-any"), [items])
+        why = run.unfit_hooks(sw, repo)
         if why:
             return f"{why}, so no bot with a sandbox works on this repo. {run.REMEDY}"
         try:

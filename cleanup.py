@@ -413,6 +413,9 @@ def daily(sw, projs, now):
     for f in (sw.ROOT / "jobs").glob("*"):  # cards and logs of planning and audits
         if f.suffix in (".md", ".log") and now - f.stat().st_mtime > 30 * DAY:
             f.unlink(missing_ok=True)
+    for d in sw.ROOT.glob("gate-*"):  # left by a push that was killed. It can hold the URL of the remote
+        if now - d.stat().st_mtime > DAY:
+            shutil.rmtree(d, ignore_errors=True)
     if not sw.exam.running(sw):  # left by an exam that was killed
         for d in (sw.HERMES / "exam-work").glob("*"):
             if d.is_dir() and now - d.stat().st_mtime > DAY:

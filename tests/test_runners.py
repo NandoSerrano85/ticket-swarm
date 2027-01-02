@@ -1500,13 +1500,14 @@ class Hooks(Base):
     def test_a_repo_with_hooks_that_a_bot_could_write_gets_no_bot(self):
         (self.repo / ".git/objects/hooks").mkdir()
         inside = self.repo / ".worktrees/swarm-other/hooks"  # the folder of another item
-        for where in (".husky", "hooks", str(self.repo / ".git/objects/hooks"), str(inside), ".git/../.husky"):
+        # "nowhere" is a relative folder that the owner's checkout does not have. tests/test_gate.py has one that it has
+        for where in ("nowhere", str(self.repo / ".git/objects/hooks"), str(inside), ".git/objects/hooks"):
             with self.subTest(where):
                 self.setting(where)
                 why = self.why_not()
                 for said in ("hooks", "Hermes", '"sandbox": false'):
                     self.assertIn(said, why)
-        self.setting(".husky")
+        self.setting("nowhere")
         self.item("x", size="M")
         said = self.go(3)
         self.assertEqual((self.calls(), self.state("x")), ([], "approved"), self.logs())  # nothing new starts
@@ -1517,7 +1518,7 @@ class Hooks(Base):
         self.item("x")
         with unittest.mock.patch.object(self.s.runners, "start"):  # handed out, and not yet started
             self.tick()
-        self.setting(".husky")
+        self.setting("nowhere")
         self.go(3)
         self.assertEqual((self.calls(), self.state("x"), self.cards_of_ours()[0]["runs"]), ([], "building", []))
 
@@ -1543,7 +1544,7 @@ class Hooks(Base):
         self.item("x", proof="true")
         self.tick()
         self.settle()
-        self.setting(".husky")
+        self.setting("nowhere")
         self.forget()
         return self.go(6)
 
