@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import fresh  # noqa: F401  the git settings of the tests
+
 HERE = Path(__file__).resolve().parent.parent
 
 

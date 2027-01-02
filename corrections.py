@@ -1,5 +1,6 @@
 """The `RULE:` lines of checkers and reviewers, and what is asked for on a pull request. The same one for three requests is
-offered to the owner as a note. It reaches no card before they accept it. No model is used.
+offered to the owner as a note. It reaches no card before they accept it. No model is used. Off unless a project's
+harness.json says `"suggest_notes": true`. Points are compared as English.
 
   swarm suggestion                             the notes that wait for you
   swarm suggestion accept <project> <code>     owner only, with the code that the message shows
@@ -59,6 +60,13 @@ def keys(m):
     return token + end
 
 
+# a host name. Of two parts with one of the last five endings, such as socket.io or request.app, it is a name in code
+HOST = (
+    r"(?i)\b(?:(?:[a-z0-9-]+\.)+(?:com|net|org|cloud|local|internal|corp)|(?:[a-z0-9-]+\.){2,}(?:io|dev|app|ai|co))"
+    r"\b(?![\w(./])"
+)
+
+
 def hide(text):
     """The rules of lessons.HIDE for keys and addresses. Paths stay readable, and so do names in code."""
     text = re.sub(r"(?i)\b(authorization[ \t]*:[ \t]*(?:basic|bearer|token)?)[ \t]*\S+", r"\1 <key>", text)
@@ -70,7 +78,7 @@ def hide(text):
             rx = r"(?<!\w)@\w[\w-]*\.[\w.-]+"
         if to == "<link>" and "[a-z]{2}" in rx:  # a host name. Without the two-letter endings, which `self.id` has too
             text = re.sub(r"[\w+/=.-]{12,}", keys, text)
-            rx = r"(?i)\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|dev|app|ai|co|cloud|local|internal|corp)\b(?![\w(./])"
+            rx = HOST
         text = re.sub(rx, to, text)
     return text
 
@@ -135,8 +143,8 @@ def same(a, b):
 
 
 def code(note):
-    """Four signs made from the words of a note, so that what is accepted is what was read."""
-    return hashlib.sha256(note.encode()).hexdigest()[:4]
+    """Twelve signs made from the words of a note, so that what is accepted is what was read."""
+    return hashlib.sha256(note.encode()).hexdigest()[:12]
 
 
 # ---------- keeping and asking ----------
@@ -162,7 +170,7 @@ def trouble(st, project, x):
 def keep(sw, st, project, p, item, e, source, texts):
     """Keep the points of [(who, text)] for an item. `source` is checker, review or comment."""
     try:
-        if not p.get("lessons", True):
+        if p.get("suggest_notes") is not True:
             return []
         rows = read(sw, project)
         have = {(r["item"], r["source"], r["text"]) for r in rows}
@@ -180,6 +188,12 @@ def keep(sw, st, project, p, item, e, source, texts):
     return []
 
 
+def grouped(project, rows):
+    """The rows by point, the point of the most requests first."""
+    ready = [{"project": project, "item": r["request"], "text": features(r["text"]), "r": r} for r in rows]
+    return lessons.groups(ready, same)
+
+
 def suggest(sw, st, project, now):
     """At most one a week, one at a time, and never the same one twice. The words to be saved are kept in state.json, so what
     the owner accepts is what they were shown. Nothing is grouped again while the file and the notes are as they were."""
@@ -192,9 +206,8 @@ def suggest(sw, st, project, now):
     if mine.get("seen") == key:
         return []
     st["suggest"][project] = mine = {**mine, "seen": key}
-    ready = [{"project": project, "item": r["request"], "text": features(r["text"]), "r": r} for r in rows]
     known = None
-    for g in lessons.groups(ready, same):
+    for g in grouped(project, rows):
         count = lessons.items(g)
         if count < REQUESTS:
             break
@@ -239,15 +252,32 @@ def offer(project, o):
 
 
 def waiting(sw, st, project):
-    """The suggestion that waits for the owner, if there is one and the project still keeps corrections."""
+    """The suggestion that waits for the owner, if there is one and the project still asks for them."""
     p = sw.load(sw.home(project) / "harness.json", None)
-    return st.get("suggest", {}).get(project, {}).get("open") if p and p.get("lessons", True) else None
+    return st.get("suggest", {}).get(project, {}).get("open") if p and p.get("suggest_notes") is True else None
+
+
+def progress(sw):
+    """One line for each project that asks for suggestions: how far it is from the next one."""
+    out = []
+    for project, p in sw.projects().items():
+        if p.get("suggest_notes") is not True:
+            continue
+        try:
+            rows = read(sw, project)
+        except ValueError as x:
+            out.append(f"{project}: {x}")
+            continue
+        most = max(map(lessons.items, grouped(project, rows)), default=0)
+        out.append(f"{project}: {len(rows)} kept, the most frequent one for {most} requests. It takes {REQUESTS}.")
+    return out
 
 
 def command(sw, st, a):
     open_ = {k: waiting(sw, st, k) for k in st.get("suggest", {}) if waiting(sw, st, k)}
     if not a:
-        return print("\n\n".join(offer(k, v) for k, v in open_.items()) or "No suggestion is waiting.")
+        waits = "\n\n".join(offer(k, v) for k, v in open_.items())
+        return print(waits or "\n".join(progress(sw)) or "No suggestion is waiting.")
     if a[0] not in ("accept", "reject") or len(a) < 2 or (a[0] == "reject" and len(a) > 2):
         sys.exit('use: swarm suggestion [accept <project> <code or "your words"> | reject <project>]')
     do, project = a[:2]
@@ -260,7 +290,7 @@ def command(sw, st, a):
                 '"swarm suggestion" has no options, so nothing that starts with a dash is taken. Leave the dash out. '
                 "Nothing was saved"
             )
-        if not said or len(said) == 1 and re.fullmatch("[0-9a-f]{4}", said[0]):
+        if not said or len(said) == 1 and re.fullmatch("[0-9a-f]{4,}", said[0]):
             if o["short"] or said != [code(o["note"])]:
                 sys.exit(
                     "Nothing was saved. Accept takes the code of what waits, or your own words:\n\n" + offer(project, o)
@@ -279,7 +309,7 @@ def tick(sw, st, now):
     said = []
     gone.prune(sw, st.get("suggest", {}))
     for project, p in sw.projects().items():
-        if not p.get("lessons", True):
+        if p.get("suggest_notes") is not True:
             st.get("suggest", {}).get(project, {}).pop("open", None)  # switched off: what waited is taken back
             continue
         try:
