@@ -278,7 +278,7 @@ A senior without a model of its own runs like any other builder, so name a stron
    Neither has been tried from the schedule, and no real login has been used.
 3. Add `runners` to `harness.json` and run `swarm resume <project>`.
 
-`swarm status` says when a program is missing or too old, when `api_key` is true and no key is set, when Codex CLI has neither a key nor an `auth.json`, and when a repo cannot have a bot with a sandbox: one with [submodules or hooks of its own](#what-a-bot-on-claude-code-can-do). Cards then wait, and no attempt is lost. A key must be set where the schedule runs, not only in your shell. If the login fails, everything pauses and you are told.
+`swarm status` says when a program is missing or too old, when `api_key` is true and no key is set, when Codex CLI has neither a key nor an `auth.json`, and when a repo cannot have a bot with a sandbox: one with [submodules, or hooks that cannot be used](#what-a-bot-on-claude-code-can-do). Cards then wait, and no attempt is lost. A key must be set where the schedule runs, not only in your shell. If the login fails, everything pauses and you are told.
 
 `swarm upgrade --back` is refused while such a bot works, because the earlier version may not know of it. Where the earlier version does not know Codex CLI, it is also refused while an item waits for a bot on it, or while its folder holds a commit or a merge that the swarm still has to finish: let the item end, or drop it. A card of such a bot that still waits is unknown to a version from before `runners`, which parks its item. A normal upgrade can run at any time: a bot that works goes on with the code it started with.
 
@@ -305,10 +305,10 @@ On Ubuntu a system setting can stop either sandbox from starting. Claude Code's 
 - So that no bot can make them, the swarm also makes `.git/commondir` with `./` in it, which points git at the folder it uses anyway, and empty `.git/info/attributes` and `info/exclude`, if they are not there. It removes them again once no bot with a sandbox works in the repo, if they still say what it wrote. After a crash the next pass does it. While `commondir` is there, `git rev-parse --git-common-dir` gives the full path also at the top of your checkout. A script that compares it with `--git-dir` then takes your checkout for a linked worktree.
 - **Some of this lapses when you use git in your own checkout while a bot works.** git replaces a file when it writes it, and the sandbox closed only the old one. So after you pull or commit, that bot's commands could write `main`, and after a `git status` or `add` the index. A switch of branch does the same for `HEAD`. What was fetched from the remote stays closed.
 - A repo with **submodules** gets no bot with a sandbox: a bot's command could change the settings of a submodule, and git runs programs that such settings name, outside the sandbox. Cards wait and you are told.
-- A repo whose **git hooks lie where a bot could change them** gets no bot with a sandbox either. That is so when `core.hooksPath` is relative and leads into the item's folder, as husky sets it, or leads into the git folder. git would run such a hook with your tokens, and the swarm never skips your push gate in silence. Keep that project's bots on Hermes, or set `"sandbox": false` for them.
-- If such a setting appears while a bot works, as when its `npm ci` sets up husky, the swarm runs no hook from there in that item's folder, and it does not push the work. You are told why.
-- git 2.54 and newer also takes hooks from its settings (`hook.<name>.command`). A repo gets no bot with a sandbox where such a command, for an event that a git command of the swarm sets off, names a relative path, a file of the repo, or a path in an item's folder. `pre-commit` and `post-commit` are no such events. A command with a whole path outside stops nothing. This looks at the words of the command: one such as `make lint`, which reads a file of the folder without naming it, is not seen.
-- A hook that the bot cannot change, such as one in `.git/hooks`, still runs, also in the item's folder. If it reads a file of that folder and runs what the file names, as the tools that manage hooks do, it runs a bot's content with your tokens. That is so on Hermes too. Other programs which your own git settings name with a path inside the repo, such as a clean filter or a diff driver, are **not** protected.
+- A repo that keeps its **git hooks in its own files**, as husky does with `core.hooksPath`, can have a bot. The folder that the setting names has to be on `main` or in your checkout (husky: run `npm install` there). Where it is in neither, where it goes through `..`, `.git` or a link, is the whole repo or is spelled otherwise than on the disk, where it holds a link, or where a hook folder leads into the git folder (but for git's own `hooks`) or into the folder of an item, no bot with a sandbox works on the repo. Cards wait and you are told. Your [push gate](#your-push-gate) says which hook then runs.
+- In such a repo, the swarm's own git commands in an item's folder run none of the hooks of that folder, which the bot could change. So your `commit-msg`, `post-checkout`, `post-merge` and other such hooks do not run for them, also not when the swarm merges `main` into the branch.
+- git 2.54 and newer also takes hooks from its settings (`hook.<name>.command`). A repo gets no bot with a sandbox where such a command, for an event that a git command of the swarm sets off, names a relative path, a file of the repo, or a path in an item's folder or in the git folder (but for its `hooks`). `pre-commit` and `post-commit` are no such events. A command with a whole path outside stops nothing. This looks at the words of the command: one such as `make lint`, which reads a file of the folder without naming it, is not seen. As a `pre-push` hook it runs as part of your push gate, without tokens. For another event it runs as before, with your environment.
+- A hook for another event than `pre-push` that the bot cannot change, such as a `post-checkout` in `.git/hooks`, still runs in the item's folder with your environment. If it reads a file of that folder and runs what the file names, as the tools that manage hooks do, it runs a bot's content with your tokens. That is so on Hermes too. Other programs which your own git settings name with a path inside the repo, such as a clean filter or a diff driver, are **not** protected.
 - A bot can also make a git repository of its own inside its folder, with such settings. Before the swarm uses that folder again, it takes out that `.git`, and the attempt fails. git run by you in that folder, before the swarm has done so, is not protected.
 - While a command of a bot runs, Claude Code keeps `.git/config.lock` in your repo. So your own `git config`, and any git command that writes a setting, fails with "could not lock config file" then. Try again later. Do not delete the file.
 - **Other branches are not locked.** A bot can also write replacement refs and `.git/info/grafts`, which change what git shows of a commit. The swarm reads neither, and nor do the proof and the project's checks, so they get no change past a check. Your own git still reads them. If git's `shallow` file names a commit of the change, which would hide the work before it, the attempt fails. Bots on Hermes can write all of these.
@@ -330,12 +330,63 @@ On Ubuntu a system setting can stop either sandbox from starting. Claude Code's 
 - A bot may write in the folder of its item's screenshots. Before the swarm uses that folder, it empties it, so that a link which a bot left there leads nowhere.
 - The connectors of your Claude account, such as mail, are switched off for a bot [44].
 
+### Your push gate
+
+Where a bot with a sandbox has worked in the folder of an item, your `pre-push` gate no longer runs as part of `git push`. The folder holds what the bot wrote, and a gate that runs `make lint` or `npm test` runs that. So the swarm runs the gate by itself, before the push, and then pushes with no hook. This holds for the push of the branch and, with `local`, for the push to `main`.
+
+**This is no sandbox.** What the gate, the proof and the project's checks run is no longer in the bot's sandbox. It runs as your user. It can change git's settings, and git starts the programs that they name later with your tokens. It can read your files, such as the login of `gh`, and on Linux the environment of the swarm's own process, which holds your tokens. Environment variables with `TOKEN`, `SECRET`, `PASSWORD`, `API_KEY`, `PRIVATE` or `CREDENTIAL` in their names are left out of the gate's own, as for your project's checks. That stops no program that looks for them.
+
+**Which files run.** Yours. It depends on what `core.hooksPath` is:
+
+- **Not set, or a whole path.** The same file that git would run, from where it lies. It need not be tracked.
+- **A path in the repo,** such as `.husky/_` or `.githooks`. The gate runs in the item's folder, by the path that git uses, so a hook that finds the repo through `$0` looks at the bot's work. Before it runs, the swarm looks at the hooks folder (for `_`, the folder above it):
+  - What git tracks must be as on `main`, in the item's commit and on the disk: a file with the same executable bit and content. Lines that end as on Windows count as the same. The swarm only compares these, and writes none of them. So a file that goes through a git filter, such as one of git-lfs or git-crypt, cannot be part of a gate.
+  - What git does not track, such as the files that husky generates, comes from your checkout. While the gate runs, the item's own are set aside. They are put back after, also after a crash.
+  - The folder may hold no link, on `main` or in your checkout: a repo with one gets no bot with a sandbox. Put a small file there that runs the other one.
+
+  Your checkout needs the generated files (husky: `npm install`). It need not be up to date with `main`, unless it still tracks a file of the gate that `main` has removed.
+
+**A bot cannot choose your gate, but it can change what the gate reads and runs.** It can change `package.json`, a `Makefile`, `lefthook.yml` or a script that one of them calls. List such files in `risky`, so that a checker reads a change to them before the gate runs, or in `protected`, so that no bot can change them. With husky and many other tools, a gate also runs programs from `node_modules` or a virtual environment of the item's folder. git ignores these, so no checker sees a change there, and neither `risky` nor `protected` does. This is so on Hermes too. The branch protection and the CI of your remote are the gate that a bot cannot reach.
+
+**What the gate gets.** The arguments, the lines on standard input, and `GIT_DIR`, `GIT_PREFIX`, `GIT_EXEC_PATH` and `PATH` as git gives them. The swarm takes these from a `git push --dry-run` just before, so your remote is connected to twice for a push, where it was once. This matters with a key that wants a touch each time. With several push URLs the gate runs once for each. With git 2.54 and newer, `pre-push` hooks from your settings run too, in git's order. One time limit holds for the whole push. The gate runs on your computer, also in a project with a [container](#run-proofs-and-checks-in-a-container). A gate that compares the work with `origin/main` by itself trusts a ref that the bot's code could have moved while the proof or the checks ran it.
+
+**After it has run:**
+
+- What is pushed is the commits that the gate was given, by their ids. A tag or a commit made after that does not go along.
+- If it moved `HEAD` or the branch, nothing is pushed.
+- The swarm ends what it finds still running from it. A program that has left the item's folder and started a session of its own is not found.
+- The output that the swarm keeps has the sign-in part of the remote's URL taken out.
+
+**When it fails,** and the folder had no uncommitted files before, the swarm takes away what the gate left: changes to tracked files, and new files that git does not ignore. Then it runs the gate once more without the item's change. The branch is taken back to where it began, and the lines on standard input say so, as for a new branch. The second run has the same time limit again. There is none after a run that hit the limit.
+
+- If it fails again, no bot is to blame: the item is parked, its work is kept, and you are told. A gate that needs a token ends up here. It can read the token from a file, or use a git credential helper. With `"sandbox": false` your gate runs as before, and so does the bot, with no walls.
+- If it passes, or cannot be run, the bot has its next attempt, with the words of the first run.
+- With `local`, a gate that fails on the push to `main` parks the item at once.
+
+Nothing is pushed, and you are told what to do, where the gate cannot be run as git would run it:
+
+- The item changes a file of the gate. Push it or take it over by hand.
+- `main` has changed a file of the gate just now, after the swarm merged `main` into the branch. With `auto`, the next try merges it again by itself. Without, the item is parked until you run `swarm retry`.
+- A file of the gate is not on the disk as `main` has it.
+- Your checkout has a folder where `main` has a file or link in the gate, or the other way round.
+- Your checkout still tracks a file of the gate that `main` does not have. Run `git pull`.
+- husky 9 has a `.husky/pre-push`, and your checkout has no `.husky/_/pre-push`.
+- `core.hooksPath` goes through `..`, `.git` or a link, names the whole repo, or is spelled otherwise than the folder on the disk.
+- The hook or its folder leads to where a bot can write, or a relative hooks folder holds a link.
+- Something else put the item's folder back while the gate ran there, such as `swarm ui`.
+- A `pre-push` command in your settings names a file of the repo or of the git folder (but for its `hooks`).
+- git has other settings for hooks in the item's folder than in your checkout.
+
+As with git, a hook that is not executable is ignored, an empty `core.hooksPath` means no hooks, and a repo with no `pre-push` hook has no gate.
+
+A project where no bot with a sandbox has worked pushes as before.
+
 ### What a bot on Codex CLI can do
 
 What follows was measured with Codex CLI 0.180.0 on Linux, unless it says otherwise.
 
 - Its commands write only in the item's folder and in a temporary folder of the card alone (`$TMPDIR`). `/tmp` is read-only. It is never asked to approve more, and the option that skips the sandbox is never used.
-- **It cannot commit.** The sandbox keeps your `.git` read-only, also the hooks, the settings and `main`. When the bot ends with `done`, the swarm commits all that git does not ignore, as your git is set up, with the first line of the bot's summary as the message. It runs **no git hook** for this commit, also none from your git settings (`hook.<name>.command`). The proof and the checks still run on it, and your pre-push hook still runs.
+- **It cannot commit.** The sandbox keeps your `.git` read-only, also the hooks, the settings and `main`. When the bot ends with `done`, the swarm commits all that git does not ignore, as your git is set up, with the first line of the bot's summary as the message. It runs **no git hook** for this commit, also none from your git settings (`hook.<name>.command`). The proof and the checks still run on it, and [your push gate](#your-push-gate) still runs.
 - Before that commit, what it adds goes through the same security scan as before the checks. If the scan stops it, nothing is committed and the attempt fails. The same holds for a name that git refuses, a file that cannot be read, and a new file whose name is not UTF-8. A folder of yours that its mode closes is opened first.
 - The sandbox also keeps `.codex/` and `.agents/` in the item's folder read-only, so an item that changes them cannot be built, and a bot cannot resolve a conflict there. Codex CLI refuses `rm -f` and `rm -rf`; the bot is told to use `rm` or `rm -r`.
 - A merge by code that is cut off, for example by a power cut, is undone before anything else happens in the folder. The swarm merges only into a folder that holds no work outside a commit.
@@ -347,7 +398,7 @@ What follows was measured with Codex CLI 0.180.0 on Linux, unless it says otherw
 - A run that is blocked, fails, or is stopped commits nothing. Its work stays in the folder for the next run.
 - If the commit fails through nobody's fault, for example because git cannot sign it, the swarm tries again by code before it checks the work, with all its guards and no new run of a bot. If it fails again, the item is parked and you are told why. The work stays as it is and no attempt is counted. A project with `auto` tries again later. For a fix of an open pull request, the pull request stays open and is still watched, and only the check runs again, without a builder, four times at most. Then it is left to you. If a lock of git is in the way, the message gives its whole path. If one git command does not end in 10 minutes, it is stopped and its `index.lock` is removed.
 - Before the commit, the swarm looks for git repositories that the bot made in its folder, with no git command. One that git does not ignore loses its `.git`, and the attempt fails.
-- A repo with **submodules**, or with **git hooks where a bot could change them**, gets no bot with a sandbox, for the [reasons above](#what-a-bot-on-claude-code-can-do). A bot cannot write your git folder, but it can write the file in a submodule that says where git finds the submodule's settings.
+- A repo with **submodules**, or with **git hooks where a bot could change them** or a [hooks folder that your checkout lacks](#your-push-gate), gets no bot with a sandbox, for the [reasons above](#what-a-bot-on-claude-code-can-do). A bot cannot write your git folder, but it can write the file in a submodule that says where git finds the submodule's settings.
 - A repo where a file on `main` goes through a **git filter** of your settings gets no bot on Codex CLI, because the commit would run that program on what the bot wrote. `git-lfs` and `git-crypt` are allowed. A bot that itself gives a file such an attribute fails its attempt.
 - **Network is off.** A command cannot download anything, reach another computer, or start or reach a server, also on `127.0.0.1`. Unix sockets are refused. So `npm install`, a test database, a dev server and `swarm ui` by the bot do not work. With `"network": true` a server on this computer could be reached. Reaching another computer was not tried.
 - Its commands can read most files that you can read. The logins of Codex CLI and Claude Code, Hermes's keys and profiles, the exams and the state are closed to its commands and to its tool that shows pictures. [A single file can open again](#a-closed-file-that-is-replaced).

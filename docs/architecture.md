@@ -13,7 +13,7 @@ One scheduler, written in plain Python, runs every two minutes, and within secon
 | Verify | `steps.py`, `security.py` | The scan is clean, the proof passes, the proof fails with the change taken out, and the project's checks pass. If the project [asks for it](configuration.md#small-faults-in-changed-lines), small faults are tried too, and the checker hears which ones nothing noticed. For screens, the browser check too |
 | Review, if `code_review` is on | swarm-reviewer | A pass verdict from a bot that saw only the request, the rules and the diff |
 | Check | checker | A pass verdict that answers every security note. Risky changes need two. The verdict at the start counts, also in bold. Without one there, a fail outweighs a pass |
-| Publish | `steps.py` | Main is merged in, the proof passes again and the repo's own pre-push hook passes. Where a bot with a sandbox [could have changed that hook](configuration.md#what-a-bot-on-claude-code-can-do), nothing is pushed and you are told |
+| Publish | `steps.py` | Main is merged in, the proof passes again and the repo's own pre-push hook passes. Where a bot with a sandbox has worked, the swarm runs [your own gate](configuration.md#your-push-gate) by itself, without tokens, and then pushes with no hook |
 | Review of the pull request, if `pr_review` is on | swarm-reviewer | It read the open pull request in depth. Code wrote what it found there as a comment that starts with `/swarm`, and a builder fixed it on the same pull request. With `"pr_review": 2` a new reviewer then reads it again |
 | Merge | you, or `steps.py` | CI is green, no review is required, and main has not moved since the last test |
 

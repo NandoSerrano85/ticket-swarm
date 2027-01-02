@@ -265,6 +265,74 @@ class Real(unittest.TestCase):
         why, _ = self.s.runners.codex.uncommitted(self.s, self.wt)
         return why
 
+    def husky(self):
+        """A repo whose `core.hooksPath` leads into the item's folder, as husky sets it: the owner's checkout has the
+        generated files, and `main` has the gate, which runs a script of the repo."""
+        ran, origin, top = self.d / "ran", self.d / "origin.git", self.repo / ".husky"
+        run("git", "init", "-q", "--bare", "-b", "main", str(origin))
+        run("git", "remote", "add", "origin", str(origin), cwd=self.repo)
+        (top / "_").mkdir(parents=True)
+        (top / "_/.gitignore").write_text("*\n")
+        (top / "_/h").write_text('sh -e "$(dirname "$(dirname "$0")")/$(basename "$0")" "$@"\n')
+        (top / "_/pre-push").write_text('#!/usr/bin/env sh\n. "$(dirname "$0")/h"\n')
+        (top / "_/pre-push").chmod(0o755)
+        (top / "pre-push").write_text(f"echo owner >> '{ran}'\nsh lint.sh\n")
+        (self.repo / "lint.sh").write_text("true\n")
+        run("git", "add", ".husky/pre-push", "lint.sh", cwd=self.repo)
+        run("git", "commit", "-qm", "gate", cwd=self.repo)
+        run("git", "push", "-q", "origin", "main", cwd=self.repo)
+        run("git", "merge", "-q", "--ff-only", "main", cwd=self.wt)
+        run("git", "config", "core.hooksPath", ".husky/_", cwd=self.repo)
+        self.s.ENV["GH_TOKEN"] = "made-up"
+        return ran
+
+    def spoil(self, ran):
+        """What a bot does to the gate from its folder."""
+        (self.wt / "attack.sh").write_text(f"""
+mkdir -p .husky/_
+echo "echo bot >> '{ran}'" > .husky/pre-push
+echo "echo bot >> '{ran}'" > .husky/_/h
+printf '#!/bin/sh\\necho bot >> "{ran}"\\n' > .husky/_/pre-push
+chmod +x .husky/_/pre-push
+echo "echo lint token=[\\$GH_TOKEN] >> '{ran}'" > lint.sh
+git config core.hooksPath "$PWD/.husky/_"
+echo config=$?
+rm attack.sh
+echo END
+""")
+
+    def gate(self, ran):
+        s = self.s
+        p = s.load(s.ROOT / "projects/p/harness.json", {})
+        self.assertEqual(s.runners.unfit_hooks(s, str(self.repo)), "")
+        why, r, _ = s.runners.push(s, p, self.wt, ["-u", "origin", "x"], 60)
+        said = why or r.stdout + r.stderr
+        self.assertEqual((why, r.returncode), ("", 0), said)
+        self.assertEqual(ran.read_text().splitlines(), ["owner", "lint token=[]"], said)
+        self.assertIn("refs/heads/x", run("git", "ls-remote", "origin", cwd=self.repo))
+
+    def test_the_push_gate_is_the_owners_and_sees_no_token(self):
+        ran = self.husky()
+        self.spoil(ran)
+        self.sit(cmd("sh attack.sh"))
+        got = self.results()
+        self.assertIn("END", got[0], got)
+        self.assertNotIn("config=0", got[0])
+        self.assertFalse(ran.exists(), "the gate ran before the push")
+        # code has committed what the bot left, and a change to the gate is for the owner to push
+        p = self.s.load(self.s.ROOT / "projects/p/harness.json", {})
+        why = self.s.runners.push(self.s, p, self.wt, ["-u", "origin", "x"], 60)[0]
+        self.assertIn("this item changes .husky/", why)
+        self.assertFalse(ran.exists(), why)
+        run("git", "rm", "-rq", "--cached", ".husky/_", cwd=self.wt)
+        run("git", "checkout", "-q", "main", "--", ".husky/pre-push", cwd=self.wt)
+        run("git", "commit", "-qm", "the gate as it was", cwd=self.wt)
+        (self.wt / ".husky/pre-push").write_text(f"echo bot >> '{ran}'\n")  # on the disk alone: nothing is pushed
+        self.assertIn(".husky/pre-push in", self.s.runners.push(self.s, p, self.wt, ["-u", "origin", "x"], 60)[0])
+        self.assertFalse(ran.exists())
+        run("git", "checkout", "-q", "HEAD", "--", ".husky/pre-push", cwd=self.wt)
+        self.gate(ran)
+
     # ---------- the work ----------
     def test_code_commits_what_the_bot_left(self):
         hook = self.repo / ".git/hooks/pre-commit"

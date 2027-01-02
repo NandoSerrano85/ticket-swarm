@@ -112,9 +112,17 @@ def marker(wt):
 
 
 def restore(sw, wt):
-    """Put the bot's commit back if a check was killed while its change was taken out."""
+    """Put the folder and the bot's commit back if a check or a gate was killed while it had changed them. It raises
+    rather than leave the branch at another commit, where a bot would go on from and a later reset would take its work."""
+    sw.runners.put_back(sw, wt)
     if marker(wt).exists():
-        sw.git(wt, "reset", "-q", "--hard", marker(wt).read_text().strip())
+        to = marker(wt).read_text().strip()
+        failed = sw.git(wt, "reset", "-q", "--hard", to).returncode
+        if failed and sw.git(wt, "rev-parse", "HEAD").stdout.strip() != to:  # only `at_fork` moves the branch
+            raise RuntimeError(
+                f"git cannot put the branch in {wt} back on its commit. Delete the lock file that git names, if there "
+                f"is one, and run `git -C {wt} reset --hard {to}`"
+            )
         marker(wt).unlink()
 
 
@@ -138,6 +146,18 @@ def undone(sw, wt, base, files):
         for f in new() - before:  # only what the check itself just left behind
             if not f.endswith("/"):  # a nested repo is listed as a folder; leave it to fail the clean check
                 (wt / f).unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def at_fork(sw, wt, base):
+    """The branch itself at `base`, for a second run of a push gate. `restore` puts it back, also after a crash."""
+    marker(wt).write_text(sw.git(wt, "rev-parse", "HEAD").stdout)
+    try:
+        if sw.git(wt, "reset", "-q", "--hard", base).returncode:
+            raise RuntimeError("git cannot take the branch back for a second run")
+        yield
+    finally:
+        restore(sw, wt)
 
 
 def probe(sw, p, cmd, wt, timeout=None, at=None):
@@ -431,11 +451,12 @@ def do_publish(sw, project, i):
                     "waits": needs(sw, r),
                 },
             )
-    why = sw.runners.gate(sw, wt)
-    if why:
-        return sw.save(out, {"ok": False, "why": why, "tail": "", "infra": True, "keep": True, "unpushed": True})
+
     # the repo's own pre-push gate runs here and is never skipped
-    r = sw.sh(["git", "push", "-u", "origin", branch], cwd=wt, timeout=sw.PUBLISH_TIMEOUT)
+    why, r, _ = sw.runners.push(sw, p, wt, ["-u", "origin", branch], sw.PUBLISH_TIMEOUT, True)
+    if why:
+        tail = security.redact(shorten(r.stdout + r.stderr)) if r else ""
+        return sw.save(out, {"ok": False, "why": why, "tail": tail, "infra": True, "keep": True, "unpushed": True})
     if r.returncode:
         return sw.save(
             out,
@@ -647,12 +668,13 @@ def do_merge(sw, project, i):
     main, sha, url = f"origin/{p.get('main', 'main')}", pub["sha"], pub["url"]
     no = lambda why, tail="", **k: sw.save(out, {"ok": False, "why": why, "tail": security.redact(tail)[-6000:], **k})  # noqa: E731
     if p.get("local"):
-        why = sw.runners.gate(sw, wt)
+        # refused unless it moves main straight forward
+        why, r, failed = sw.runners.push(sw, p, wt, ["-q", "origin", f"{sha}:refs/heads/{p.get('main', 'main')}"], 300)
+        said = r.stdout + r.stderr if r else ""
+        if failed:  # the gate's words, and `main` has not moved
+            why = f"the pre-push gate failed, so nothing is merged: {security.redact(said.strip())[-300:]}"
         if why:
-            return no(why, infra=True, keep=True, unpushed=True)
-        r = sw.git(
-            wt, "push", "-q", "origin", f"{sha}:refs/heads/{p.get('main', 'main')}"
-        )  # refused unless it moves main straight forward
+            return no(why, said, infra=True, keep=True, unpushed=True)
         if r.returncode:
             return no("main moved", r.stderr, stale=True)
         cleanup.stop_processes(sw, wt)

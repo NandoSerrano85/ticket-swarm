@@ -17,12 +17,16 @@ import os
 import queue
 import re
 import secrets
+import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
 import codex
@@ -707,8 +711,7 @@ def unlockable(sw, p):
     why = git_folder(sw, repo)[1] or submodules(sw, repo, p.get("main", "main"))
     if why:
         return why
-    items = os.path.join(repo, ".worktrees")  # each item has its folder there, and they are all alike to this question
-    why = open_hooks(sw, repo, os.path.join(items, "swarm-any"), [items])
+    why = unfit_hooks(sw, repo, p.get("main", "main"))
     return why and f"{why}, so no bot with a sandbox works on this repo. {REMEDY}"
 
 
@@ -794,38 +797,154 @@ def within(path, top):
     return path == top or path.startswith(top + os.sep)
 
 
-def open_hooks(sw, at, mine, theirs=()):
-    """Why a bot's commands could change the hooks that git runs when it works in the folder `at`, or nothing. A bot
-    writes in the git folder, for its commits, and in the folder of its item: `mine` is where a relative `core.hooksPath`
-    is taken from, as husky sets it, and `theirs` are other places that a bot writes."""
+def ask_git(sw, at, *a):
+    """git's answer in `at`, with no hook of the settings switched off."""
+    given = {"cwd": at, "env": sw.ENV, "capture_output": True, "text": True, "errors": "surrogateescape"}
+    return subprocess.run(["git", *a], timeout=60, **given)
 
-    def ask(*a):
-        return subprocess.run(["git", *a], cwd=at, env=sw.ENV, capture_output=True, text=True, timeout=60)
 
+def common_folder(sw, at):
+    """The real path of the git folder that git uses in `at`, or nothing."""
+    r = ask_git(sw, at, "rev-parse", "--git-common-dir")
+    return "" if r.returncode else os.path.realpath(os.path.join(at, r.stdout.rstrip("\n")))
+
+
+def set_hooks_open(sw, at, folders, closed, ran):
+    """Why a hook of the git settings, for one of the events that `ran` picks, could run what a bot writes, or nothing."""
+    common = common_folder(sw, at)
     for name, (cmd, events) in hook_settings(sw, at).items():
-        if set(events) - NOT_BY_CODE and reaches(cmd, [at, mine, *theirs], [mine, *theirs]):
+        if ran(set(events)) and reaches(cmd, folders, closed, common):
             return (
                 f"git runs `{cmd[:100]}` for the hook `{name[:40]}` of your git settings, which a bot's commands could "
                 "change"
             )
-    # neither runs anything
-    named, common = ask("config", "--type=path", "--get", "core.hooksPath"), ask("rev-parse", "--git-common-dir")
-    if named.returncode == 1:  # not set: git's own folder, which the sandbox closes
-        return ""
-    if named.returncode or common.returncode:
-        return f"git cannot say where the hooks of the repo are ({(named.stderr or common.stderr).strip()[-200:]})"
-    hooks = os.path.join(os.path.abspath(mine), named.stdout.rstrip("\n"))
-    common = os.path.realpath(os.path.join(at, common.stdout.strip()))
-    if os.path.realpath(hooks) == os.path.join(common, "hooks"):
-        return ""
-    for top in (mine, *theirs):
+    return ""
+
+
+def hooks_folder(sw, at, mine):
+    """(the folder that git takes hooks from when it works in `at`, the git folder, why git cannot say). A relative
+    `core.hooksPath`, as husky sets it, is taken from `mine`. With none set, the folder is git's own."""
+    named, common = ask_git(sw, at, "config", "--type=path", "--get", "core.hooksPath"), common_folder(sw, at)
+    if named.returncode not in (0, 1) or not common:
+        said = named.stderr.strip()[-200:]
+        return "", common, f"git cannot say where the hooks of the repo are ({said})"
+    if named.returncode:
+        return os.path.join(common, "hooks"), common, ""
+    if named.stdout.rstrip("\n") == "":  # git runs no hook then
+        return os.devnull, common, ""
+    return os.path.join(os.path.abspath(mine), named.stdout.rstrip("\n")), common, ""
+
+
+def bot_writes(path, common, tops):
+    """Whether a bot's commands could change what is at `path`: it lies in one of `tops`, where bots write, or in the git
+    folder `common` and not among its hooks, which the sandbox closes. A link counts where it lies and where it leads."""
+    if os.path.realpath(path) == os.path.join(common, "hooks"):
+        return False
+    for top in tops:
         top = os.path.abspath(top)
-        if within(os.path.normpath(hooks), top) or within(os.path.realpath(hooks), os.path.realpath(top)):
-            break
-    else:
-        if not within(os.path.realpath(hooks), common):
-            return ""
+        if within(os.path.normpath(path), top) or within(os.path.realpath(path), os.path.realpath(top)):
+            return True
+    return within(os.path.realpath(path), common) and not within(os.path.realpath(path), os.path.join(common, "hooks"))
+
+
+def open_hooks(sw, at, mine):
+    """Why a bot's commands could change the hooks that git runs when it works in the folder `at`, or nothing. A bot
+    writes in the git folder, for its commits, and in the folder of its item, `mine`."""
+    why = set_hooks_open(sw, at, [at, mine], [mine], lambda events: events - NOT_BY_CODE)
+    if why:
+        return why
+    hooks, common, why = hooks_folder(sw, at, mine)
+    if why or not bot_writes(hooks, common, [mine]):
+        return why
     return f"git runs the hooks of the repo from {os.path.normpath(hooks)}, which a bot's commands could change"
+
+
+def hooks_value(sw, repo):
+    """`core.hooksPath` as the owner has it, or None if it is not set."""
+    r = ask_git(sw, repo, "config", "--type=path", "--get", "core.hooksPath")
+    return None if r.returncode else r.stdout.rstrip("\n")
+
+
+def top_of(folder):
+    """All that belongs to a relative folder of hooks: itself, or for husky 9's `_` the folder that it lies in."""
+    return os.path.dirname(folder) or "." if os.path.basename(folder) == "_" else folder
+
+
+def prefixes(path):
+    parts = path.split("/")
+    return ["/".join(parts[:n]) for n in range(1, len(parts) + 1)]
+
+
+def owners_hooks(sw, repo, main="main"):
+    """(the hooks folder as the owner's settings name it, why it cannot serve). The sandbox closes the owner's checkout
+    to bots, so what git does not track is taken from there. A relative `core.hooksPath` is a folder of each checkout,
+    and what is tracked in it is taken from `main`."""
+    hooks, common, why = hooks_folder(sw, repo, repo)
+    if why:
+        return "", why
+    hooks = os.path.normpath(hooks)
+    if hooks == os.devnull:
+        return hooks, ""
+    # all of a folder in the git folder is refused, but for git's own
+    own = os.path.realpath(hooks) == os.path.join(common, "hooks")
+    if not own and (within(os.path.realpath(hooks), common) or bot_writes(hooks, common, [f"{repo}/.worktrees"])):
+        return "", f"git runs the hooks of the repo from {hooks}, which a bot's commands could change"
+    named = hooks_value(sw, repo)
+    if own or not named or os.path.isabs(named):
+        return hooks, ""
+    if {"..", ".git"} & set(named.split("/")):
+        return "", f"core.hooksPath is {named}, which goes through `..` or `.git`. Name the folder itself"
+    folder = os.path.normpath(named)
+    if top_of(folder) == ".":
+        return (
+            "",
+            f"core.hooksPath is {named}, so the whole repo would be your hooks. Keep them in a folder of their own",
+        )
+    for path in prefixes(folder):
+        r = ask_git(sw, repo, "ls-tree", "-z", f"origin/{main}", "--", path)
+        if r.returncode:
+            return "", f"git cannot say what origin/{main} has at {path} ({r.stderr.strip()[-200:]})"
+        here = os.path.join(repo, path)
+        above, name = os.path.split(here)
+        if os.path.lexists(here) and name not in os.listdir(above):  # a disk that does not mind case
+            return (
+                "",
+                f"core.hooksPath is {named}, and {path} is spelled otherwise on the disk. Spell it as it is there",
+            )
+        if r.stdout.startswith("120000") or os.path.islink(here):
+            return "", f"core.hooksPath is {named}, and {path} on the way is a link. Name the folder that it leads to"
+    top = top_of(folder)
+    said = ask_git(sw, repo, "ls-tree", "-r", "-z", f"origin/{main}", "--", top)
+    if said.returncode:
+        return "", f"git cannot say what origin/{main} has in {top} ({said.stderr.strip()[-200:]})"
+    link = next((x.split("\t", 1)[1] for x in said.stdout.split("\0") if x.startswith("120000")), "")
+    here = os.path.join(repo, top)
+    if not link and os.path.isdir(here):  # also what git does not track
+        link = next((os.path.relpath(x, repo) for x in files_below(here) if os.path.islink(x)), "")
+    if link:
+        return "", (
+            f"core.hooksPath is {named}, and {link} is a link. Your push gate may hold no link: in its place, put a "
+            "small file that runs the other one"
+        )
+    # the loop ends with the folder itself
+    if not r.stdout and not os.path.isdir(hooks):
+        return "", (
+            f"git is to take hooks from {named}, and your checkout {repo} has no such folder. Install the hooks there "
+            "(husky: `npm install`)"
+        )
+    return hooks, ""
+
+
+def unfit_hooks(sw, repo, main="main"):
+    """Why no bot with a sandbox can work on this repo for its hooks, or nothing. Each item has its folder in
+    `.worktrees`, and they are all alike to this question."""
+    items = os.path.join(repo, ".worktrees")
+    any_ = os.path.join(items, "swarm-any")
+    why = set_hooks_open(sw, repo, [repo, any_, items], [any_, items], lambda events: events - NOT_BY_CODE)
+    try:
+        return why or owners_hooks(sw, repo, main)[1]
+    except OSError as x:  # also a file that went away while the folder was read. The next pass looks again
+        return f"the git hooks of the repo cannot be read ({x})"
 
 
 def hook_settings(sw, at):
@@ -850,9 +969,9 @@ def hook_settings(sw, at):
     }
 
 
-def reaches(cmd, folders, closed):
+def reaches(cmd, folders, closed, common):
     """Whether a hook's command could run a file that a bot writes: a relative path, a word that names a file in one of
-    `folders`, or a whole path into one of `closed`, where bots write."""
+    `folders`, or a whole path to where bots write, which is `closed` and the git folder `common` but for its hooks."""
     if re.search(r"\$\{?PWD\b|\bpwd\b|--show-toplevel", cmd):
         return True
     for word in re.split(r"""[\s;&|()<>"'`=]+""", cmd):
@@ -860,7 +979,7 @@ def reaches(cmd, folders, closed):
             continue
         path = os.path.expanduser(word)
         if os.path.isabs(path):
-            if any(within(os.path.realpath(path), os.path.realpath(top)) for top in closed):
+            if bot_writes(path, common, closed):
                 return True
         elif "/" in word or any(os.path.isfile(os.path.join(top, word)) for top in folders):
             return True
@@ -884,17 +1003,10 @@ def handed_over(summary):
     return bool(re.match(r"\W*review.required", summary or "", re.I))
 
 
-def gate(sw, wt):
-    """Why work in this folder must not be pushed, or nothing. The push gate of the repo may be among hooks that the bot
-    could have changed: it is never run then, and never skipped in silence."""
-    why = open_hooks(sw, wt, wt) if seen_by_a_bot(sw, wt).exists() else ""
-    return why and f"{why}, so its push gate can neither be run nor skipped. {REMEDY}"
-
-
 def without_hooks(sw, cmd, cwd):
     """(command, environment) for git or gh. Where a sandboxed bot has worked, a hooks folder that it could have written
-    is not used: git would run those files outside the sandbox and with the owner's tokens. This is the second line, for a
-    setting that appears while a bot works: `unlockable` gives a repo that has one no bot, and `gate` stops a push."""
+    is not used: git would run those files outside the sandbox and with the owner's tokens. With husky that is every git
+    command of the swarm in such a folder. A push of one runs no hook at all: `push` has run the owner's gate by then."""
     if not isinstance(cmd, list) or cmd[:1] not in (["git"], ["gh"]):
         return cmd, sw.ENV
     at = folder = os.path.join(cwd or ".", cmd[2]) if cmd[1:2] == ["-C"] else cwd or "."
@@ -902,13 +1014,424 @@ def without_hooks(sw, cmd, cwd):
         folder = next((x for x in cmd[3:] if not x.startswith("-")), at)
     mine = os.path.join(at, folder)
     off = f"core.hooksPath={os.devnull}"
-    asked = off in cmd  # the caller wants no hook at all
+    asked = any(x.startswith("core.hooksPath=") for x in cmd)  # the caller says itself which hooks run
     if not asked and (not seen_by_a_bot(sw, mine).exists() or not open_hooks(sw, at, mine)):
         return cmd, sw.ENV
     names = hook_settings(sw, at)
     if cmd[0] == "git":
         return cmd if asked else ["git", "-c", off, *cmd[1:]], switched_off(names, sw.ENV)
     return cmd, switched_off(names, sw.ENV, [("core.hooksPath", os.devnull)])  # gh runs git itself
+
+
+# ---------- the push gate ----------
+# It stands in the place of the gate in a dry run, and writes down what git gives a pre-push hook.
+NOTE = """#!/bin/sh
+{ printf '%s\\0' "$1" "$2" "$GIT_DIR" "$GIT_EXEC_PATH" "$PATH" && cat && printf '\\0'; } >> "$0.got"
+"""
+
+
+class Unfit(Exception):
+    """Why the owner has to act before anything is pushed."""
+
+
+def push(sw, p, wt, args, timeout, again=False):
+    """`git push` with `args`, which name the remote and what goes there, from the folder of an item. Gives (why the
+    owner has to act first and nothing is pushed, what came of it, whether it was the gate that failed). With `again`, a
+    gate that fails is run once more without the change, to see whose fault it is.
+
+    Where a bot with a sandbox has worked, the folder holds what the bot wrote, and a hook that runs `make` or `npm`
+    runs that. So the owner's pre-push gate runs by itself first, without tokens, and then the push runs no hook."""
+    if not seen_by_a_bot(sw, wt).exists():
+        return "", sw.sh(["git", "push", *args], cwd=wt, timeout=timeout), False
+    try:
+        return gated_push(sw, p, wt, args, timeout, again)
+    except (Unfit, OSError, RuntimeError, subprocess.SubprocessError) as x:
+        return f"{x}. So nothing is pushed", None, False
+
+
+def gated_push(sw, p, wt, args, timeout, again):
+    end = time.monotonic() + timeout  # for all parts together
+    left = lambda: max(1, end - time.monotonic())  # noqa: E731
+    gate, file, folder = owners_gate(sw, p, wt)
+    told, dry = would_push(sw, wt, args, left())  # this first, so that a `main` that moved is seen as that
+    if dry.returncode:
+        return "", hidden(dry, told), False
+    if not told:
+        raise Unfit("git did not say what it would push, so your push gate cannot be run")
+    refs = {}  # what goes where, in git's own words
+    for call in told:
+        for line in os.fsdecode(call[5]).splitlines():
+            local, oid, ref, _ = line.split(" ")
+            refs[ref] = (local, "" if local == "(delete)" else oid)
+
+    def heads():
+        names = ["HEAD", *sorted({local for local, oid in refs.values() if oid})]
+        said = [ask_git(sw, wt, "rev-parse", "--symbolic-full-name", "HEAD").stdout]
+        return said + [ask_git(sw, wt, "rev-parse", "--verify", "-q", x).stdout for x in names]
+
+    def once(calls, left):
+        """The first of the gate's runs that failed, or None."""
+        sw.cleanup.stop_processes(sw, wt)  # nothing may change the files from here to the end of the gate
+        before, failed = heads(), None
+        with in_place(sw, p, wt, folder):
+            runs = file and os.path.isfile(os.path.join(wt, file)) and os.access(os.path.join(wt, file), os.X_OK)
+            cmds = [*gate, *([shlex.quote(file)] if runs else [])]  # git ignores one that it cannot run
+            for call in calls if cmds else []:
+                r = run_gate(sw, wt, cmds, call, left())
+                if r.returncode:
+                    failed = r
+                    break
+        sw.cleanup.stop_processes(sw, wt)
+        if heads() != before:
+            raise Unfit("your pre-push gate moved HEAD or the branch that it was to check")
+        return failed
+
+    head = ask_git(sw, wt, "rev-parse", "HEAD").stdout.strip()
+    status = sw.git(wt, "status", "--porcelain", "--untracked-files=normal")  # whatever a setting says
+    clean = not status.returncode and not status.stdout.strip()
+
+    def swept():  # what a gate that failed left, in a folder that held nothing outside its commit before
+        if clean:
+            sw.git(wt, "reset", "-q", "--hard", head)
+            sw.git(wt, "clean", "-q", "-f", "-d")
+
+    failed = once(told, left)
+    if failed:
+        failed.stderr += "\n(The swarm ran this pre-push gate by itself, without the tokens of your environment.)"
+        swept()
+        late = failed.returncode == 124
+        if again and clean and not late and not sw.docker_off(failed.stdout + failed.stderr):
+            if fails_without(sw, p, wt, head, told, once, timeout):
+                why = (
+                    "your pre-push gate fails also without this change, so no bot is to blame. It runs without the "
+                    "tokens of your environment. So nothing is pushed"
+                )
+                swept()
+                return why, hidden(failed, told), True
+            swept()
+        return "", hidden(failed, told), True
+    if not refs:
+        return "", hidden(dry, told), False
+    remote = next(x for x in args if not x.startswith("-"))
+    options = [x for x in args if x.startswith("-") and x not in ("-u", "--set-upstream")]
+    # the commits that the gate saw, and not what their names may lead to by now
+    specs = [f"{oid}:{ref}" for ref, (_, oid) in refs.items()]
+    cmd = ["git", "-c", f"core.hooksPath={os.devnull}", "push", "--no-follow-tags", *options, remote, *specs]
+    r = sw.sh(cmd, cwd=wt, timeout=left())
+    if not r.returncode and {"-u", "--set-upstream"} & set(args):
+        head = "refs/heads/"
+        for ref, (local, _) in refs.items():
+            if local.startswith(head) and ref.startswith(head):  # if this cannot be set, nothing is lost
+                sw.sh(["git", "branch", "-q", f"--set-upstream-to={remote}/{ref[len(head) :]}", local[len(head) :]], wt)
+    return "", hidden(r, told), False
+
+
+def fails_without(sw, p, wt, head, told, once, timeout):
+    """Whether the gate fails also when the branch is where it began, and the lines that it is given say so, as for a new
+    branch. False too if that cannot be seen: then the bot has the failure, as it has without a second run."""
+    end = time.monotonic() + timeout  # the same limit again
+    try:
+        fork = ask_git(sw, wt, "merge-base", f"origin/{p.get('main', 'main')}", head).stdout.strip()
+        if not fork:
+            return False
+        calls = []
+        for call in told:
+            lines = (x.split(b" ") for x in call[5].splitlines())
+            lines = (b"%s %s %s %s\n" % (x[0], fork.encode(), x[2], b"0" * len(fork)) for x in lines)
+            calls.append((*call[:5], b"".join(lines)))
+        with sw.steps.at_fork(sw, wt, fork):
+            again = once(calls, lambda: max(1, end - time.monotonic()))
+        return bool(again) and again.returncode != 124
+    except (Unfit, OSError, RuntimeError, subprocess.SubprocessError):
+        if ask_git(sw, wt, "rev-parse", "HEAD").stdout.strip() != head:
+            raise  # the branch is not where it was
+        return False
+
+
+def would_push(sw, wt, args, timeout):
+    """(what git would give the pre-push hook of this push, once for each URL that it pushes to, the dry run)."""
+    with tempfile.TemporaryDirectory(dir=sw.ROOT, prefix="gate-") as d:
+        note = Path(d, "pre-push")
+        note.write_text(NOTE)
+        note.chmod(0o700)
+        r = sw.sh(["git", "-c", f"core.hooksPath={d}", "push", "--dry-run", *args], cwd=wt, timeout=timeout)
+        got = Path(f"{note}.got")
+        said = got.read_bytes().split(b"\0")[:-1] if got.exists() else []
+    return [tuple(said[k : k + 6]) for k in range(0, len(said), 6)], r
+
+
+def run_gate(sw, wt, gate, call, timeout):
+    """The owner's gate for one URL, in the folder of the item and in the environment of the project's checks, with the
+    arguments, the input and the variables of git. All of it runs, also after one hook has failed, as git does."""
+    name, url, git_dir, exec_path, path, lines = (os.fsdecode(x) for x in call)
+    with tempfile.TemporaryDirectory(dir=sw.ROOT, prefix="gate-") as d:
+        given = Path(d, "refs")
+        given.write_bytes(os.fsencode(lines))
+        words = f"{shlex.quote(name)} {shlex.quote(url)} < {shlex.quote(str(given))}"
+        script = "".join(f"{cmd} {words} || rc=$?\n" for cmd in gate)
+        env = {"GIT_PREFIX": "", "GIT_EXEC_PATH": exec_path, "PATH": path}
+        env.update({"GIT_DIR": git_dir} if git_dir else {})
+        return sw.sh_alone(f"rc=0\n{script}exit $rc", wt, timeout, env)
+
+
+def owners_gate(sw, p, wt):
+    """(the commands of the owner's pre-push hooks of the settings, in git's order, the file of the gate as git starts it
+    or "", the relative folder whose files must be put in place first or ""). All from the owner's settings."""
+    repo = str(Path(p["repo"]).expanduser())
+    items = os.path.join(repo, ".worktrees")
+    asked = ("config", "-z", "--get-regexp", r"^(core\.hookspath|hook\..*)$")
+    common = common_folder(sw, repo)
+    if ask_git(sw, wt, *asked).stdout != ask_git(sw, repo, *asked).stdout or common_folder(sw, wt) != common:
+        raise Unfit(
+            f"git has other settings for hooks in {wt} than in your checkout {repo}, so your push gate cannot be run. "
+            f"Compare `git config --show-origin --list` in both"
+        )
+    why = set_hooks_open(sw, repo, [repo, wt, items], [wt, items], lambda events: "pre-push" in events)
+    if why:
+        raise Unfit(f"{why}. Give its command a whole path outside the repo")
+    main = p.get("main", "main")
+    hooks, why = owners_hooks(sw, repo, main)
+    if why:
+        raise Unfit(why)
+    gate = []
+    named = {name: cmd for name, (cmd, events) in hook_settings(sw, repo).items() if "pre-push" in events}
+    if named:  # git 2.54 and newer says which of them it runs, and in which order. An older git runs none
+        r = ask_git(sw, wt, "hook", "list", "pre-push")
+        if r.returncode not in (0, 1, 129):
+            raise Unfit(f"git cannot say which pre-push hooks it runs ({r.stderr.strip()[-200:]})")
+        for cmd in (named[x] for x in r.stdout.splitlines() if x in named):
+            script = cmd + ' "$@"'  # as git runs it
+            gate.append(f"/bin/sh -c {shlex.quote(script)} {shlex.quote(cmd)}")
+    if hooks == os.devnull:
+        return gate, "", ""
+    value = hooks_value(sw, repo)
+    own = os.path.realpath(hooks) == os.path.join(common, "hooks")
+    if value is not None and not os.path.isabs(value) and not own:
+        folder = os.path.normpath(value)
+        if os.path.basename(folder) == "_" and not os.path.isfile(os.path.join(repo, folder, "pre-push")):
+            above = f"{top_of(folder)}/pre-push"  # husky 9: what lies in `_` runs the file of that name one folder up
+            tracked = ask_git(sw, repo, "ls-tree", "-z", f"origin/{main}", "--", above).stdout
+            if tracked or os.path.exists(os.path.join(repo, above)):
+                raise Unfit(f"husky's {folder}/pre-push is not there. Run `npm install` in your checkout {repo}")
+        # the words of git, from which the hook learns where it is
+        return gate, re.sub(r"^\./+", "", value) + "/pre-push", folder
+    # git runs the same file in every checkout, by the same whole path
+    file = f"{os.path.join(common, 'hooks') if value is None or not os.path.isabs(value) else value}/pre-push"
+    if bot_writes(file, common, [items]):
+        raise Unfit(f"your pre-push hook {file} leads to a file that a bot's commands could change. Move the file")
+    return gate, file, ""
+
+
+# ---------- the files of a gate in a relative folder ----------
+# What is tracked is only compared. What is not tracked is changed for as long as the gate runs, and then put back.
+def kept_by_git(sw, at, kind, oid):
+    """What git keeps under this name, if it is what the name says. A bot can write in the git folder."""
+    r = subprocess.run(["git", "cat-file", kind, oid], cwd=at, env=sw.ENV, capture_output=True, timeout=60)
+    new = hashlib.sha1 if len(oid) == 40 else hashlib.sha256
+    if r.returncode or new(b"%s %d\0" % (kind.encode(), len(r.stdout)) + r.stdout).hexdigest() != oid:
+        raise Unfit(f"git's {kind} {oid} of your push gate cannot be read, or is not what its name says")
+    return r.stdout
+
+
+def entries(sw, at, oid):
+    """{name: (mode, object)} of one tree."""
+    data, i, out, size = kept_by_git(sw, at, "tree", oid), 0, {}, len(oid) // 2
+    while i < len(data):
+        space = data.index(b" ", i)
+        end = data.index(b"\0", space)
+        mode = data[i:space].decode().zfill(6)
+        out[os.fsdecode(data[space + 1 : end])] = (mode, data[end + 1 : end + 1 + size].hex())
+        i = end + 1 + size
+    return out
+
+
+def tree(sw, at, commit, path):
+    """{name: (mode, object)} of the files and links that `commit` has at `path` and below it. A file or link on the
+    way there is given instead. Each object is checked, so that what is said of a commit is so."""
+    mode, oid = "040000", kept_by_git(sw, at, "commit", commit).split(b"\n", 1)[0].split()[1].decode()
+    parts = path.split("/")
+    for n, part in enumerate(parts):
+        mode, oid = entries(sw, at, oid).get(part, ("", ""))
+        if mode != "040000":
+            return {"/".join(parts[: n + 1]): (mode, oid)} if mode else {}
+    out, todo = {}, [(path, oid)]
+    while todo:
+        folder, oid = todo.pop()
+        for name, (mode, oid) in entries(sw, at, oid).items():
+            if mode == "040000":
+                todo.append((f"{folder}/{name}", oid))
+            else:
+                out[f"{folder}/{name}"] = (mode, oid)
+    return out
+
+
+def as_tracked(path, mode, data):
+    """Whether the disk has what git keeps. Lines that end as on Windows are the same content."""
+    if os.path.realpath(path) != path or not os.path.isfile(path):
+        return False  # or there is a link in it or on the way
+    if bool(os.stat(path).st_mode & stat.S_IXUSR) != (mode == "100755"):
+        return False
+    disk = Path(path).read_bytes()
+    return disk == data or disk.replace(b"\r\n", b"\n") == data
+
+
+def proven(sw, wt, head, main, top):
+    """The names of the tracked files of the gate. At `top`, `head` has what `main` has, and the disk of `wt` has it."""
+    want, have = tree(sw, wt, main, top), tree(sw, wt, head, top)
+    if want != have:
+        name = min(x for x in {*want, *have} if want.get(x) != have.get(x))
+        base = ask_git(sw, wt, "merge-base", main, head).stdout.strip()
+        if base and tree(sw, wt, base, top) == have:  # not the item's doing
+            raise Unfit(
+                f"main has changed {name} just now, and it is part of your push gate. Try the item again, which merges main"
+            )
+        raise Unfit(
+            f"this item changes {name}, which is part of your push gate, so the gate of `main` cannot check it. Push "
+            "the branch or take the change over by hand"
+        )
+    for name, (mode, oid) in want.items():
+        if not as_tracked(os.path.join(wt, name), mode, kept_by_git(sw, wt, "blob", oid)):
+            raise Unfit(
+                f"{name} in {wt} is not as main has it. A file that goes through a git filter, such as one of "
+                "git-lfs or git-crypt, cannot be part of a gate"
+            )
+    return set(want)
+
+
+def untracked(root, at, tracked):
+    """What is at `at` and holds nothing of `tracked`: files, links and folders, each as high up as can be."""
+    full = os.path.join(root, at)
+    if not os.path.lexists(full):
+        return []
+    folder, inside = os.path.isdir(full) and not os.path.islink(full), any(x.startswith(at + "/") for x in tracked)
+    if folder and at in tracked or inside and not folder:
+        raise Unfit(f"{full} is not a {'folder' if inside else 'file or link'}, as main has it")
+    if not inside:
+        return [] if at in tracked else [at]
+    return [y for name in sorted(os.listdir(full)) for y in untracked(root, f"{at}/{name}", tracked)]
+
+
+def moves(sw, wt):
+    """Where it is noted what `in_place` changes in a folder."""
+    return sw.ROOT / "moved" / seen_by_a_bot(sw, wt).name
+
+
+@contextlib.contextmanager
+def in_place(sw, p, wt, folder):
+    """For as long as this is open, the gate's place in an item's folder has the untracked files of the owner's checkout,
+    such as what husky generates, in place of the item's own. The tracked files are proven first, and stay. It raises if
+    somebody else has put the folder back meanwhile, because the gate may then not have run as it should."""
+    done, note = {}, moves(sw, wt)
+    try:
+        if folder:
+            swap_in(sw, p, os.path.realpath(wt), top_of(folder), note, done)
+        yield
+        if folder and sw.load(note, None) != done:
+            raise Unfit(f"something else put {wt} back while your push gate ran there, such as `swarm ui`")
+    finally:
+        put_back(sw, wt, done)
+
+
+def swap_in(sw, p, wt, top, note, done):
+    repo = os.path.realpath(Path(p["repo"]).expanduser())
+    main = p.get("main", "main")
+    head = ask_git(sw, wt, "rev-parse", "HEAD").stdout.strip()
+    main = ask_git(sw, wt, "rev-parse", f"origin/{main}^{{commit}}").stdout.strip()  # closed to a bot's sandbox
+    here = os.path.join(wt, top)
+    if os.path.realpath(os.path.dirname(here)) != os.path.dirname(here):
+        raise Unfit(f"there is a link on the way to {here}")
+    tracked = proven(sw, wt, head, main, top)
+    theirs = untracked(repo, top, tracked)
+    # what your checkout tracks and `main` does not have is gone from `main`, or so a bot made it look
+    still = set()
+    for asked in (("ls-files", "-z"), ("ls-tree", "-r", "-z", "--name-only", "HEAD")):
+        r = ask_git(sw, repo, *asked, "--", top)
+        if r.returncode:
+            raise Unfit(f"git cannot say what your checkout tracks ({r.stderr.strip()[-200:]})")
+        still |= set(r.stdout.split("\0"))
+    for full in (f for x in theirs for f in files_below(os.path.join(repo, x))):
+        name = os.path.relpath(full, repo)
+        if name in still:
+            raise Unfit(f"your checkout {repo} still tracks {name}, which main does not. Run `git pull` there")
+    mine = untracked(wt, top, tracked)
+    missing = dict.fromkeys(x for name in theirs for x in prefixes(name)[:-1] if not os.path.isdir(os.path.join(wt, x)))
+    aside = wt + ".aside"  # beside the folder, so that a move is one step
+    moved = [[os.path.join(wt, x), os.path.join(aside, str(n))] for n, x in enumerate(mine)]
+    added = [os.path.join(wt, x) for x in [*missing, *theirs]]
+    done.update(aside=aside, moved=moved, added=added)
+    sw.save(note, done)  # before the first change
+    os.makedirs(aside, exist_ok=True)
+    for path, to in moved:
+        os.rename(path, to)
+    for name in missing:
+        os.mkdir(os.path.join(wt, name))
+    for name in theirs:
+        here, there = os.path.join(repo, name), os.path.join(wt, name)
+        if os.path.isdir(here) and not os.path.islink(here):
+            shutil.copytree(here, there, symlinks=True)
+        else:
+            shutil.copy2(here, there, follow_symlinks=False)
+
+
+def put_back(sw, wt, done=None):
+    """Undoes what `in_place` did to a folder, also after a crash at any step of it or of this. `done` is what it did, if
+    it still knows: then this also works when somebody else was here first."""
+    note = moves(sw, wt)
+    done = sw.load(note, None) or done
+    if not done:
+        return
+
+    def remove(path):
+        if os.path.realpath(os.path.dirname(path)) != os.path.dirname(path):
+            raise RuntimeError(f"there is a link on the way to {path}. Put the folder right by hand, and delete {note}")
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+        elif os.path.lexists(path):
+            os.unlink(path)
+
+    sw.save(note, {**done, "undone": True})  # before the first change, so that who uses the folder sees it
+    # a path that was to be moved, and is not aside, still holds what the item had there
+    sources = {path for path, _ in done["moved"]}
+    for path in reversed(done["added"]):
+        if path not in sources:
+            remove(path)
+    for path, to in done["moved"]:
+        if os.path.lexists(to):
+            remove(path)
+            os.rename(to, path)
+    shutil.rmtree(done["aside"], ignore_errors=True)
+    note.unlink(missing_ok=True)
+
+
+def files_below(top):
+    """The files and links below the folder `top`. No link is followed."""
+
+    def fail(x):
+        raise x
+
+    out = []
+    for folder, folders, files in os.walk(top, onerror=fail):
+        out += [os.path.join(folder, x) for x in files]
+        out += [os.path.join(folder, x) for x in folders if os.path.islink(os.path.join(folder, x))]
+    return out
+
+
+def hidden(r, told):
+    """What git and the gate said, without what a URL of the remote holds to sign in with."""
+    words = {}
+    for call in told:
+        m = re.match(r"(\w[\w+.-]*)://([^/?#]*)@", os.fsdecode(call[1]))
+        if not m:
+            continue
+        user, _, password = m[2].partition(":")
+        words[m[2] + "@"] = "[hidden]@"
+        # a short plain name, such as `git`, would take out that word everywhere
+        for part, least in ((password, 4), (user if m[1].lower().startswith("http") else "", 8)):
+            words.update({x: "[hidden]" for x in (part, urllib.parse.unquote(part)) if len(x) >= least})
+    out, err = r.stdout, r.stderr
+    for word in sorted(words, key=len, reverse=True):
+        out, err = out.replace(word, words[word]), err.replace(word, words[word])
+    return subprocess.CompletedProcess(r.args, r.returncode, out, err)
 
 
 # ---------- cards ----------
