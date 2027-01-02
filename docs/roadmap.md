@@ -130,7 +130,7 @@ Built, and off by default. A separate bot reads each change and is told nothing 
 ### 10. Better notes in a project's memory
 Built, and on. Nobody has measured whether it helps. How it works is in [self-improvement.md](self-improvement.md#better-notes-in-a-projects-memory).
 
-- [x] Three items with the same correction make one suggestion, and nothing reaches a card until the owner accepts it
+- [x] The same correction for three requests makes one suggestion, and nothing reaches a card until the owner accepts it
 - [x] Only trusted authors' comments are kept
 - [x] A note whose files are gone is left off the cards, marked and never deleted
 - [ ] Tried with real bots

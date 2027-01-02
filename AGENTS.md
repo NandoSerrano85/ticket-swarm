@@ -56,7 +56,7 @@ No private code, names, paths, keys or exam tasks from a private repo.
 | Path | What |
 |---|---|
 | `swarm.py` | State, scheduler, commands |
-| `intake.py`, `steps.py`, `exam.py`, `improve.py`, `trial.py`, `lessons.py`, `review.py`, `officer.py`, `memory.py`, `security.py`, `frontend.py`, `cleanup.py`, `budget.py`, `faults.py`, `container.py`, `inside.py`, `harbor.py`, `runners.py`, `codex.py`, `reports.py`, `upgrade.py`, `wake.py` | One job each; see the architecture page |
+| `intake.py`, `steps.py`, `exam.py`, `improve.py`, `trial.py`, `lessons.py`, `review.py`, `officer.py`, `memory.py`, `corrections.py`, `gone.py`, `security.py`, `frontend.py`, `cleanup.py`, `budget.py`, `faults.py`, `container.py`, `inside.py`, `harbor.py`, `runners.py`, `codex.py`, `reports.py`, `upgrade.py`, `wake.py` | One job each; see the architecture page |
 | `ui-check.mjs` | Browser check, the one file that needs Node. It uses the checked project's Playwright |
 | `staged/profiles/<bot>/SOUL.md` | A bot's instructions |
 | `skills/work-items/SKILL.md` | How items are written |

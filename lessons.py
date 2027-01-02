@@ -225,11 +225,11 @@ def request(g, day):
 
 
 # ---------- called by swarm.py ----------
-def trouble(st, x):
+def trouble(st, x, key="lessons", what="I could not handle the problems that bots report"):
     """A crash here is reported once, until it works again, and never stops the work."""
-    what, before = security.redact(str(x))[:200], st["seen"].get("lessons")
-    st["seen"]["lessons"] = what
-    return [] if before == what else [f"⚠️ I could not handle the problems that bots report: {what}"]
+    said, before = security.redact(str(x))[:200], st["seen"].get(key)
+    st["seen"][key] = said
+    return [] if before == said else [f"⚠️ {what}: {said}"]
 
 
 def for_card(p):
