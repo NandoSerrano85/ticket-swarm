@@ -16,6 +16,7 @@ CODE = (
     "skills/**/*",
     "security/*",
     "tests/*.py",
+    "tests/gitconfig",
     "tests/ui/*",
     "evals/**/*",
     "staged/profiles/*/SOUL.md",

@@ -670,6 +670,7 @@ def check_card(p, pr, it, sha, wt):
         + container.for_card(p)
         + memory.for_card(sys.modules[__name__], pr, it["area"])
         + lessons.for_card(p)
+        + review.for_card(p)
     )
     if p.get("auto"):
         text += "\nNobody reviews this after you. A pass is merged to main by code.\n"
@@ -1127,12 +1128,12 @@ def schedule(st, now, dry, woken):
                 "fixed. Small things, if there are any, are in its comment."
             )
 
-    def reviewed(pr, i, e, it, text):
+    def reviewed(pr, i, e, it, text, rules):
         v = review.verdict(text)
         if not v:
             return park(pr, i, e, "the reviewer gave no verdict", infra=True)
         if v == "FAIL":
-            corrected(pr, i, e, "review", [("", text)])
+            corrected(pr, i, e, "review", [("", x) for x in rules])
         if e.get("reading") == "pr":
             return read_done(pr, i, e, it, text, v)
         e["reviews"] = e.get("reviews", 0) + 1
@@ -1422,12 +1423,15 @@ def schedule(st, now, dry, woken):
                         st["seal"] = seal()
                     said += lessons.finished(sys.modules[__name__], st, pr, p, i, e, text, now)
                     text = lessons.without(text)  # what is left may go on the pull request
+                    rules = []
+                    if e["state"] == "checking" and p.get("lessons", True):  # rules are for the owner only
+                        rules, text = review.rules(text), review.without_rules(text)
                     if e["state"] == "building":
                         if e.get("fixing"):
                             e["answer"] = security.redact(text or "").strip()[:4000]
                         e.update(state="verifying", pid=spawn("verify", pr, i))
                     elif e.get("reading"):
-                        reviewed(pr, i, e, it, text)
+                        reviewed(pr, i, e, it, text, rules)
                     elif review.verdict(text) == "PASS" and not answered(text, e.get("security") or []):
                         park(pr, i, e, "the checker passed it without answering all the security notes", infra=True)
                     elif review.verdict(text) == "PASS" and p.get("auto") and e.get("twice") and not e.get("second"):
@@ -1439,7 +1443,7 @@ def schedule(st, now, dry, woken):
                         save(ROOT / "jobs" / f"{pr}-{i}-check.json", {"sha": e.get("sha"), "text": text})
                         e.update(state="publishing", pid=spawn("publish", pr, i))
                     elif review.verdict(text) == "FAIL":
-                        corrected(pr, i, e, "checker", [("", text)])
+                        corrected(pr, i, e, "checker", [("", x) for x in rules])
                         again(pr, i, e, it, "the checker found: " + text[:5000])
                     else:
                         park(pr, i, e, "the checker gave no verdict", infra=True)

@@ -14,7 +14,7 @@ from pathlib import Path
 import cleanup
 import lessons
 
-SHOWN, SEARCH = 3, 60  # notes named in the summary, and seconds for a search of the history
+SHOWN, SEARCH = 3, 60  # notes named in the summary, and seconds for all of git's work in one pass
 # a note with one of these may say that the file is not wanted, and is then still right when the file is not there
 DENIAL = re.compile(
     r"\b(?:no|not|never|none|nothing|neither|nor|without|cannot|avoid\w*|forb\w+|ban(?:ned)?|stop\w*|obsolete|deprecated|"
@@ -22,6 +22,9 @@ DENIAL = re.compile(
     r"instead|re-?add\w*|re-?creat\w*|on purpose|deliberate\w*)\b|n['’]t\b",
     re.I,
 )
+# a note is left off only if it says plainly where something is or what a file holds
+BEFORE = re.compile(r"(?:\b(?:is|are|lives?|defined) in|\b(?:see|read))[ \t]+[`'\"(\[]*$", re.I)
+AFTER = re.compile(r"^[`'\")\]]*[ \t]+(?:holds|has|contains|defines)\b", re.I)
 PLAIN = r"[\w.@+-]+(?:/[\w.@+-]+)*"
 PLACE = re.compile(r"(?:(?:(?:::?|#)[\w.()\[\]-]*)+|['’]s)$")  # a line, a function or a test in the file, or "its"
 
@@ -50,10 +53,23 @@ def named(note):
     return list(dict.fromkeys(paths)), unread
 
 
-def git(sw, repo, *a, ok=(0,)):
-    """(exit code, output). Names that are not UTF-8 are read too."""
+def says(note, w):
+    """Whether every place in the note that has this path says that something is there."""
+    note = re.sub(r"\[[^\[\]]*\]\(([^()\s]*)\)", r"\1", note).replace("**", "")
+    found = list(re.finditer(rf"(?:\./)?(?<![\w-]){re.escape(w)}(?![\w-])/?(?:(?:::?|#)[\w.()\[\]-]+|['’]s)*", note))
+    return bool(found) and all(BEFORE.search(note[: m.start()]) or AFTER.search(note[m.end() :]) for m in found)
+
+
+def git(sw, repo, *a, until, ok=(0,)):
+    """(exit code, output). Names that are not UTF-8 are read too. `until` ends all of one pass."""
     cmd, env = sw.runners.without_hooks(sw, ["git", *a], repo)
-    r = subprocess.run(cmd, cwd=repo, env=env, capture_output=True, timeout=SEARCH)
+    left = until - time.monotonic()
+    try:
+        if left <= 0:
+            raise subprocess.TimeoutExpired(cmd, SEARCH)
+        r = subprocess.run(cmd, cwd=repo, env=env, capture_output=True, timeout=left)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("git took too long") from None
     if r.returncode not in ok:
         raise RuntimeError(f"git {a[0]} failed: {r.stderr.decode(errors='replace').strip()[-150:]}")
     return r.returncode, r.stdout.decode("utf-8", "surrogateescape")
@@ -64,29 +80,40 @@ def there(names, w):
     return re.search(rf"[\n/]{re.escape(w)}[\n/]", names)
 
 
-def search(sw, repos, paths, was):
-    """Of these paths, (gone, moved): the ones that were on main once and are not now, and of those the ones whose file
-    name is still somewhere. A path in any repo of the project is there. `was` remembers what was ever on main, so the
-    history is searched once for each path."""
+def search(sw, repos, paths, was, until):
+    """Of these paths, (gone, moved, error): the ones that were on main once and are not now, and of those the ones whose
+    file name is still somewhere. A path in any repo of the project is there. `was` remembers the files that each path ever
+    stood for, so the history is searched once for each path. If that search or a question about one path fails, the paths
+    without an answer are in doubt and `error` says why. Raises if main cannot be listed."""
 
     def names(*a):  # every name on a line of its own, from all repos
-        out = "".join(git(sw, repo, *a[:-1], ref, *a[-1])[1] for repo, ref in repos)
+        out = "".join(git(sw, repo, *a[:-1], ref, *a[-1], until=until)[1] for repo, ref in repos)
         return "\n" + out.replace("\0", "\n") + "\n"
 
-    now = names("ls-tree", "-r", "-z", "--name-only", ())
-    was.update({w: True for w in paths if there(now, w)})
+    def files(text, w):  # the whole names of the files that `w` stands for
+        return sorted(set(re.findall(rf"(?<=\n)((?:[^\n]*/)?{re.escape(w)}(?:/[^\n]*)?)(?=\n)", text)))[:20]
+
+    now, error = names("ls-tree", "-r", "-z", "--name-only", ()), None
+    was.update({w: files(now, w) for w in paths if there(now, w)})
     lost = [w for w in paths if not there(now, w)]
     new = [w for w in lost if w not in was]
-    if new:
-        specs = [f":(glob)**/{w}{end}" for w in new for end in ("", "/**")]
-        once = names("log", "--no-renames", "--format=", "--name-only", "-z", ("--", *specs))
-        was.update({w: bool(there(once, w)) for w in new})
-    # 0 is ignored by git, and 128 is a path that git will not look at, such as one behind a link. Both are in doubt
-    quiet = lambda w: all(  # noqa: E731
-        git(sw, repo, "check-ignore", "-q", "--no-index", "--", w, ok=(0, 1, 128))[0] == 1 for repo, _ in repos
-    )
-    found = {w for w in lost if was[w] and quiet(w)}
-    return found, {w for w in found if there(now, w.rsplit("/", 1)[-1])}
+    try:
+        if new:
+            specs = [f":(glob)**/{w}{end}" for w in new for end in ("", "/**")]
+            once = names("log", "--no-renames", "--format=", "--name-only", "-z", ("--", *specs))
+            was.update({w: files(once, w) for w in new})
+    except Exception as x:
+        error = x
+    found = set()
+    for w in (w for w in lost if was.get(w)):
+        # 0 is ignored by git, and 128 is a path that git will not look at, such as one behind a link. Both are in doubt
+        try:
+            asked = ("check-ignore", "--no-index", "--", w, *was[w])
+            if all(git(sw, repo, *asked, ok=(0, 1, 128), until=until)[0] == 1 for repo, _ in repos):
+                found.add(w)
+        except Exception as x:
+            error = x
+    return found, {w for w in found if there(now, w.rsplit("/", 1)[-1])}, error
 
 
 def marks(sw, project):
@@ -112,8 +139,9 @@ def mark(n, found):
     )
 
 
-def look(sw, st, project, p):
-    """Mark the notes of one project, and say what is new. Nothing is searched while main and the notes are as they were."""
+def look(sw, st, project, p, until):
+    """Mark the notes of one project, and say what is new. Nothing is searched while main and the notes are as they were,
+    and after a failure nothing is tried before the next day."""
     every = st.setdefault("gone", {})
     mine = every.get(project, {})
     notes = sw.memory.read(sw, project)
@@ -123,30 +151,35 @@ def look(sw, st, project, p):
         return []
     found = {n["note"]: named(n["note"]) for n in notes if n["kept"]}
     paths = list(dict.fromkeys(w for ws, _ in found.values() for w in ws))
-    if not paths and not mine.get("marks"):
+    today = time.strftime("%Y-%m-%d")
+    if not paths and not mine.get("marks") or mine.get("failed") == today or time.monotonic() >= until:
         return []
-    said, before, failed, key = [], mine.get("marks", {}), False, ""
+    said, before, key, was, repos, lost = [], mine.get("marks", {}), "", {}, mine.get("repos", ""), None
     try:
-        places = cleanup.places(p)
-        repos = [(Path(q["repo"]).expanduser(), f"origin/{q.get('main', 'main')}") for q in places]
-        tips = [git(sw, repo, "rev-parse", "--verify", "-q", ref, ok=(0, 1))[1] for repo, ref in repos]
-        key = hashlib.sha256(json.dumps([str(repos), tips, list(found)]).encode()).hexdigest()[:16]
-        today = time.strftime(" failed %Y-%m-%d")
-        if mine.get("key") == (key if all(tips) else key + today):
+        places = [(Path(q["repo"]).expanduser(), f"origin/{q.get('main', 'main')}") for q in cleanup.places(p)]
+        tips = [git(sw, repo, "rev-parse", "--verify", "-q", ref, ok=(0, 1), until=until)[1] for repo, ref in places]
+        key = hashlib.sha256(json.dumps([str(places), tips, list(found)]).encode()).hexdigest()[:16]
+        if mine.get("key") == key:
             return []
-        was = dict(mine.get("was", {})) if mine.get("repos") == str(repos) else {}
-        lost, moved = search(sw, repos, paths, was)
-        st["seen"].pop(f"{project}-gone", None)
+        repos = str(places)
+        was = (
+            {w: x for w, x in mine.get("was", {}).items() if isinstance(x, list)} if mine.get("repos") == repos else {}
+        )
+        lost, moved, error = search(sw, places, paths, was, until)
     except Exception as x:
-        # in doubt every note stays on the cards. A search can take long, so the next one is tomorrow
-        key += time.strftime(" failed %Y-%m-%d")
-        failed, was, lost, moved, repos = True, mine.get("was", {}), set(), set(), mine.get("repos", "")
+        error = x
+    if error:
         said = lessons.trouble(
             st,
-            x,
+            error,
             f"{project}-gone",
-            f"{project}: I could not check the files that notes name, so all stay on the cards",
+            f"{project}: I could not check every file that notes name, so where I do not know, notes stay on the cards",
         )
+    else:
+        st["seen"].pop(f"{project}-gone", None)
+    if lost is None:  # main could not be listed, so what was found before stands
+        every[project] = {**mine, "failed": today}
+        return said
     new, fresh = {}, []
     for n in notes:
         ws, unread = found.get(n["note"], ([], False))
@@ -156,15 +189,16 @@ def look(sw, st, project, p):
             stays = (
                 unread
                 or len(missing) < len(ws)
-                or any(w in moved for w in missing)
+                or any(w in moved or not says(n["note"], w) for w in missing)
                 or bool(DENIAL.search(re.sub(r"\S*[/.]\w\S*", " ", n["note"])))  # not in the names themselves
             )
             new[n["note"]] = {"gone": missing, "stays": stays, "told": missing}
             if told != missing:
                 fresh.append(n)
-        elif told and failed:  # it could not be checked, which is no reason to say it all again
+        elif told and error:  # it could not be checked, which is no reason to say it all again
             new[n["note"]] = {"told": told}
-    every[project] = {"marks": new, "was": {w: was[w] for w in paths if w in was}, "repos": str(repos), "key": key}
+    every[project] = {"marks": new, "was": {w: was[w] for w in paths if w in was}, "repos": repos}
+    every[project].update({"failed": today} if error else {"key": key})
     sw.memory.render(sw, project, notes)
     if fresh:
         left = sum(off(n, new) for n in fresh)
@@ -178,13 +212,20 @@ def look(sw, st, project, p):
     return said
 
 
+def prune(sw, entries):
+    """What is kept in state.json for a project that was removed goes with it."""
+    for project in [x for x in entries if not (sw.home(x) / "harness.json").exists()]:
+        del entries[project]
+
+
 def check(sw, st, projects):
-    """Before any card of a pass is made."""
+    """Before any card of a pass is made. All of git's work here has one minute."""
     sw.MARKED = st.setdefault("gone", {})
-    said = []
+    prune(sw, sw.MARKED)
+    said, until = [], time.monotonic() + SEARCH
     for project, p in projects.items():
         try:
-            said += look(sw, st, project, p)
+            said += look(sw, st, project, p, until)
         except Exception as x:
             said += lessons.trouble(st, x, f"{project}-gone", f"{project}: I could not check the notes of the project")
     return said

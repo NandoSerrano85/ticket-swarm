@@ -1,9 +1,10 @@
-"""What a checker or a reviewer failed, and what is asked for on a pull request. The same point for three requests is offered
-to the owner as a note. It reaches no card before they accept it. No model is used.
+"""The `RULE:` lines of checkers and reviewers, and what is asked for on a pull request. The same one for three requests is
+offered to the owner as a note. It reaches no card before they accept it. No model is used.
 
-  swarm suggestion                                  the notes that wait for you
-  swarm suggestion accept <project> ["your words"]  owner only
-  swarm suggestion reject <project>                 owner only
+  swarm suggestion                             the notes that wait for you
+  swarm suggestion accept <project> <code>     owner only, with the code that the message shows
+  swarm suggestion accept <project> "words"    owner only, in your own words
+  swarm suggestion reject <project>            owner only
 """
 
 import hashlib
@@ -12,188 +13,96 @@ import re
 import sys
 import time
 
+import gone
 import lessons
 import memory
-import review
 
 ROWS, POINTS, REQUESTS, WEEK, ASKED = 300, 8, 3, 7 * 86400, 200
 
 # ---------- the points of a text ----------
-ITEM = re.compile(r"^([ \t]*)(?:[-*•+]|\(?\d{1,2}[.)]|\(?[a-z]\))[ \t]+(.*)$")
-HEADING = re.compile(r"^[ \t]*#{1,6}[ \t]*(.*)$")
-TITLE = re.compile(r"^[ \t]*(?:finding|problem|issue)[ \t]*#?\d+\b[ \t]*[:.)—–-]*[ \t]*(.*)$", re.I)
-NUMBERED = re.compile(r"^\d{1,2}[.)][ \t]+(.*)$")
-LABEL = re.compile(
-    r"^(file|place|location|line|input|what happens|happens|result|fix|smallest fix|why|problem|cause|expected|actual|"
-    r"impact|evidence)\b[^:.]{0,20}:",
+MARK = re.compile(r"^(?:[-*•+]|\(?\d{1,2}[.)]|\(?[a-z]\))[ \t]+")
+PLACE = re.compile(  # "file:line" at the start, once or several times
+    r"^(?:(?:in |and )?`?(?=[\w.@+()\[\]/-]*(?:[./]|file))[\w.@+()\[\]/-]+`?"
+    r"(?: \(line \d+\)|(?::|#L| line |, line )(?:\d+|\?)(?:[-:]L?\d+)*`?)[ \t:,—–-]*)+",
     re.I,
 )
-SKIP = re.compile(r"^[^\w\n]*(?:SECURITY|REMEMBER|IMPROVE|NOTE)\W*:")  # lines for the swarm, not findings
-CHECKS = re.compile(r"\b(?:checked|tried|verified|tested|read|ran|confirmed|fine|good|ok|works)\b|\bi did\b", re.I)
-FOUND = re.compile(r"\b(?:problems?|findings?|issues?|fail\w*|wrong|bugs?|broken)\b", re.I)
-UNTESTED = re.compile(r"\bnot (?:checked|tried|verified|tested|run|read)\b", re.I)
-TOLD = re.compile(  # a paragraph that says what was done
-    r"^(?:(?:i|also)(?: have)?(?: also)? (?:checked|tried|verified|tested|read|ran|confirmed)\b|"
-    r"(?:what i )?(?:checked|tried|verified|tested|read)[ \t]*[:—–])",
-    re.I,
-)
-NOISE = re.compile(
-    r"^(?:everything|all|the rest|the others?|all other|the)? ?(?:else |other )?(?:proofs?|tests?|checks?|rest|else)?"
-    r"(?: all)? ?(?:pass(?:es|ed)?|(?:is|are|looks?) (?:fine|ok|good|correct|green))\W*$|^(?:i )?found \w+ "
-    r"(?:problems?|issues?)\W*$|^the rest of the list is left out",
-    re.I,
-)
-SMALL = re.compile(
-    r"\*\*small\*\*|\[small\]|\(small\)|`small`|^\W{0,3}small(?:\*\*)?(?:[ \t]*:|[ \t]+[—–-][ \t])", re.I
-)
+PART = r"(?:[a-z]{1,20}\d{0,2}|[A-Z][a-z]{0,20}|[A-Z]{1,10}|\d{1,4})"  # of a part of a path
+NAME = re.compile(r"(?=.*[a-z])(?=.*[A-Z])[A-Za-z_.]+\d{0,2}")  # a name in code
 
 
-def checks(line):
-    """A heading or an introduction of what was looked at, and not of what was found."""
-    return bool(UNTESTED.search(line) or CHECKS.search(line) and not FOUND.search(line))
+def plain(token):
+    """Whether it is plainly a path or a name: every part is short and of ordinary words, and one of them is a word or the
+    ending is known."""
+    parts = token.split("/")
+    known = re.search(lessons.FILE + "$", token, re.I)
+    if known and NAME.fullmatch(parts[-1].rsplit(".", 1)[0]):  # such as OrderList.tsx
+        parts.pop()
+    ok = all(
+        len(x) <= 60 and re.fullmatch(rf"\.?{PART}(?:[_.-]+{PART})*", x) and len(re.findall(r"[A-Z][a-z]", x)) < 2
+        for x in parts
+        if x
+    )
+    return bool(ok and (known or re.search(r"(?<![A-Za-z])[a-z]{3,}(?![A-Za-z])", token)))
 
 
-def blocks(text):
-    """The text cut into findings, each a list of lines. A list entry, a paragraph, or a numbered title with what is under
-    it is one. What stands under a heading or an introduction that tells what was checked is left out."""
-    out, cur, gap, code, fence = [], None, False, False, None
-    under = intro = titled = False  # under a heading of checks, after such an introduction, below a title
-    lines = text.split("\n")
-    indent = min((len(m[1]) for m in map(ITEM.match, lines) if m), default=0)
-    separated = any("-" in x and "|" in x and not x.strip(" \t|:-") for x in lines)
-
-    def new(kind, line, skip):
-        nonlocal cur
-        cur = {"kind": kind, "lines": [line], "skip": skip or under}
-        out.append(cur)
-
-    for line in lines:
-        mark = line.lstrip()[:3]
-        if mark in ("```", "~~~") and fence in (None, mark):
-            fence, gap, code = None if fence else mark, True, True
-            continue
-        if fence or line.lstrip().startswith((">", "|")) or separated and "|" in line or SKIP.match(line):
-            continue
-        plain = line.replace("**", "").strip()
-        if not plain:
-            gap = True
-            continue
-        head, item = HEADING.match(line), ITEM.match(line)
-        words = head[1].replace("**", "").strip() if head else plain
-        bold = re.fullmatch(r"\*\*[^*]+\*\*:?", line.strip())
-        title = TITLE.match(words) or (head or bold) and NUMBERED.match(words)
-        if title:
-            under, intro, titled = False, False, True
-            new("title", title[1], False)
-        elif head:
-            under, intro, titled, cur = checks(words), False, False, None
-        elif titled and cur:
-            cur["lines"].append(item[2] if item else plain)
-        elif item and len(item[1]) <= indent:
-            if cur and cur["kind"] == "para" and not code and (plain_end(cur) or len(cur["lines"][0].split()) <= 6):
-                if plain_end(cur) or checks(cur["lines"][0]):  # it introduces the list
-                    intro = checks(" ".join(cur["lines"]))
-                    out.remove(cur)
-                    cur = None
-            label = LABEL.match(item[2].replace("**", ""))
-            if (
-                label
-                and cur
-                and (cur["kind"] == "numbered" or label[1].lower() not in cur.get("labels", {label[1].lower()}))
-            ):
-                cur["lines"].append(item[2])
-                cur.setdefault("labels", set()).add(label[1].lower())
-            else:
-                numbered = re.match(r"[ \t]*\d", line)
-                new("numbered" if numbered else "item", item[2], intro)
-                if label:
-                    cur["labels"] = {label[1].lower()}
-        elif cur and (line[:1] in " \t" or not gap):  # it belongs to what is above
-            cur["lines"].append(item[2] if item else plain)
-        else:
-            if cur and cur["kind"] != "para":
-                intro = False  # the list that it introduced is over
-            new("para", line.strip(), intro or bool(TOLD.match(plain)))
-            intro = False
-        gap, code = False, False
-    return [b["lines"] for b in out if not b["skip"]]
-
-
-def plain_end(block):
-    return block["lines"][-1].replace("**", "").rstrip().endswith(":")
+def keys(m):
+    """A long run of signs that may be a key. In doubt it is hidden: the owner is then asked for their own words."""
+    token = m[0].rstrip(".")
+    end = m[0][len(token) :]
+    if plain(token) or NAME.fullmatch(token):
+        return m[0]
+    if "/" in token and len(token) >= 20:
+        return "<key>" + end
+    for rx, to in lessons.HIDE:
+        if to == "<key>" and not rx.startswith("(?i)"):
+            token = re.sub(rx, to, token)
+    return token + end
 
 
 def hide(text):
     """The rules of lessons.HIDE for keys and addresses. Paths stay readable, and so do names in code."""
     text = re.sub(r"(?i)\b(authorization[ \t]*:[ \t]*(?:basic|bearer|token)?)[ \t]*\S+", r"\1 <key>", text)
+    text = re.sub(r"(?i)((?:passw(?:or)?d|secret|token|api[_-]?key)[ \t]+)(?=\S*\d)\S+", r"\1<key>", text)
     for rx, to in lessons.HIDE:
-        if to == "<path>":
+        if to == "<path>" or (to == "<key>" and not rx.startswith("(?i)")):
             continue
+        if rx.startswith(r"(?<!\w)@"):  # a handle. Without a dot it is a name in code, such as @login_required
+            rx = r"(?<!\w)@\w[\w-]*\.[\w.-]+"
         if to == "<link>" and "[a-z]{2}" in rx:  # a host name. Without the two-letter endings, which `self.id` has too
+            text = re.sub(r"[\w+/=.-]{12,}", keys, text)
             rx = r"(?i)\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|dev|app|ai|co|cloud|local|internal|corp)\b(?![\w(./])"
-
-        def put(m, to=to):
-            name = re.match(r"/|\.[A-Za-z]{1,5}\b", m.string[m.end() :]) or re.fullmatch(
-                r"[a-z0-9]+(?:_[a-z0-9]+)+", m[0]
-            )
-            return m[0] if to == "<key>" and name else m.expand(to)
-
-        text = re.sub(rx, put, text)
+        text = re.sub(rx, to, text)
     return text
 
 
-def joined(lines):
-    """One text. A title or a labelled line ends as a sentence, so that the first sentence is the first line."""
-    out = lines[0].strip()
-    for x in (x.strip() for x in lines[1:]):
-        labelled = LABEL.match(x.replace("**", ""))
-        out += ("." if labelled and not out.endswith((".", "!", "?", ":")) else "") + " " + x
-    return out
-
-
 def points(text):
-    """[(point, whether it was cut)] of a verdict or a comment."""
-    text = re.sub(r"(?s)-----BEGIN .*?(?:-----END [^\n]*?-----|\Z)", "[hidden]", text or "")
-    out = []
-    for lines in blocks(review.short(text)):
-        point = joined(lines)[:2000]
-        if SMALL.search(point) or re.match(r"\[[xX]\]", point):
-            continue
-        point = re.sub(r"^(?:\[ \][ \t]*)?(?:OUTSIDE[ \t]*:[ \t]*)?", "", point.replace("**", ""))
-        line = memory.one_line(hide(point))
-        if not NOISE.search(line) and compared(line):
-            out.append((memory.cut(line), len(line) > memory.LONG))
+    """[(point, whether it was cut)] of a text. Each line is one, outside code blocks and quoted lines."""
+    text = re.sub(r"(?s)-----BEGIN .*?(?:-----END [^\n]*?-----|\Z)", "[hidden]", (text or "")[:20_000])
+    out, fence = [], ""
+    for line in text.split("\n"):
+        line = PLACE.sub("", MARK.sub("", line.strip()[:2000]))  # a longer line is cut before any pattern sees it
+        mark = line[:3]
+        if mark in ("```", "~~~") and (fence == mark or not fence and mark[0] not in line[3:]):
+            fence = "" if fence else mark
+        elif not fence and not line.startswith(">"):
+            point = memory.one_line(hide(MARK.sub("", line)))  # a list mark may follow a place
+            if len(words(point)) > 2:
+                out.append((memory.cut(point), len(point) > memory.LONG))
     return out[:POINTS]
 
 
 # ---------- which points are the same ----------
-TURNS = {  # words that turn a finding around. Two that do not have the same ones are never one
+TURNS = {  # words that turn a rule around. Two that do not have the same ones are never one
     "not": r"not|no|never|without|none|nothing|neither|nor|cannot|\w+n['’]t|missing|lacks?|lacking",
-    **{w: w for w in "before after above below over under more less fewer first last".split()},
+    **{w: w for w in "before after above below over under more less fewer first last up down off".split()},
+    **{w: w + r"(?:s|ed)?" for w in ("allow", "enable", "disable", "start", "stop", "open", "close")},
+    "true": "true",
+    "false": "false",
+    "forbid": "forbid(?:s|den)?",
 }
-
-
-def place_off(text):
-    """Without the file and line that a finding starts with. A line number soon points elsewhere."""
-    text = re.sub(r"^(?:file|place|location)[ \t]*:[ \t]*", "", text, flags=re.I)
-    rx = r"^`?(?:[\w.@+()\[\]-]+/)*[\w.@+()\[\]-]*\.\w{1,8}`?(?::|#L| line )(?:\d+|\?)(?:[-:]L?\d+)*`?"
-    return re.sub(r"^[.,:;—–\- ]+", "", re.sub(rx, "", text))
-
-
-def compared(text):
-    """What of a point is compared: its first sentence that says something, without paths."""
-    text = re.sub(r"\b(e\.g|i\.e|etc)\.", r"\1", place_off(text))
-    text = re.sub(rf"(?:(?:[\w.~@-]*/)+[\w.@-]*|{lessons.FILE})(?::\d+)*", " ", text, flags=re.I).replace("`", " ")
-    for sentence in re.split(r"(?<=[.!?]) +", text):
-        sentence = sentence.strip(" .,:;—–-")
-        label = LABEL.match(sentence)
-        if label:
-            if label[1].lower() not in ("what happens", "happens", "problem"):
-                continue
-            sentence = sentence[label.end() :].strip()
-        if len(words(sentence)) > 2:
-            return sentence
-    return ""
+TURNED = re.compile("|".join(rf"\b(?P<{k}>{rx})\b" for k, rx in TURNS.items()), re.I)
+SAID = {"must", "may", "need"}  # words that only make a rule a rule
+OWN, MORE = 5, 2  # times as many words have to be shared as are one side's own: if both have some, and if only one has
 
 
 def words(text):
@@ -201,16 +110,33 @@ def words(text):
     return {re.sub(r"(?<=\w{2})e$", "", w) for w in lessons.words(text)}
 
 
-def turns(text):
-    return {k for k, rx in TURNS.items() if re.search(rf"\b(?:{rx})\b", text, re.I)}
+def features(text):
+    """What is compared of a point, worked out once: its words, the words that turn it round, its numbers, and what each
+    "not" or "no" is said of."""
+    text = re.sub(rf"(?:(?:[\w.~@-]*/)+[\w.@-]*|{lessons.FILE})(?::\d+)*", " ", text, flags=re.I)
+    turns, denied = set(), set()
+    for m in TURNED.finditer(text):
+        turns.add(m.lastgroup)
+        if m.lastgroup == "not":  # the first telling word after it
+            after = (words(w) - SAID for w in re.findall(r"[A-Za-z]+", text[m.end() : m.end() + 60]))
+            denied |= next(filter(None, after), set())
+    return frozenset(words(text) - SAID), frozenset(turns), frozenset(re.findall(r"\d+", text)), frozenset(denied)
 
 
 def same(a, b):
-    """More than half of the words, and not one or two words swapped for as many others: "the customer name is empty" and
-    "the customer email is empty" are two problems. In doubt they are two."""
-    x, y = words(a), words(b)
-    swapped = len(x - y) == len(y - x) and len(x - y) in (1, 2)
-    return turns(a) == turns(b) and not swapped and 2 * len(x & y) > max(len(x), len(y))
+    """The same turning words, numbers and denied words, and most of the other words. "The page fails when the name is empty"
+    and "... when a link has expired" are two, and so are "can see orders" and "can see orders of other tenants". In doubt
+    two."""
+    x, y = a[0], b[0]
+    shared, own, other = len(x & y), len(x - y), len(y - x)
+    if a[1:] != b[1:] or 2 * shared <= max(len(x), len(y)):
+        return False
+    return shared >= (OWN if own and other else MORE) * max(own, other)
+
+
+def code(note):
+    """Four signs made from the words of a note, so that what is accepted is what was read."""
+    return hashlib.sha256(note.encode()).hexdigest()[:4]
 
 
 # ---------- keeping and asking ----------
@@ -266,25 +192,16 @@ def suggest(sw, st, project, now):
     if mine.get("seen") == key:
         return []
     st["suggest"][project] = mine = {**mine, "seen": key}
-    known = [compared(x) for x in (*asked, *notes)]
-    ready = [
-        {
-            "project": project,
-            "item": r["request"],
-            "on": r["item"],
-            "said": r["text"],
-            "text": compared(r["text"]),
-            "r": r,
-        }
-        for r in rows
-    ]
-    for g in lessons.groups([r for r in ready if r["text"]], same):
+    ready = [{"project": project, "item": r["request"], "text": features(r["text"]), "r": r} for r in rows]
+    known = None
+    for g in lessons.groups(ready, same):
         count = lessons.items(g)
         if count < REQUESTS:
             break
+        known = known or [features(x) for x in (*asked, *notes)]
         if any(same(g[0]["text"], k) for k in known):
             continue
-        note = memory.clean(place_off(g[0]["said"]))  # nobody's words are preferred: the file that says whose is open
+        note = memory.clean(g[0]["r"]["text"])  # nobody's words are preferred: the file that says whose is open
         mine["asked"] = [*asked, note][-ASKED:]
         if lessons.unsafe(note):
             st["digest"].append(
@@ -293,14 +210,14 @@ def suggest(sw, st, project, now):
             )
             return []
         who = lambda r: r["who"] or r["source"]  # noqa: E731
-        shown = list({r["item"]: r for r in g}.values())[:5]
+        shown = [r["r"] for r in {r["r"]["item"]: r for r in g}.values()][:5]
         mine.update(
             at=int(now),
             open={
                 "note": note,
                 "count": count,
                 "short": bool(g[0]["r"].get("cut") or re.search(r"<(?:key|address|link)>", note)),
-                "quoted": [f'  "{r["said"]}" ({r["on"]}, {memory.one_line(who(r["r"]))})' for r in shown],
+                "quoted": [f'  "{r["text"]}" ({r["item"]}, {memory.one_line(who(r))})' for r in shown],
             },
         )
         return [offer(project, mine["open"])]
@@ -308,11 +225,11 @@ def suggest(sw, st, project, now):
 
 
 def offer(project, o):
-    accept = f"`swarm suggestion accept {project}`"
+    accept = f"swarm suggestion accept {project}"
     how = (
-        f'The note is cut short or has parts hidden, so write it in your own words: {accept[:-1]} "your words"`.'
+        f'The note is cut short or has parts hidden, so write it in your own words: `{accept} "your words"`.'
         if o["short"]
-        else f"Save it with {accept}, or put your own words after that."
+        else f'Save it with `{accept} {code(o["note"])}`, or in your own words: `{accept} "your words"`.'
     )
     return (
         f"📝 {project}: the same correction came up for {o['count']} requests.\n" + "\n".join(o["quoted"]) + "\n"
@@ -332,16 +249,25 @@ def command(sw, st, a):
     if not a:
         return print("\n\n".join(offer(k, v) for k, v in open_.items()) or "No suggestion is waiting.")
     if a[0] not in ("accept", "reject") or len(a) < 2 or (a[0] == "reject" and len(a) > 2):
-        sys.exit('use: swarm suggestion [accept <project> ["your words"] | reject <project>]')
+        sys.exit('use: swarm suggestion [accept <project> <code or "your words"> | reject <project>]')
     do, project = a[:2]
     if project not in open_:
         sys.exit(f"no suggestion is waiting for {project}")
     if do == "accept":
-        if any(w.startswith("-") for w in a[2:]):
+        o, said = open_[project], a[2:]
+        if any(w.startswith("-") for w in said):
             sys.exit(
-                'put your words in quotes. A word that starts with a dash is refused: "swarm suggestion" has no options'
+                '"swarm suggestion" has no options, so nothing that starts with a dash is taken. Leave the dash out. '
+                "Nothing was saved"
             )
-        note = memory.owners(a[2:]) if a[2:] else open_[project]["note"]
+        if not said or len(said) == 1 and re.fullmatch("[0-9a-f]{4}", said[0]):
+            if o["short"] or said != [code(o["note"])]:
+                sys.exit(
+                    "Nothing was saved. Accept takes the code of what waits, or your own words:\n\n" + offer(project, o)
+                )
+            note = o["note"]
+        else:
+            note = memory.owners(said)
         memory.add(sw, project, [note], "owner", "you", kept=True)
         print(f'Saved for every bot that works on {project}: "{note}"')
     else:
@@ -351,6 +277,7 @@ def command(sw, st, a):
 
 def tick(sw, st, now):
     said = []
+    gone.prune(sw, st.get("suggest", {}))
     for project, p in sw.projects().items():
         if not p.get("lessons", True):
             st.get("suggest", {}).get(project, {}).pop("open", None)  # switched off: what waited is taken back
