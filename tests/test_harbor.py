@@ -21,6 +21,8 @@ import test_swarm  # noqa: E402
 from test_review import without_tests  # noqa: E402
 from test_swarm import run  # noqa: E402
 
+import exam  # noqa: E402
+
 try:
     import tomllib
 except ImportError:  # Python 3.10 and older
@@ -255,7 +257,7 @@ class Refused(Export):
     def test_the_short_forms_of_your_folders(self):
         home = self.out.parent
         repo = self.out.parent / "shop"
-        shutil.copytree(self.repo, repo, symlinks=True)
+        exam.duplicate(self.repo, repo)
         self.settings(repo=str(repo))
         rules = self.s.home("p") / "rules.md"
         with unittest.mock.patch.dict(os.environ, {"HOME": str(home)}):
@@ -818,7 +820,7 @@ class Box(Export):
     def grade(self, env=None):
         """(the reward, what the test said). The agent's /app is copied in, as Harbor copies it."""
         shutil.rmtree(self.app)
-        shutil.copytree(self.agent, self.app, symlinks=True)
+        exam.duplicate(self.agent, self.app)
         r = self.sh("bash", str(self.test), cwd=self.app, env=env)
         f = self.box / "logs/reward.txt"
         self.assertFalse((self.box / "logs/reward.json").exists())
@@ -1199,7 +1201,7 @@ class Graded(Box):
         (logs / "reward.json").write_text('{"reward": 1}')
         shutil.rmtree(self.swarm / "git")  # as a broken image or a full disk could leave it
         shutil.rmtree(self.app)
-        shutil.copytree(self.agent, self.app, symlinks=True)
+        exam.duplicate(self.agent, self.app)
         r = self.sh("bash", str(self.test), cwd=self.app)
         self.assertEqual(os.listdir(logs), [], r.stdout + r.stderr)
         self.assertIn("The grader itself failed", r.stdout)

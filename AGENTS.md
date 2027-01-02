@@ -27,6 +27,7 @@ python3 -B tests/test_terminal_lines.py
 python3 -B tests/test_harbor.py
 python3 -B tests/test_runners.py
 python3 -B tests/test_runners_codex.py
+python3 -B tests/test_gate.py
 pip install ruff==0.17.8 && ruff check . && ruff format --check .
 ```
 They must also pass in one process and in any order: `python3 -B tests/fresh.py backwards`. After a change to `ui-check.mjs`, `frontend.py`, `evals/demo-frontend` or `evals/demo-frontend-checker`, also run `tests/test_ui.py`, `tests/test_demo_frontend.py` and `tests/test_demo_frontend_checker.py` with a browser; their first lines say how. After a change to `container.py` or `inside.py`, also run `tests/test_real_container.py` with a real Docker. After a change to `runners.py`, also run `CLAUDE=<path to claude> python3 -B tests/test_real_claude.py` with the real Claude Code. After a change to `runners.py` or `codex.py`, also run `CODEX=<path to codex> python3 -B tests/test_real_codex.py` with the real Codex CLI. Both talk to a pretend model on this computer, never to a real one. After a change to `harbor.py`, also run `tests/test_real_harbor.py` with a real Docker and Harbor. All must pass. GitHub runs them on macOS and Linux, on every pull request and on `main`. That is why `swarm upgrade` runs only `tests/test_swarm.py` again before it installs.
